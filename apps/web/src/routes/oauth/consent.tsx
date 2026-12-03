@@ -1,7 +1,8 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { AlertCircle, Mail, ShieldCheck } from 'lucide-react'
+import { AlertCircle, ArrowLeftRight, Blocks, ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { BrandLogo, TintedIcon } from '@/components/brand-icons'
 import { LanguageSwitcher, ThemeSwitcher } from '@/components/preference-controls'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -77,12 +78,10 @@ function OAuthConsentPage() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-background" data-route="oauth-consent">
-      <header className="flex items-center justify-between px-4 sm:px-6 h-14 border-b">
-        <div className="flex items-center gap-2 font-semibold text-sm tracking-tight">
-          <div className="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground">
-            <Mail className="size-4" />
-          </div>
+    <div className="min-h-screen flex flex-col bg-background bg-surface-glow" data-route="oauth-consent">
+      <header className="flex items-center justify-between px-4 sm:px-6 h-14 border-b border-border/60 bg-background/80 backdrop-blur-md">
+        <div className="flex items-center gap-2.5 font-bold text-sm tracking-tight">
+          <BrandLogo size="sm" />
           <span>{t('app.name')}</span>
         </div>
         <div className="flex items-center gap-1">
@@ -92,25 +91,29 @@ function OAuthConsentPage() {
       </header>
 
       <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
-        <Card className="w-full max-w-lg">
-          <CardHeader>
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="size-5 text-primary" />
-              <CardTitle className="text-lg">{t('auth.oauthConsentTitle')}</CardTitle>
+        <Card className="w-full max-w-lg rounded-2xl animate-page-in">
+          <CardHeader className="items-center text-center space-y-3">
+            <div className="flex items-center justify-center gap-3">
+              <TintedIcon icon={Blocks} tone="cyan" size="lg" />
+              <ArrowLeftRight className="size-4 text-muted-foreground" />
+              <BrandLogo size="lg" />
             </div>
-            {details && (
-              <CardDescription>
-                {t('auth.oauthConsentSubtitle', { client: details.clientName })}
-              </CardDescription>
-            )}
+            <div className="space-y-1">
+              <CardTitle className="text-lg font-bold">{t('auth.oauthConsentTitle')}</CardTitle>
+              {details && (
+                <CardDescription>
+                  {t('auth.oauthConsentSubtitle', { client: details.clientName })}
+                </CardDescription>
+              )}
+            </div>
           </CardHeader>
 
           <CardContent className="space-y-4">
             {loading && (
               <div className="space-y-2.5">
                 <Skeleton className="h-5 w-2/3" />
-                <Skeleton className="h-10 w-full" />
-                <Skeleton className="h-10 w-full" />
+                <Skeleton className="h-12 w-full rounded-xl" />
+                <Skeleton className="h-12 w-full rounded-xl" />
               </div>
             )}
 
@@ -125,10 +128,10 @@ function OAuthConsentPage() {
               <>
                 {details.resources.length > 0 && (
                   <div className="space-y-1.5">
-                    <p className="text-xs font-medium text-muted-foreground">{t('auth.oauthTargetResources')}</p>
+                    <p className="text-xs font-semibold text-muted-foreground">{t('auth.oauthTargetResources')}</p>
                     <div className="flex flex-wrap gap-1.5">
                       {details.resources.map((resource) => (
-                        <Badge key={resource} variant="outline" className="font-mono text-[11px]">
+                        <Badge key={resource} variant="info" className="font-mono text-[11px]">
                           {resource}
                         </Badge>
                       ))}
@@ -137,14 +140,18 @@ function OAuthConsentPage() {
                 )}
 
                 <div className="space-y-2">
-                  <p className="text-xs font-medium text-muted-foreground">{t('auth.oauthRequestedScopes')}</p>
-                  <div className="divide-y rounded-md border">
+                  <p className="text-xs font-semibold text-muted-foreground">{t('auth.oauthRequestedScopes')}</p>
+                  <div className="space-y-2">
                     {details.scopes.map((scope) => {
                       const checked = selectedScopes.includes(scope)
                       return (
                         <label
                           key={scope}
-                          className="flex items-start gap-3 px-3 py-2.5 cursor-pointer hover:bg-muted/40"
+                          className={`flex items-start gap-3 rounded-xl border px-3.5 py-2.5 cursor-pointer transition-all ${
+                            checked
+                              ? 'border-primary/45 bg-primary/5 shadow-2xs'
+                              : 'border-border bg-card hover:bg-muted/40'
+                          }`}
                         >
                           <Checkbox
                             checked={checked}
@@ -167,12 +174,13 @@ function OAuthConsentPage() {
           </CardContent>
 
           {details && (
-            <CardFooter className="justify-end gap-2">
+            <CardFooter className="justify-end gap-2 border-t pt-4">
               <Button variant="outline" onClick={() => submitDecision(false)} disabled={submitting}>
                 {t('auth.oauthDeny')}
               </Button>
               <Button onClick={() => submitDecision(true)} disabled={submitting}>
-                {t('auth.oauthApprove')}
+                <ShieldCheck className="size-4" />
+                <span>{t('auth.oauthApprove')}</span>
               </Button>
             </CardFooter>
           )}

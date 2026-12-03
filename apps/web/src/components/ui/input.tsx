@@ -7,7 +7,7 @@ export function Input({ className, type, ...props }: React.ComponentProps<'input
       type={type}
       data-slot="input"
       className={cn(
-        'flex h-9 w-full min-w-0 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-2xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60',
+        'flex h-9 w-full min-w-0 rounded-lg border border-input bg-background/90 px-3 py-1.5 text-sm shadow-2xs transition-all duration-150 placeholder:text-muted-foreground/75 hover:border-primary/35 focus-visible:outline-none focus-visible:border-primary/70 focus-visible:ring-3 focus-visible:ring-primary/18 disabled:cursor-not-allowed disabled:opacity-60 disabled:bg-muted/50',
         className,
       )}
       {...props}

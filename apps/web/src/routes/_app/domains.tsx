@@ -1,16 +1,34 @@
 import { formatDate, formatTime } from '@openagentinbox/i18n'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
-import { AlertTriangle, CheckCircle2, Cloud, Globe, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronRight,
+  Globe,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { ProviderBrandIcon, ProviderMark, StatusPulse, TintedIcon } from '@/components/brand-icons'
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState, PageHeader } from '@/components/page-header'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Card } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -42,7 +60,7 @@ function DomainsPage() {
   const { organizationId } = useWorkspace()
   const queryClient = useQueryClient()
 
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [detailDomainId, setDetailDomainId] = useState<string | null>(null)
   const [addOpen, setAddOpen] = useState(false)
   const [domainName, setDomainName] = useState('')
   const [busy, setBusy] = useState(false)
@@ -56,12 +74,11 @@ function DomainsPage() {
   })
 
   const domains = domainsQuery.data ?? []
-  const activeDomainId = selectedId ?? domains[0]?.id ?? null
 
   const detailQuery = useQuery({
-    queryKey: ['domain-detail', organizationId, activeDomainId],
-    enabled: Boolean(organizationId && activeDomainId),
-    queryFn: () => getDomain({ data: { organizationId: organizationId!, domainId: activeDomainId! } }),
+    queryKey: ['domain-detail', organizationId, detailDomainId],
+    enabled: Boolean(organizationId && detailDomainId),
+    queryFn: () => getDomain({ data: { organizationId: organizationId!, domainId: detailDomainId! } }),
   })
 
   const detail = detailQuery.data
@@ -73,9 +90,9 @@ function DomainsPage() {
     try {
       const created = await createDomain({ data: { organizationId, domain: { name: domainName.trim() } } })
       void queryClient.invalidateQueries({ queryKey: ['domains', organizationId] })
-      setSelectedId(created.id)
       setDomainName('')
       setAddOpen(false)
+      setDetailDomainId(created.id)
       notify(t('common.savedSuccessfully'), 'success')
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
@@ -84,18 +101,30 @@ function DomainsPage() {
     }
   }
 
-  async function handleVerify() {
-    if (!organizationId || !detail) return
+  async function handleVerify(domainId: string) {
+    if (!organizationId) return
     setBusy(true)
     try {
-      await verifyDomain({ data: { organizationId, domainId: detail.id } })
+      await verifyDomain({ data: { organizationId, domainId } })
       void queryClient.invalidateQueries({ queryKey: ['domains', organizationId] })
-      void queryClient.invalidateQueries({ queryKey: ['domain-detail', organizationId, detail.id] })
+      void queryClient.invalidateQueries({ queryKey: ['domain-detail', organizationId, domainId] })
       notify(t('common.savedSuccessfully'), 'success')
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function handleDelete(domainId: string, name: string) {
+    if (!organizationId || !window.confirm(t('domains.deleteConfirm', { name }))) return
+    try {
+      await deleteDomain({ data: { organizationId, domainId } })
+      if (detailDomainId === domainId) setDetailDomainId(null)
+      void queryClient.invalidateQueries({ queryKey: ['domains', organizationId] })
+      notify(t('common.deletedSuccessfully'), 'success')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     }
   }
 
@@ -104,6 +133,7 @@ function DomainsPage() {
     setBusy(true)
     try {
       const zone = await detectCloudflareZone({ data: { organizationId, domainId: detail.id } })
+      void queryClient.invalidateQueries({ queryKey: ['domains', organizationId] })
       void queryClient.invalidateQueries({ queryKey: ['domain-detail', organizationId, detail.id] })
       notify(
         zone ? t('domains.zoneDetected', { zone: zone.name }) : t('domains.zoneNotFound'),
@@ -170,8 +200,10 @@ function DomainsPage() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl px-4 sm:px-6 py-6 space-y-6" data-route="domains">
+    <div className="mx-auto max-w-6xl px-4 sm:px-6 py-6 space-y-6 animate-page-in" data-route="domains">
       <PageHeader
+        icon={Globe}
+        tone="cyan"
         title={t('domains.title')}
         description={t('domains.subtitle')}
         actions={
@@ -183,10 +215,11 @@ function DomainsPage() {
       />
 
       {domainsQuery.isLoading ? (
-        <Skeleton className="h-64 w-full" />
+        <Skeleton className="h-64 w-full rounded-xl" />
       ) : domains.length === 0 ? (
         <EmptyState
           icon={Globe}
+          tone="cyan"
           title={t('domains.emptyTitle')}
           description={t('domains.emptyHint')}
           action={
@@ -197,116 +230,184 @@ function DomainsPage() {
           }
         />
       ) : (
-        <div className="grid gap-6 lg:grid-cols-12 items-start">
-          {/* Domain List */}
-          <Card className="lg:col-span-4 py-2 gap-0">
-            <div className="divide-y">
+        <Card className="overflow-hidden p-0">
+          <Table>
+            <TableHeader>
+              <TableRow className="bg-muted/35 hover:bg-muted/35">
+                <TableHead className="pl-5">{t('domains.domainName')}</TableHead>
+                <TableHead>{t('common.status')}</TableHead>
+                <TableHead>{t('domains.cloudflareColumn')}</TableHead>
+                <TableHead>{t('domains.lastVerifiedColumn')}</TableHead>
+                <TableHead className="text-right pr-5">{t('common.actions')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {domains.map((d) => (
-                <button
+                <TableRow
                   key={d.id}
-                  type="button"
-                  onClick={() => setSelectedId(d.id)}
-                  className={`w-full flex items-center justify-between gap-2 px-4 py-3 text-left transition-colors cursor-pointer ${
-                    d.id === activeDomainId ? 'bg-accent' : 'hover:bg-muted/40'
-                  }`}
+                  onClick={() => setDetailDomainId(d.id)}
+                  className="group cursor-pointer hover:bg-accent/45 transition-colors"
                 >
-                  <span className="font-mono text-sm truncate">{d.name}</span>
-                  <Badge variant={d.status === 'verified' ? 'success' : d.status === 'failed' ? 'destructive' : 'secondary'}>
-                    {t(`common.${d.status}`)}
-                  </Badge>
-                </button>
-              ))}
-            </div>
-          </Card>
-
-          {/* Domain Details */}
-          {detail && (
-            <div className="lg:col-span-8 space-y-5">
-              <Card>
-                <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <CardTitle className="text-base font-mono">{detail.name}</CardTitle>
-                      <Badge variant={detail.status === 'verified' ? 'success' : detail.status === 'failed' ? 'destructive' : 'secondary'}>
-                        {t(`common.${detail.status}`)}
-                      </Badge>
+                  <TableCell className="pl-5 py-3.5">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <TintedIcon icon={Globe} tone={d.status === 'verified' ? 'emerald' : 'cyan'} size="sm" />
+                      <span className="font-mono text-sm font-semibold truncate text-foreground">{d.name}</span>
                     </div>
-                    {detail.lastVerifiedAt && (
-                      <CardDescription className="mt-1">
-                        {t('domains.verifiedAt', {
-                          time: `${formatDate(new Date(detail.lastVerifiedAt), locale, timezone)} ${formatTime(new Date(detail.lastVerifiedAt), locale, timezone)}`,
-                        })}
-                      </CardDescription>
+                  </TableCell>
+                  <TableCell>
+                    <StatusPulse
+                      tone={d.status === 'verified' ? 'healthy' : d.status === 'failed' ? 'error' : 'warning'}
+                      label={t(`common.${d.status}`)}
+                    />
+                  </TableCell>
+                  <TableCell>
+                    {d.cloudflareZoneId ? (
+                      <Badge variant="outline" className="gap-1.5 font-mono text-[11px] border-orange-500/30 bg-orange-500/8 text-orange-700 dark:text-orange-300">
+                        <ProviderMark driver="cloudflare" className="size-3" />
+                        <span className="truncate max-w-36">{d.cloudflareZoneId}</span>
+                      </Badge>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">—</span>
                     )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Button variant="outline" size="sm" onClick={handleVerify} disabled={busy}>
-                      <RefreshCw className={`size-3.5 ${busy ? 'animate-spin' : ''}`} />
+                  </TableCell>
+                  <TableCell className="text-xs text-muted-foreground tabular-nums">
+                    {d.lastVerifiedAt
+                      ? `${formatDate(new Date(d.lastVerifiedAt), locale, timezone, { month: 'short', day: 'numeric' })} ${formatTime(new Date(d.lastVerifiedAt), locale, timezone)}`
+                      : '—'}
+                  </TableCell>
+                  <TableCell className="text-right pr-5">
+                    <div className="inline-flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-8 gap-1"
+                        onClick={() => setDetailDomainId(d.id)}
+                      >
+                        <span>{t('domains.viewDetails')}</span>
+                        <ChevronRight className="size-3.5 text-muted-foreground group-hover:translate-x-0.5 transition-transform" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        disabled={busy}
+                        title={t('domains.verifyDns')}
+                        aria-label={t('domains.verifyDns')}
+                        onClick={() => void handleVerify(d.id)}
+                      >
+                        <RefreshCw className="size-3.5 text-primary" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className="hover:bg-destructive/10"
+                        title={t('common.delete')}
+                        aria-label={t('common.delete')}
+                        onClick={() => void handleDelete(d.id, d.name)}
+                      >
+                        <Trash2 className="size-3.5 text-destructive" />
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Card>
+      )}
+
+      {/* Domain Details Modal (Opens when clicking a domain row) */}
+      <Dialog open={Boolean(detailDomainId)} onOpenChange={(open) => !open && setDetailDomainId(null)}>
+        <DialogContent padded={false} className="max-w-3xl">
+          <div className="border-b border-border/80 bg-muted/35 px-6 py-4">
+            <DialogHeader
+              icon={
+                <TintedIcon
+                  icon={ShieldCheck}
+                  tone={detail?.status === 'verified' ? 'emerald' : 'cyan'}
+                  size="md"
+                />
+              }
+            >
+              <div className="flex flex-wrap items-center gap-2.5">
+                <DialogTitle className="font-mono text-base">{detail?.name ?? t('common.loading')}</DialogTitle>
+                {detail && (
+                  <StatusPulse
+                    tone={detail.status === 'verified' ? 'healthy' : detail.status === 'failed' ? 'error' : 'warning'}
+                    label={t(`common.${detail.status}`)}
+                  />
+                )}
+              </div>
+              <DialogDescription>
+                {detail?.lastVerifiedAt
+                  ? t('domains.verifiedAt', {
+                      time: `${formatDate(new Date(detail.lastVerifiedAt), locale, timezone)} ${formatTime(new Date(detail.lastVerifiedAt), locale, timezone)}`,
+                    })
+                  : t('domains.subtitle')}
+              </DialogDescription>
+            </DialogHeader>
+          </div>
+
+          <DialogBody className="space-y-5">
+            {detailQuery.isLoading || !detail ? (
+              <div className="space-y-3">
+                <Skeleton className="h-32 w-full rounded-xl" />
+                <Skeleton className="h-24 w-full rounded-xl" />
+              </div>
+            ) : (
+              <>
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-muted-foreground">{t('domains.dnsRecords')}</p>
+                    <Button variant="outline" size="sm" onClick={() => void handleVerify(detail.id)} disabled={busy}>
+                      <RefreshCw className={`size-3.5 text-primary ${busy ? 'animate-spin' : ''}`} />
                       <span>{busy ? t('domains.verifying') : t('domains.verifyDns')}</span>
                     </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={async () => {
-                        if (!organizationId || !window.confirm(t('domains.deleteConfirm', { name: detail.name }))) return
-                        await deleteDomain({ data: { organizationId, domainId: detail.id } })
-                        setSelectedId(null)
-                        void queryClient.invalidateQueries({ queryKey: ['domains', organizationId] })
-                        notify(t('common.deletedSuccessfully'), 'success')
-                      }}
-                    >
-                      <Trash2 className="size-4 text-destructive" />
-                    </Button>
                   </div>
-                </CardHeader>
-
-                <CardContent className="space-y-4">
-                  <p className="text-xs font-medium text-muted-foreground">{t('domains.dnsRecords')}</p>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>{t('domains.recordType')}</TableHead>
-                        <TableHead>{t('domains.recordName')}</TableHead>
-                        <TableHead>{t('domains.recordValue')}</TableHead>
-                        <TableHead>{t('common.status')}</TableHead>
-                        <TableHead className="w-10" />
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {detail.dnsRecords.map((rec) => (
-                        <TableRow key={rec.id}>
-                          <TableCell>
-                            <Badge variant="outline" className="font-mono text-[11px]">
-                              {rec.type}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="font-mono text-xs break-all">{rec.name}</TableCell>
-                          <TableCell className="font-mono text-xs break-all max-w-xs">{rec.value}</TableCell>
-                          <TableCell>
-                            <Badge variant={rec.status === 'verified' ? 'success' : rec.status === 'failed' ? 'destructive' : 'secondary'}>
-                              {t(`common.${rec.status}`)}
-                            </Badge>
-                          </TableCell>
-                          <TableCell>
-                            <CopyButton value={rec.value} size="icon-sm" variant="ghost" />
-                          </TableCell>
+                  <div className="rounded-xl border border-border/80 overflow-hidden">
+                    <Table>
+                      <TableHeader>
+                        <TableRow className="bg-muted/35 hover:bg-muted/35">
+                          <TableHead>{t('domains.recordType')}</TableHead>
+                          <TableHead>{t('domains.recordName')}</TableHead>
+                          <TableHead>{t('domains.recordValue')}</TableHead>
+                          <TableHead>{t('common.status')}</TableHead>
+                          <TableHead className="w-10" />
                         </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </CardContent>
-              </Card>
-
-              {/* Cloudflare DNS Assistant */}
-              <Card>
-                <CardHeader>
-                  <div className="flex items-center gap-2">
-                    <Cloud className="size-4 text-muted-foreground" />
-                    <CardTitle>{t('domains.cloudflareTitle')}</CardTitle>
+                      </TableHeader>
+                      <TableBody>
+                        {detail.dnsRecords.map((rec) => (
+                          <TableRow key={rec.id}>
+                            <TableCell>
+                              <Badge variant="info" className="font-mono text-[11px]">
+                                {rec.type}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="font-mono text-xs break-all">{rec.name}</TableCell>
+                            <TableCell className="font-mono text-xs break-all max-w-xs">{rec.value}</TableCell>
+                            <TableCell>
+                              <Badge variant={rec.status === 'verified' ? 'success' : rec.status === 'failed' ? 'destructive' : 'warning'}>
+                                {t(`common.${rec.status}`)}
+                              </Badge>
+                            </TableCell>
+                            <TableCell>
+                              <CopyButton value={rec.value} size="icon-sm" variant="ghost" />
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
                   </div>
-                  <CardDescription>{t('domains.cloudflareHint')}</CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-3">
+                </div>
+
+                {/* Branded Cloudflare DNS Assistant */}
+                <div className="rounded-xl border border-orange-500/25 bg-gradient-to-br from-orange-500/8 via-card to-card p-4 space-y-3.5">
+                  <div className="flex items-start gap-3">
+                    <ProviderBrandIcon driver="cloudflare" size="md" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-foreground">{t('domains.cloudflareTitle')}</p>
+                      <p className="text-xs text-muted-foreground mt-0.5">{t('domains.cloudflareHint')}</p>
+                    </div>
+                  </div>
                   {detail.status !== 'verified' ? (
                     <Alert>
                       <AlertDescription>{t('domains.verifyBeforeCloudflare')}</AlertDescription>
@@ -314,7 +415,8 @@ function DomainsPage() {
                   ) : (
                     <div className="flex flex-wrap items-center gap-2">
                       <Button variant="outline" size="sm" onClick={handleDetectZone} disabled={busy}>
-                        {t('domains.detectZone')}
+                        <ProviderMark driver="cloudflare" className="size-3.5" />
+                        <span>{t('domains.detectZone')}</span>
                       </Button>
                       <Button size="sm" onClick={handlePreviewDns} disabled={busy}>
                         {t('domains.previewDns')}
@@ -327,36 +429,62 @@ function DomainsPage() {
                       )}
                     </div>
                   )}
-                </CardContent>
-              </Card>
-            </div>
-          )}
-        </div>
-      )}
+                </div>
+              </>
+            )}
+          </DialogBody>
 
-      {/* Add Domain Dialog */}
+          <DialogFooter className="border-t border-border/80 bg-muted/25 px-6 py-3.5 sm:justify-between">
+            {detail ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                onClick={() => void handleDelete(detail.id, detail.name)}
+              >
+                <Trash2 className="size-3.5" />
+                <span>{t('common.delete')}</span>
+              </Button>
+            ) : (
+              <span />
+            )}
+            <Button type="button" variant="outline" size="sm" onClick={() => setDetailDomainId(null)}>
+              {t('common.close')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add Domain Modal */}
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
-        <DialogContent>
-          <DialogHeader>
+        <DialogContent padded={false}>
+          <DialogHeader
+            className="border-b bg-muted/30 px-6 py-4"
+            icon={<TintedIcon icon={Globe} tone="cyan" />}
+          >
             <DialogTitle>{t('domains.addDomain')}</DialogTitle>
             <DialogDescription>{t('domains.subtitle')}</DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleAdd} className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="domain-name">{t('domains.domainName')}</Label>
-              <Input
-                id="domain-name"
-                value={domainName}
-                onChange={(e) => setDomainName(e.target.value)}
-                placeholder={t('domains.domainPlaceholder')}
-                required
-              />
-            </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setAddOpen(false)}>
+          <form onSubmit={handleAdd}>
+            <DialogBody>
+              <div className="space-y-1.5">
+                <Label htmlFor="domain-name">{t('domains.domainName')}</Label>
+                <Input
+                  id="domain-name"
+                  className="font-mono text-sm"
+                  value={domainName}
+                  onChange={(e) => setDomainName(e.target.value)}
+                  placeholder={t('domains.domainPlaceholder')}
+                  required
+                />
+              </div>
+            </DialogBody>
+            <DialogFooter className="border-t bg-muted/20 px-6 py-3.5">
+              <Button type="button" variant="outline" size="sm" onClick={() => setAddOpen(false)}>
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" disabled={busy}>
+              <Button type="submit" size="sm" disabled={busy}>
                 {busy ? t('common.creating') : t('common.add')}
               </Button>
             </DialogFooter>
@@ -364,15 +492,18 @@ function DomainsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* DNS Diff Preview & Explicit MX/SPF Overwrite Confirmation Dialog */}
+      {/* DNS Diff Preview & Explicit MX/SPF Overwrite Confirmation Modal */}
       <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
-        <DialogContent className="max-w-2xl">
-          <DialogHeader>
+        <DialogContent padded={false} className="max-w-2xl">
+          <DialogHeader
+            className="border-b bg-muted/30 px-6 py-4"
+            icon={<ProviderBrandIcon driver="cloudflare" size="md" />}
+          >
             <DialogTitle>{t('domains.dnsDiffTitle')}</DialogTitle>
-            <DialogDescription>{detail?.name}</DialogDescription>
+            <DialogDescription className="font-mono">{detail?.name}</DialogDescription>
           </DialogHeader>
           {preview && (
-            <div className="space-y-4">
+            <DialogBody>
               {preview.requiresConfirmation && (
                 <Alert variant="warning">
                   <AlertTriangle className="size-4" />
@@ -383,9 +514,18 @@ function DomainsPage() {
               {preview.changes.length === 0 ? (
                 <p className="text-sm text-muted-foreground">{t('domains.dnsNoChanges')}</p>
               ) : (
-                <div className="divide-y rounded-md border">
+                <div className="space-y-2">
                   {preview.changes.map((change, idx) => (
-                    <div key={idx} className="px-3 py-2.5 text-xs space-y-1">
+                    <div
+                      key={idx}
+                      className={`rounded-xl border p-3 text-xs space-y-1 ${
+                        change.action === 'delete'
+                          ? 'border-rose-500/30 bg-rose-500/6'
+                          : change.action === 'update'
+                            ? 'border-amber-500/30 bg-amber-500/6'
+                            : 'border-emerald-500/30 bg-emerald-500/6'
+                      }`}
+                    >
                       <Badge
                         variant={
                           change.action === 'delete'
@@ -411,15 +551,16 @@ function DomainsPage() {
                   ))}
                 </div>
               )}
-            </div>
+            </DialogBody>
           )}
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setPreviewOpen(false)}>
+          <DialogFooter className="border-t bg-muted/20 px-6 py-3.5">
+            <Button type="button" variant="outline" size="sm" onClick={() => setPreviewOpen(false)}>
               {t('common.cancel')}
             </Button>
             {preview && preview.changes.length > 0 && (
               <Button
                 variant={preview.requiresConfirmation ? 'destructive' : 'default'}
+                size="sm"
                 onClick={handleApplyDns}
                 disabled={busy}
               >

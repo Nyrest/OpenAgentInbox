@@ -1,10 +1,12 @@
 import { useForm } from '@tanstack/react-form'
-import { Clock, Paperclip, Save, Send, Trash2 } from 'lucide-react'
+import { CalendarClock, Clock, Code2, FileText, Forward, Paperclip, Reply, Save, Send, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { TintedIcon } from '@/components/brand-icons'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -54,6 +56,11 @@ function parseAddresses(raw: string): { address: string }[] {
     .map((address) => ({ address }))
 }
 
+function toDatetimeLocal(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 export function ComposeDialog({
   open,
   onOpenChange,
@@ -70,6 +77,7 @@ export function ComposeDialog({
   const { t } = useTranslation()
   const { notify } = useToast()
   const [bodyTab, setBodyTab] = useState<'plain' | 'html'>('plain')
+  const [showCcBcc, setShowCcBcc] = useState(false)
   const [showSchedule, setShowSchedule] = useState(false)
   const [scheduledAt, setScheduledAt] = useState('')
   const [draftState, setDraftState] = useState<{ id: string; revision: number } | null>(null)
@@ -108,6 +116,7 @@ export function ComposeDialog({
   useEffect(() => {
     if (!open) return
     setShowSchedule(false)
+    setShowCcBcc(mode.kind === 'draft' && Boolean(mode.cc || mode.bcc))
     setScheduledAt('')
     setAttachments([])
     if (mode.kind === 'draft') {
@@ -300,6 +309,8 @@ export function ComposeDialog({
     }
   }
 
+  const headerIcon = mode.kind === 'reply' ? Reply : mode.kind === 'forward' ? Forward : Send
+  const headerTone = mode.kind === 'reply' ? 'cyan' : mode.kind === 'forward' ? 'violet' : 'indigo'
   const title =
     mode.kind === 'reply'
       ? t('inbox.replyTitle')
@@ -309,8 +320,11 @@ export function ComposeDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl">
-        <DialogHeader>
+      <DialogContent padded={false} className="max-w-2xl">
+        <DialogHeader
+          className="border-b bg-muted/30 px-6 py-4"
+          icon={<TintedIcon icon={headerIcon} tone={headerTone} />}
+        >
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{t('inbox.fromInbox')}</DialogDescription>
         </DialogHeader>
@@ -320,183 +334,237 @@ export function ComposeDialog({
             e.preventDefault()
             void form.handleSubmit()
           }}
-          className="space-y-3.5"
+          className="flex flex-col min-h-0 flex-1"
         >
-          <form.Field name="inboxId">
-            {(field) => (
-              <div className="space-y-1">
-                <Label>{t('inbox.fromInbox')}</Label>
-                <Select
-                  value={field.state.value}
-                  onValueChange={field.handleChange}
-                  disabled={mode.kind !== 'new'}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {inboxes.map((inbox) => (
-                      <SelectItem key={inbox.id} value={inbox.id}>
-                        {inbox.displayName ? `${inbox.displayName} <${inbox.email}>` : inbox.email}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-          </form.Field>
-
-          {mode.kind !== 'reply' && (
-            <div className="grid gap-3 sm:grid-cols-2">
-              <form.Field name="to">
-                {(field) => (
-                  <div className="space-y-1 sm:col-span-2">
-                    <Label htmlFor="compose-to">{t('inbox.to')}</Label>
-                    <Input
-                      id="compose-to"
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      placeholder={t('inbox.toPlaceholder')}
-                      required
-                    />
-                  </div>
-                )}
-              </form.Field>
-              <form.Field name="cc">
-                {(field) => (
-                  <div className="space-y-1">
-                    <Label htmlFor="compose-cc">{t('inbox.cc')}</Label>
-                    <Input
-                      id="compose-cc"
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      placeholder={t('inbox.ccPlaceholder')}
-                    />
-                  </div>
-                )}
-              </form.Field>
-              <form.Field name="bcc">
-                {(field) => (
-                  <div className="space-y-1">
-                    <Label htmlFor="compose-bcc">{t('inbox.bcc')}</Label>
-                    <Input
-                      id="compose-bcc"
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      placeholder={t('inbox.bccPlaceholder')}
-                    />
-                  </div>
-                )}
-              </form.Field>
-            </div>
-          )}
-
-          <form.Field name="subject">
-            {(field) => (
-              <div className="space-y-1">
-                <Label htmlFor="compose-subject">{t('inbox.subjectPlaceholder')}</Label>
-                <Input
-                  id="compose-subject"
-                  value={field.state.value}
-                  onChange={(e) => field.handleChange(e.target.value)}
-                  placeholder={t('inbox.subjectPlaceholder')}
-                />
-              </div>
-            )}
-          </form.Field>
-
-          <Tabs value={bodyTab} onValueChange={(v) => setBodyTab(v as 'plain' | 'html')}>
-            <TabsList>
-              <TabsTrigger value="plain">{t('inbox.plainMode')}</TabsTrigger>
-              <TabsTrigger value="html">{t('inbox.htmlMode')}</TabsTrigger>
-            </TabsList>
-            <TabsContent value="plain">
-              <form.Field name="textBody">
-                {(field) => (
-                  <Textarea
-                    rows={7}
+          <DialogBody className="space-y-4">
+            <form.Field name="inboxId">
+              {(field) => (
+                <div className="space-y-1.5">
+                  <Label>{t('inbox.fromInbox')}</Label>
+                  <Select
                     value={field.state.value}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                    placeholder={t('inbox.bodyPlaceholder')}
-                  />
-                )}
-              </form.Field>
-            </TabsContent>
-            <TabsContent value="html">
-              <form.Field name="htmlBody">
-                {(field) => (
-                  <Textarea
-                    rows={7}
-                    className="font-mono text-xs"
-                    value={field.state.value}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                    placeholder="<p>Hello...</p>"
-                  />
-                )}
-              </form.Field>
-            </TabsContent>
-          </Tabs>
-
-          {/* Attachments */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <Label className="inline-flex items-center gap-1.5">
-                <Paperclip className="size-3.5" />
-                <span>{t('inbox.attachments')}</span>
-              </Label>
-              <label className="text-xs font-medium text-primary hover:underline cursor-pointer">
-                <span>{t('inbox.uploadAttachment')}</span>
-                <input
-                  type="file"
-                  className="sr-only"
-                  onChange={(e) => {
-                    void handleAttachFile(e.target.files?.[0])
-                    e.target.value = ''
-                  }}
-                />
-              </label>
-            </div>
-            {attachments.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {attachments.map((att) => (
-                  <div
-                    key={att.id}
-                    className="inline-flex items-center gap-1.5 rounded-md border bg-muted/50 px-2.5 py-1 text-xs"
+                    onValueChange={field.handleChange}
+                    disabled={mode.kind !== 'new'}
                   >
-                    <span className="truncate max-w-44">{att.filename ?? att.id}</span>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveAttachment(att.id)}
-                      className="text-muted-foreground hover:text-destructive cursor-pointer"
-                      aria-label={t('common.remove')}
-                    >
-                      <Trash2 className="size-3" />
-                    </button>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {inboxes.map((inbox) => (
+                        <SelectItem key={inbox.id} value={inbox.id}>
+                          {inbox.displayName ? `${inbox.displayName} <${inbox.email}>` : inbox.email}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+            </form.Field>
+
+            {mode.kind !== 'reply' && (
+              <div className="space-y-3">
+                <form.Field name="to">
+                  {(field) => (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <Label htmlFor="compose-to">{t('inbox.to')}</Label>
+                        <button
+                          type="button"
+                          onClick={() => setShowCcBcc((v) => !v)}
+                          className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
+                        >
+                          {t('inbox.addCcBcc')}
+                        </button>
+                      </div>
+                      <Input
+                        id="compose-to"
+                        value={field.state.value}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        placeholder={t('inbox.toPlaceholder')}
+                        required
+                      />
+                    </div>
+                  )}
+                </form.Field>
+
+                {showCcBcc && (
+                  <div className="grid gap-3 sm:grid-cols-2 animate-page-in">
+                    <form.Field name="cc">
+                      {(field) => (
+                        <div className="space-y-1.5">
+                          <Label htmlFor="compose-cc">{t('inbox.cc')}</Label>
+                          <Input
+                            id="compose-cc"
+                            value={field.state.value}
+                            onChange={(e) => field.handleChange(e.target.value)}
+                            placeholder={t('inbox.ccPlaceholder')}
+                          />
+                        </div>
+                      )}
+                    </form.Field>
+                    <form.Field name="bcc">
+                      {(field) => (
+                        <div className="space-y-1.5">
+                          <Label htmlFor="compose-bcc">{t('inbox.bcc')}</Label>
+                          <Input
+                            id="compose-bcc"
+                            value={field.state.value}
+                            onChange={(e) => field.handleChange(e.target.value)}
+                            placeholder={t('inbox.bccPlaceholder')}
+                          />
+                        </div>
+                      )}
+                    </form.Field>
                   </div>
-                ))}
+                )}
               </div>
             )}
-          </div>
 
-          {showSchedule && (
-            <div className="flex flex-col sm:flex-row sm:items-end gap-2 rounded-md border bg-muted/30 p-3">
-              <div className="flex-1 space-y-1">
-                <Label htmlFor="schedule-time">{t('inbox.scheduledFor')}</Label>
-                <Input
-                  id="schedule-time"
-                  type="datetime-local"
-                  value={scheduledAt}
-                  onChange={(e) => setScheduledAt(e.target.value)}
-                />
+            <form.Field name="subject">
+              {(field) => (
+                <div className="space-y-1.5">
+                  <Label htmlFor="compose-subject">{t('inbox.subjectPlaceholder')}</Label>
+                  <Input
+                    id="compose-subject"
+                    value={field.state.value}
+                    onChange={(e) => field.handleChange(e.target.value)}
+                    placeholder={t('inbox.subjectPlaceholder')}
+                    className="font-medium"
+                  />
+                </div>
+              )}
+            </form.Field>
+
+            <Tabs value={bodyTab} onValueChange={(v) => setBodyTab(v as 'plain' | 'html')}>
+              <TabsList>
+                <TabsTrigger value="plain">
+                  <FileText className="size-3.5" />
+                  <span>{t('inbox.plainMode')}</span>
+                </TabsTrigger>
+                <TabsTrigger value="html">
+                  <Code2 className="size-3.5" />
+                  <span>{t('inbox.htmlMode')}</span>
+                </TabsTrigger>
+              </TabsList>
+              <TabsContent value="plain">
+                <form.Field name="textBody">
+                  {(field) => (
+                    <Textarea
+                      rows={7}
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder={t('inbox.bodyPlaceholder')}
+                    />
+                  )}
+                </form.Field>
+              </TabsContent>
+              <TabsContent value="html">
+                <form.Field name="htmlBody">
+                  {(field) => (
+                    <Textarea
+                      rows={7}
+                      className="font-mono text-xs"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="<p>Hello...</p>"
+                    />
+                  )}
+                </form.Field>
+              </TabsContent>
+            </Tabs>
+
+            {/* Attachments Bar */}
+            <div className="rounded-xl border border-dashed border-border bg-muted/25 px-3.5 py-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-muted-foreground inline-flex items-center gap-1.5">
+                  <Paperclip className="size-3.5 text-primary" />
+                  <span>{t('inbox.attachments')}</span>
+                </span>
+                <label className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:border-primary/40 hover:bg-accent cursor-pointer transition-colors">
+                  <Paperclip className="size-3" />
+                  <span>{t('inbox.uploadAttachment')}</span>
+                  <input
+                    type="file"
+                    className="sr-only"
+                    onChange={(e) => {
+                      void handleAttachFile(e.target.files?.[0])
+                      e.target.value = ''
+                    }}
+                  />
+                </label>
               </div>
-              <Button size="sm" onClick={handleSchedule} disabled={busy || !scheduledAt}>
-                <Clock className="size-3.5" />
-                <span>{t('inbox.scheduleSend')}</span>
-              </Button>
+              {attachments.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {attachments.map((att) => (
+                    <div
+                      key={att.id}
+                      className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1 text-xs shadow-2xs"
+                    >
+                      <span className="truncate max-w-44 font-medium">{att.filename ?? att.id}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveAttachment(att.id)}
+                        className="text-muted-foreground hover:text-destructive cursor-pointer"
+                        aria-label={t('common.remove')}
+                      >
+                        <Trash2 className="size-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-          )}
 
-          <DialogFooter className="pt-2">
+            {/* Schedule Send Drawer */}
+            {showSchedule && (
+              <div className="rounded-xl border border-violet-500/30 bg-violet-500/8 p-3.5 space-y-2.5 animate-page-in">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label htmlFor="schedule-time" className="inline-flex items-center gap-1.5 text-violet-700 dark:text-violet-200">
+                    <CalendarClock className="size-3.5" />
+                    <span>{t('inbox.scheduledFor')}</span>
+                  </Label>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-6 text-[11px] px-2"
+                      onClick={() => setScheduledAt(toDatetimeLocal(new Date(Date.now() + 3600_000)))}
+                    >
+                      {t('inbox.scheduleIn1Hour')}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-6 text-[11px] px-2"
+                      onClick={() => {
+                        const d = new Date()
+                        d.setDate(d.getDate() + 1)
+                        d.setHours(9, 0, 0, 0)
+                        setScheduledAt(toDatetimeLocal(d))
+                      }}
+                    >
+                      {t('inbox.scheduleTomorrow')}
+                    </Button>
+                  </div>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <Input
+                    id="schedule-time"
+                    type="datetime-local"
+                    value={scheduledAt}
+                    onChange={(e) => setScheduledAt(e.target.value)}
+                    className="flex-1"
+                  />
+                  <Button size="sm" onClick={handleSchedule} disabled={busy || !scheduledAt}>
+                    <Clock className="size-3.5" />
+                    <span>{t('inbox.scheduleSend')}</span>
+                  </Button>
+                </div>
+              </div>
+            )}
+          </DialogBody>
+
+          <DialogFooter className="border-t bg-muted/20 px-6 py-3.5">
             <div className="flex flex-wrap items-center justify-between w-full gap-2">
               <div className="flex items-center gap-1.5">
                 {mode.kind !== 'reply' && mode.kind !== 'forward' && (
@@ -506,12 +574,12 @@ export function ComposeDialog({
                       <span>{t('inbox.saveDraft')}</span>
                     </Button>
                     <Button
-                      variant="ghost"
+                      variant={showSchedule ? 'secondary' : 'ghost'}
                       size="sm"
                       onClick={() => setShowSchedule((s) => !s)}
                       disabled={busy}
                     >
-                      <Clock className="size-3.5" />
+                      <Clock className="size-3.5 text-violet-500" />
                       <span>{t('inbox.scheduleSend')}</span>
                     </Button>
                   </>

@@ -2,16 +2,18 @@ import { formatDate, formatNumber, formatTime } from '@openagentinbox/i18n'
 import { useHotkey } from '@tanstack/react-hotkeys'
 import { useDebouncedValue } from '@tanstack/react-pacer'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   Archive,
   ArrowLeft,
   Clock,
   Download,
+  FileEdit,
   Forward,
   Inbox as InboxIcon,
   Keyboard,
+  Layers,
   Mail,
   MailOpen,
   Paperclip,
@@ -20,6 +22,7 @@ import {
   Reply,
   ReplyAll,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Tag,
@@ -28,6 +31,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
+import { LetterAvatar } from '@/components/brand-icons'
 import { ComposeDialog, type ComposeMode } from '@/components/compose-dialog'
 import { EmptyState } from '@/components/page-header'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -37,7 +41,6 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Switch } from '@/components/ui/switch'
 import { useToast } from '@/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { usePreferences } from '@/lib/preferences'
@@ -74,6 +77,15 @@ export const Route = createFileRoute('/_app/inbox')({
 
 type InboxView = 'inbox' | 'unread' | 'starred' | 'archived' | 'drafts' | 'scheduled'
 
+const VIEW_TABS: { key: InboxView; icon: typeof InboxIcon }[] = [
+  { key: 'inbox', icon: InboxIcon },
+  { key: 'unread', icon: Mail },
+  { key: 'starred', icon: Star },
+  { key: 'archived', icon: Archive },
+  { key: 'drafts', icon: FileEdit },
+  { key: 'scheduled', icon: Clock },
+]
+
 type ListRow = {
   id: string
   inboxId: string
@@ -96,6 +108,7 @@ function UnifiedInboxPage() {
   const { locale, timezone } = usePreferences()
   const { organizationId } = useWorkspace()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const routeSearch = Route.useSearch()
 
   const [selectedInboxId, setSelectedInboxId] = useState<string>(routeSearch.inboxId ?? 'all')
@@ -111,6 +124,31 @@ function UnifiedInboxPage() {
   const [composeOpen, setComposeOpen] = useState(Boolean(routeSearch.compose))
   const [composeMode, setComposeMode] = useState<ComposeMode>({ kind: 'new' })
   const [newLabelName, setNewLabelName] = useState('')
+
+  useEffect(() => {
+    setSelectedInboxId(routeSearch.inboxId ?? 'all')
+  }, [routeSearch.inboxId])
+
+  useEffect(() => {
+    if (routeSearch.compose) {
+      setComposeMode({ kind: 'new', defaultInboxId: routeSearch.inboxId })
+      setComposeOpen(true)
+    }
+  }, [routeSearch.compose, routeSearch.inboxId])
+
+  function handleInboxChange(nextId: string) {
+    setSelectedInboxId(nextId)
+    setSelectedLocator(null)
+    void navigate({
+      to: '/inbox',
+      search: (prev) => ({
+        ...prev,
+        inboxId: nextId === 'all' ? undefined : nextId,
+        messageId: undefined,
+      }),
+      replace: true,
+    })
+  }
 
   const searchInputRef = useRef<HTMLInputElement>(null)
   const listScrollRef = useRef<HTMLDivElement>(null)
@@ -205,7 +243,7 @@ function UnifiedInboxPage() {
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => listScrollRef.current,
-    estimateSize: () => 78,
+    estimateSize: () => 84,
     overscan: 6,
   })
 
@@ -234,7 +272,6 @@ function UnifiedInboxPage() {
     [rows, selectedLocator],
   )
 
-  // TanStack Hotkeys: J / K / C / R / / / E
   useHotkey('J', () => {
     if (rows.length === 0) return
     const next = rows[Math.min(rows.length - 1, selectedIndex + 1)]
@@ -347,27 +384,32 @@ function UnifiedInboxPage() {
   const detail = detailQuery.data
 
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)] lg:h-screen" data-route="inbox">
+    <div className="flex flex-col h-[calc(100vh-3.5rem)] lg:h-screen animate-page-in" data-route="inbox">
       {/* Top Toolbar */}
-      <div className="border-b bg-background px-4 py-3 space-y-2.5 shrink-0">
+      <div className="border-b border-border/80 bg-card/70 backdrop-blur-md px-4 py-3 space-y-2.5 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-52">
-            <Search className="size-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <Input
-              ref={searchInputRef}
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder={t('inbox.searchPlaceholder')}
-              className="pl-9 h-9"
-            />
-          </div>
+          <Button variant="ghost" size="sm" className="h-9 px-2.5 gap-1.5 text-muted-foreground hover:text-foreground" asChild>
+            <Link to="/inboxes">
+              <ArrowLeft className="size-3.5" />
+              <span className="hidden sm:inline">{t('inboxes.backToInboxes')}</span>
+            </Link>
+          </Button>
 
-          <Select value={selectedInboxId} onValueChange={setSelectedInboxId}>
-            <SelectTrigger className="w-48 h-9">
-              <SelectValue />
+          <Select value={selectedInboxId} onValueChange={handleInboxChange}>
+            <SelectTrigger className="w-60 h-9 bg-background font-medium [&_[data-slot=select-value]]:truncate">
+              <div className="flex items-center gap-2 min-w-0 overflow-hidden">
+                {selectedInboxId === 'all' ? (
+                  <Layers className="size-3.5 text-primary shrink-0" />
+                ) : (
+                  <LetterAvatar text={inboxMap.get(selectedInboxId)?.displayName || inboxMap.get(selectedInboxId)?.email || 'M'} size="xs" />
+                )}
+                <span className="truncate whitespace-nowrap">
+                  <SelectValue />
+                </span>
+              </div>
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">{t('inbox.allInboxes')}</SelectItem>
+              <SelectItem value="all">{t('inboxes.openUnified')}</SelectItem>
               {inboxes.map((inbox) => (
                 <SelectItem key={inbox.id} value={inbox.id}>
                   {inbox.email}
@@ -376,13 +418,55 @@ function UnifiedInboxPage() {
             </SelectContent>
           </Select>
 
+          {selectedInboxId !== 'all' && (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-9 gap-1.5 text-xs"
+                onClick={() => handleInboxChange('all')}
+              >
+                <Layers className="size-3.5 text-primary" />
+                <span className="hidden md:inline">{t('inboxes.openUnified')}</span>
+              </Button>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button variant="ghost" size="icon-sm" className="h-9 w-9" asChild aria-label={t('inboxes.manageSettings')}>
+                    <Link to="/inboxes" search={{ manage: selectedInboxId }}>
+                      <SlidersHorizontal className="size-4" />
+                    </Link>
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{t('inboxes.manageSettings')}</TooltipContent>
+              </Tooltip>
+            </>
+          )}
+
+          <div className="relative flex-1 min-w-44">
+            <Search className="size-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Input
+              ref={searchInputRef}
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder={t('inbox.searchPlaceholder')}
+              className="pl-9 h-9 bg-background"
+            />
+          </div>
+
           <Tooltip>
             <TooltipTrigger asChild>
-              <label className="inline-flex items-center gap-2 rounded-md border px-2.5 h-9 text-xs cursor-pointer hover:bg-muted/50">
-                <Sparkles className="size-3.5 text-muted-foreground" />
+              <button
+                type="button"
+                onClick={() => setEnhancedSearch((v) => !v)}
+                className={`inline-flex items-center gap-2 rounded-lg border px-3 h-9 text-xs font-medium transition-all cursor-pointer ${
+                  enhancedSearch
+                    ? 'border-violet-500/50 bg-violet-500/14 text-violet-700 dark:text-violet-200 shadow-xs'
+                    : 'border-border bg-background text-muted-foreground hover:text-foreground hover:border-primary/35'
+                }`}
+              >
+                <Sparkles className={`size-3.5 ${enhancedSearch ? 'text-violet-500 animate-pulse' : ''}`} />
                 <span className="hidden sm:inline">{t('inbox.enhancedSearch')}</span>
-                <Switch checked={enhancedSearch} onCheckedChange={setEnhancedSearch} />
-              </label>
+              </button>
             </TooltipTrigger>
             <TooltipContent>{t('inbox.enhancedSearchTooltip')}</TooltipContent>
           </Tooltip>
@@ -394,7 +478,7 @@ function UnifiedInboxPage() {
               </Button>
             </TooltipTrigger>
             <TooltipContent className="space-y-1">
-              <p className="font-medium">{t('inbox.shortcutsTitle')}</p>
+              <p className="font-semibold">{t('inbox.shortcutsTitle')}</p>
               <p>J / K — {t('inbox.shortcutNext')} / {t('inbox.shortcutPrev')}</p>
               <p>C — {t('inbox.shortcutCompose')}</p>
               <p>R — {t('inbox.shortcutReply')}</p>
@@ -416,22 +500,29 @@ function UnifiedInboxPage() {
           </Button>
         </div>
 
-        {/* View filter pills */}
+        {/* Icon-equipped View Pills */}
         <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-          {(['inbox', 'unread', 'starred', 'archived', 'drafts', 'scheduled'] as InboxView[]).map((tab) => (
-            <Button
-              key={tab}
-              variant={view === tab ? 'secondary' : 'ghost'}
-              size="sm"
-              className="h-7 text-xs px-2.5"
-              onClick={() => {
-                setView(tab)
-                setSearchInput('')
-              }}
-            >
-              {t(`inbox.views.${tab}`)}
-            </Button>
-          ))}
+          {VIEW_TABS.map(({ key: tab, icon: TabIcon }) => {
+            const active = view === tab
+            return (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => {
+                  setView(tab)
+                  setSearchInput('')
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
+                  active
+                    ? 'bg-primary/14 text-primary shadow-2xs ring-1 ring-inset ring-primary/25 dark:text-indigo-200'
+                    : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
+                }`}
+              >
+                <TabIcon className="size-3.5" />
+                <span>{t(`inbox.views.${tab}`)}</span>
+              </button>
+            )
+          })}
         </div>
 
         {debouncedQuery && searchQuery.data?.degradedReason && (
@@ -449,16 +540,16 @@ function UnifiedInboxPage() {
       {view === 'drafts' || view === 'scheduled' ? (
         <div className="flex-1 overflow-y-auto p-4 sm:p-6">
           {!effectiveInboxId ? (
-            <EmptyState icon={InboxIcon} title={t('inbox.selectInboxFirst')} />
+            <EmptyState icon={InboxIcon} tone="indigo" title={t('inbox.selectInboxFirst')} />
           ) : view === 'drafts' ? (
             (draftsQuery.data?.items.length ?? 0) === 0 ? (
-              <EmptyState icon={Mail} title={t('inbox.noDrafts')} />
+              <EmptyState icon={FileEdit} tone="cyan" title={t('inbox.noDrafts')} />
             ) : (
-              <div className="divide-y rounded-lg border bg-card">
+              <div className="space-y-2 max-w-3xl">
                 {draftsQuery.data!.items.map((draft) => (
-                  <div key={draft.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                  <div key={draft.id} className="card-interactive flex items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3">
                     <div className="min-w-0">
-                      <p className="text-sm font-medium truncate">{draft.subject || t('inbox.noSubject')}</p>
+                      <p className="text-sm font-semibold truncate">{draft.subject || t('inbox.noSubject')}</p>
                       <p className="text-xs text-muted-foreground truncate mt-0.5">
                         {draft.recipients.map((r) => r.email).join(', ') || t('common.none')}
                       </p>
@@ -484,22 +575,20 @@ function UnifiedInboxPage() {
               </div>
             )
           ) : (scheduledQuery.data?.items.length ?? 0) === 0 ? (
-            <EmptyState icon={Clock} title={t('inbox.noScheduled')} />
+            <EmptyState icon={Clock} tone="violet" title={t('inbox.noScheduled')} />
           ) : (
-            <div className="divide-y rounded-lg border bg-card">
+            <div className="space-y-2 max-w-3xl">
               {scheduledQuery.data!.items.map((item) => {
                 const when = new Date(item.scheduledAt)
                 return (
-                  <div key={item.id} className="flex items-center justify-between gap-3 px-4 py-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <Badge variant={item.status === 'scheduled' ? 'secondary' : 'outline'}>
-                          {t(`inbox.status.${item.status as 'scheduled' | 'cancelled' | 'sent' | 'failed'}`)}
-                        </Badge>
-                        <span className="text-xs text-muted-foreground tabular-nums">
-                          {formatDate(when, locale, timezone)} {formatTime(when, locale, timezone)}
-                        </span>
-                      </div>
+                  <div key={item.id} className="card-elevated flex items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Badge variant={item.status === 'scheduled' ? 'violet' : 'outline'}>
+                        {t(`inbox.status.${item.status as 'scheduled' | 'cancelled' | 'sent' | 'failed'}`)}
+                      </Badge>
+                      <span className="text-xs font-medium tabular-nums">
+                        {formatDate(when, locale, timezone)} {formatTime(when, locale, timezone)}
+                      </span>
                     </div>
                     {item.status === 'scheduled' && (
                       <Button
@@ -525,18 +614,18 @@ function UnifiedInboxPage() {
           {/* Virtualized Message List */}
           <div
             ref={listScrollRef}
-            className={`lg:col-span-5 xl:col-span-4 border-r overflow-y-auto ${selectedLocator ? 'hidden lg:block' : 'block'}`}
+            className={`lg:col-span-5 xl:col-span-4 border-r border-border/80 bg-card/35 overflow-y-auto ${selectedLocator ? 'hidden lg:block' : 'block'}`}
           >
             {messagesQuery.isLoading || searchQuery.isLoading ? (
               <div className="p-3 space-y-2.5">
-                <Skeleton className="h-16 w-full" />
-                <Skeleton className="h-16 w-full" />
-                <Skeleton className="h-16 w-full" />
-                <Skeleton className="h-16 w-full" />
+                <Skeleton className="h-18 w-full rounded-xl" />
+                <Skeleton className="h-18 w-full rounded-xl" />
+                <Skeleton className="h-18 w-full rounded-xl" />
+                <Skeleton className="h-18 w-full rounded-xl" />
               </div>
             ) : rows.length === 0 ? (
               <div className="p-4">
-                <EmptyState icon={InboxIcon} title={t('inbox.noMessages')} description={t('inbox.noMessagesHint')} />
+                <EmptyState icon={InboxIcon} tone="indigo" title={t('inbox.noMessages')} description={t('inbox.noMessagesHint')} />
               </div>
             ) : (
               <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: 'relative', width: '100%' }}>
@@ -557,34 +646,38 @@ function UnifiedInboxPage() {
                         width: '100%',
                         transform: `translateY(${vRow.start}px)`,
                       }}
-                      className={`w-full text-left px-3.5 py-2.5 border-b transition-colors cursor-pointer ${
-                        active ? 'bg-accent' : 'hover:bg-muted/40'
+                      className={`relative w-full text-left px-3.5 py-3 border-b border-border/60 transition-colors cursor-pointer flex items-start gap-2.5 ${
+                        active ? 'bg-primary/10' : 'hover:bg-muted/45'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className={`text-xs truncate ${!row.readAt ? 'font-semibold text-foreground' : 'text-foreground/90'}`}>
-                          {row.fromName || row.fromAddress}
-                        </span>
-                        <span className="text-[11px] text-muted-foreground tabular-nums shrink-0">
-                          {formatDate(when, locale, timezone, { month: 'short', day: 'numeric' })}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5 mt-0.5">
-                        {!row.readAt && <span className="size-1.5 rounded-full bg-primary shrink-0" />}
-                        <span className={`text-xs truncate flex-1 ${!row.readAt ? 'font-semibold' : 'font-normal'}`}>
-                          {row.subject || t('inbox.noSubject')}
-                        </span>
-                        {row.starred && <Star className="size-3 fill-amber-400 text-amber-400 shrink-0" />}
-                      </div>
-                      <div className="flex items-center justify-between gap-2 mt-1">
-                        <span className="text-[11px] text-muted-foreground truncate">
-                          {row.snippet ?? inboxMeta?.email ?? ''}
-                        </span>
-                        {row.status && (
-                          <Badge variant="outline" className="text-[10px] px-1.5 py-0">
-                            {t(`inbox.status.${row.status as 'received' | 'queued' | 'sent' | 'accepted' | 'delivered' | 'bounced' | 'failed' | 'cancelled'}`)}
-                          </Badge>
-                        )}
+                      {active && <span className="absolute left-0 top-2 bottom-2 w-1 rounded-r-full bg-primary" />}
+                      <LetterAvatar text={row.fromName || row.fromAddress} size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`text-xs truncate ${!row.readAt ? 'font-bold text-foreground' : 'font-medium text-foreground/90'}`}>
+                            {row.fromName || row.fromAddress}
+                          </span>
+                          <span className="text-[11px] text-muted-foreground tabular-nums shrink-0">
+                            {formatDate(when, locale, timezone, { month: 'short', day: 'numeric' })}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          {!row.readAt && <span className="size-1.5 rounded-full bg-primary shrink-0" />}
+                          <span className={`text-xs truncate flex-1 ${!row.readAt ? 'font-semibold text-foreground' : 'text-foreground/80'}`}>
+                            {row.subject || t('inbox.noSubject')}
+                          </span>
+                          {row.starred && <Star className="size-3.5 fill-amber-400 text-amber-400 shrink-0" />}
+                        </div>
+                        <div className="flex items-center justify-between gap-2 mt-1">
+                          <span className="text-[11px] text-muted-foreground truncate">
+                            {row.snippet ?? inboxMeta?.email ?? ''}
+                          </span>
+                          {row.status && (
+                            <Badge variant={row.status === 'delivered' ? 'success' : row.status === 'bounced' || row.status === 'failed' ? 'destructive' : 'outline'} className="text-[10px] px-2 py-0">
+                              {t(`inbox.status.${row.status as 'received' | 'queued' | 'sent' | 'accepted' | 'delivered' | 'bounced' | 'failed' | 'cancelled'}`)}
+                            </Badge>
+                          )}
+                        </div>
                       </div>
                     </button>
                   )
@@ -594,11 +687,12 @@ function UnifiedInboxPage() {
           </div>
 
           {/* Detail & Thread Reader */}
-          <div className={`lg:col-span-7 xl:col-span-8 flex flex-col min-h-0 ${selectedLocator ? 'flex' : 'hidden lg:flex'}`}>
+          <div className={`lg:col-span-7 xl:col-span-8 flex flex-col min-h-0 bg-background/60 ${selectedLocator ? 'flex' : 'hidden lg:flex'}`}>
             {!selectedLocator ? (
               <div className="flex-1 flex items-center justify-center p-6">
                 <EmptyState
                   icon={MailOpen}
+                  tone="cyan"
                   title={t('inbox.selectMessage')}
                   description={t('inbox.selectMessageHint')}
                 />
@@ -607,13 +701,13 @@ function UnifiedInboxPage() {
               <div className="p-6 space-y-4">
                 <Skeleton className="h-7 w-2/3" />
                 <Skeleton className="h-4 w-1/2" />
-                <Skeleton className="h-48 w-full" />
+                <Skeleton className="h-48 w-full rounded-xl" />
               </div>
             ) : (
               <>
                 {/* Detail Toolbar */}
-                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b bg-card/40 shrink-0">
-                  <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b bg-card/65 backdrop-blur-sm shrink-0">
+                  <div className="flex items-center gap-1.5">
                     <Button
                       variant="ghost"
                       size="icon-sm"
@@ -636,7 +730,7 @@ function UnifiedInboxPage() {
                         setComposeOpen(true)
                       }}
                     >
-                      <Reply className="size-3.5" />
+                      <Reply className="size-3.5 text-cyan-500" />
                       <span>{t('inbox.reply')}</span>
                     </Button>
                     <Button
@@ -704,39 +798,55 @@ function UnifiedInboxPage() {
 
                 {/* Message Body + Thread */}
                 <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-lg font-semibold tracking-tight">
-                        {detail.subject || t('inbox.noSubject')}
-                      </h2>
-                      <Badge variant="outline">
-                        {t(`inbox.status.${detail.status as 'received' | 'queued' | 'sent' | 'accepted' | 'delivered' | 'bounced' | 'failed' | 'cancelled'}`)}
-                      </Badge>
-                    </div>
-
-                    <div className="text-xs text-muted-foreground space-y-0.5">
-                      <div>
-                        <span className="font-medium text-foreground">{t('inbox.from')}: </span>
-                        <span>{detail.fromName ? `${detail.fromName} <${detail.fromAddress}>` : detail.fromAddress}</span>
-                      </div>
-                      {detail.recipients.length > 0 && (
-                        <div>
-                          <span className="font-medium text-foreground">{t('inbox.to')}: </span>
-                          <span>
-                            {detail.recipients
-                              .filter((r) => r.kind === 'to')
-                              .map((r) => r.email)
-                              .join(', ')}
-                          </span>
+                  <div className="rounded-2xl border bg-card p-5 space-y-4 shadow-2xs">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <LetterAvatar text={detail.fromName || detail.fromAddress} size="md" />
+                        <div className="min-w-0">
+                          <h2 className="text-lg font-bold tracking-tight leading-snug">
+                            {detail.subject || t('inbox.noSubject')}
+                          </h2>
+                          <p className="text-xs text-muted-foreground mt-0.5">
+                            <span className="font-semibold text-foreground">
+                              {detail.fromName || detail.fromAddress}
+                            </span>
+                            {detail.fromName && <span className="ml-1">&lt;{detail.fromAddress}&gt;</span>}
+                          </p>
+                          {detail.recipients.length > 0 && (
+                            <p className="text-xs text-muted-foreground mt-0.5">
+                              <span>{t('inbox.to')}: </span>
+                              <span>
+                                {detail.recipients
+                                  .filter((r) => r.kind === 'to')
+                                  .map((r) => r.email)
+                                  .join(', ')}
+                              </span>
+                            </p>
+                          )}
                         </div>
-                      )}
-                      <div className="tabular-nums">
-                        {formatDate(new Date(detail.messageAt), locale, timezone)}{' '}
-                        {formatTime(new Date(detail.messageAt), locale, timezone)}
+                      </div>
+                      <div className="flex flex-col items-end gap-1.5 shrink-0">
+                        <Badge
+                          variant={
+                            detail.status === 'sent' || detail.status === 'received'
+                              ? 'success'
+                              : detail.status === 'failed' || detail.status === 'cancelled'
+                                ? 'destructive'
+                                : detail.status === 'queued' || detail.status === 'sending'
+                                  ? 'info'
+                                  : 'secondary'
+                          }
+                        >
+                          {t(`inbox.status.${detail.status as 'received' | 'queued' | 'sent' | 'accepted' | 'delivered' | 'bounced' | 'failed' | 'cancelled'}`)}
+                        </Badge>
+                        <span className="text-[11px] text-muted-foreground tabular-nums">
+                          {formatDate(new Date(detail.messageAt), locale, timezone)}{' '}
+                          {formatTime(new Date(detail.messageAt), locale, timezone)}
+                        </span>
                       </div>
                     </div>
 
-                    {/* Labels */}
+                    {/* Interactive Label Chips */}
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       {(labelsQuery.data ?? []).map((lbl) => {
                         const assigned = detail.labels.some((l) => l.id === lbl.id)
@@ -745,10 +855,10 @@ function UnifiedInboxPage() {
                             key={lbl.id}
                             type="button"
                             onClick={() => void handleToggleLabel(lbl.id, !assigned)}
-                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors cursor-pointer ${
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-all cursor-pointer ${
                               assigned
-                                ? 'bg-primary text-primary-foreground border-primary'
-                                : 'bg-background text-muted-foreground hover:bg-muted'
+                                ? 'bg-primary text-primary-foreground border-primary shadow-2xs'
+                                : 'bg-muted/50 text-muted-foreground border-border hover:border-primary/40 hover:text-foreground'
                             }`}
                           >
                             <Tag className="size-2.5" />
@@ -767,72 +877,76 @@ function UnifiedInboxPage() {
                             }
                           }}
                           placeholder={t('inbox.newLabelPlaceholder')}
-                          className="h-6 w-28 text-[11px] px-2"
+                          className="h-6 w-28 text-[11px] px-2 rounded-full"
                         />
-                        <Button variant="ghost" size="icon-sm" className="size-6" onClick={handleCreateLabel}>
+                        <Button variant="ghost" size="icon-sm" className="size-6 rounded-full" onClick={handleCreateLabel}>
                           <Plus className="size-3" />
                         </Button>
                       </div>
                     </div>
-                  </div>
 
-                  <Separator />
+                    <Separator />
 
-                  {/* Sanitized HTML or Plain Text */}
-                  {detail.sanitizedHtml ? (
-                    <div
-                      className="mail-prose"
-                      dangerouslySetInnerHTML={{ __html: detail.sanitizedHtml }}
-                    />
-                  ) : (
-                    <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed text-foreground">
-                      {detail.textBody || ''}
-                    </pre>
-                  )}
+                    {/* Sanitized HTML or Plain Text */}
+                    {detail.sanitizedHtml ? (
+                      <div
+                        className="mail-prose"
+                        dangerouslySetInnerHTML={{ __html: detail.sanitizedHtml }}
+                      />
+                    ) : (
+                      <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed text-foreground">
+                        {detail.textBody || ''}
+                      </pre>
+                    )}
 
-                  {/* Attachments */}
-                  {detail.attachments.length > 0 && (
-                    <div className="space-y-2 pt-2">
-                      <p className="text-xs font-medium text-muted-foreground inline-flex items-center gap-1.5">
-                        <Paperclip className="size-3.5" />
-                        <span>{t('inbox.attachments')}</span>
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        {detail.attachments.map((att) => (
-                          <a
-                            key={att.id}
-                            href={`/api/attachments/${encodeURIComponent(att.id)}?inboxId=${encodeURIComponent(detail.inboxId)}`}
-                            className="inline-flex items-center gap-2 rounded-md border bg-card px-3 py-1.5 text-xs hover:bg-muted/50 transition-colors"
-                          >
-                            <Download className="size-3.5 text-muted-foreground" />
-                            <span className="font-medium max-w-48 truncate">{att.filename ?? att.id}</span>
-                            <span className="text-muted-foreground tabular-nums">
-                              {formatNumber(Math.max(1, Math.round(att.sizeBytes / 1024)), locale)} KB
-                            </span>
-                          </a>
-                        ))}
+                    {/* Attachments */}
+                    {detail.attachments.length > 0 && (
+                      <div className="space-y-2 pt-3 border-t">
+                        <p className="text-xs font-semibold text-muted-foreground inline-flex items-center gap-1.5">
+                          <Paperclip className="size-3.5 text-primary" />
+                          <span>{t('inbox.attachments')}</span>
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {detail.attachments.map((att) => (
+                            <a
+                              key={att.id}
+                              href={`/api/attachments/${encodeURIComponent(att.id)}?inboxId=${encodeURIComponent(detail.inboxId)}`}
+                              className="card-interactive inline-flex items-center gap-2 rounded-xl border bg-muted/35 px-3 py-2 text-xs"
+                            >
+                              <Download className="size-3.5 text-primary" />
+                              <span className="font-medium max-w-48 truncate">{att.filename ?? att.id}</span>
+                              <span className="text-muted-foreground tabular-nums">
+                                {formatNumber(Math.max(1, Math.round(att.sizeBytes / 1024)), locale)} KB
+                              </span>
+                            </a>
+                          ))}
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    )}
+                  </div>
 
                   {/* Thread messages selector */}
                   {(threadQuery.data?.messages.length ?? 0) > 1 && (
-                    <div className="pt-4 space-y-2">
-                      <Separator />
-                      <p className="text-xs font-medium text-muted-foreground pt-2">
+                    <div className="space-y-2">
+                      <p className="text-xs font-semibold text-muted-foreground">
                         {t('common.countItems', { count: threadQuery.data!.messages.length })}
                       </p>
-                      <div className="divide-y rounded-md border">
+                      <div className="space-y-1.5">
                         {threadQuery.data!.messages.map((item) => (
                           <button
                             key={item.id}
                             type="button"
                             onClick={() => setSelectedLocator({ inboxId: item.inboxId, messageId: item.id })}
-                            className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs cursor-pointer ${
-                              item.id === detail.id ? 'bg-accent font-medium' : 'hover:bg-muted/40'
+                            className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left text-xs transition-all cursor-pointer ${
+                              item.id === detail.id
+                                ? 'border-primary/45 bg-primary/8 font-semibold'
+                                : 'border-border/70 bg-card hover:bg-muted/40'
                             }`}
                           >
-                            <span className="truncate">{item.fromName || item.fromAddress}</span>
+                            <div className="flex items-center gap-2 min-w-0">
+                              <LetterAvatar text={item.fromName || item.fromAddress} size="xs" />
+                              <span className="truncate">{item.fromName || item.fromAddress}</span>
+                            </div>
                             <span className="text-muted-foreground tabular-nums shrink-0">
                               {formatDate(new Date(item.messageAt), locale, timezone, { month: 'short', day: 'numeric' })}{' '}
                               {formatTime(new Date(item.messageAt), locale, timezone)}
@@ -851,7 +965,16 @@ function UnifiedInboxPage() {
 
       <ComposeDialog
         open={composeOpen}
-        onOpenChange={setComposeOpen}
+        onOpenChange={(next) => {
+          setComposeOpen(next)
+          if (!next && routeSearch.compose) {
+            void navigate({
+              to: '/inbox',
+              search: (prev) => ({ ...prev, compose: undefined }),
+              replace: true,
+            })
+          }
+        }}
         mode={composeMode}
         inboxes={inboxes}
         onSuccess={invalidateMail}

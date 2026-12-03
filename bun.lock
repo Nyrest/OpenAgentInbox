@@ -32,6 +32,7 @@
         "@tanstack/react-router": "1.170.46",
         "@tanstack/react-start": "1.170.0",
         "@tanstack/react-virtual": "3.14.31",
+        "@thesvg/react": "^4.1.0",
         "better-auth": "1.7.29",
         "class-variance-authority": "0.7.1",
         "clsx": "2.1.1",
@@ -750,6 +751,8 @@
     "@tanstack/virtual-core": ["@tanstack/virtual-core@3.19.16", "", {}, "sha512-bdHBFIYGLvR/yb7slnoR+PdbgxBnLG2emsjxpOrXBbY9scz6hNyCYJqA2oXEF/xOYcy8iyxO413qMgBbwkBjmQ=="],
 
     "@tanstack/virtual-file-routes": ["@tanstack/virtual-file-routes@1.162.0", "", {}, "sha512-uhOeFyxLcU41HzvrxsGpiWdcMbScY1EDgbZ5K7DVRMYInbLYWAC0EA/kx9wXAoSM8q82bUG2hRl8+EAjE6XAbA=="],
+
+    "@thesvg/react": ["@thesvg/react@4.1.0", "", { "peerDependencies": { "react": ">=18" } }, "sha512-K/pK21nG+K0yTx1iRdWLoR90PRGGiG7B2vaqKnitef5ta3CKJL5nObpSiOSPXl55GgrxWs7Z3joBNG6W0BCnbw=="],
 
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 

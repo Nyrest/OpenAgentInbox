@@ -1,5 +1,6 @@
-import { BookOpen, CheckCircle2, ExternalLink, HelpCircle, Wrench } from 'lucide-react'
+import { BookOpen, CheckCircle2, ExternalLink, HelpCircle, Sparkles, Wrench } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { TintedIcon } from './brand-icons'
 import { CopyButton } from './copy-button'
 import { Button } from './ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card'
@@ -20,9 +21,9 @@ export function ProviderGuidePanel({
   return (
     <Card className="h-fit">
       <CardHeader>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <BookOpen className="size-4 text-muted-foreground" />
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5">
+            <TintedIcon icon={BookOpen} tone="indigo" size="sm" />
             <CardTitle>{t('setup.guide.title')}</CardTitle>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -48,20 +49,24 @@ export function ProviderGuidePanel({
       </CardHeader>
 
       <CardContent className="space-y-4 text-xs">
-        <div>
-          <p className="font-medium text-foreground mb-1">{t('setup.guide.prerequisites')}</p>
+        <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/6 p-3">
+          <p className="font-semibold text-foreground mb-1 flex items-center gap-1.5">
+            <Sparkles className="size-3.5 text-indigo-500" />
+            <span>{t('setup.guide.prerequisites')}</span>
+          </p>
           <p className="text-muted-foreground leading-relaxed">{t(`setup.guide.${guideKey}.prereq`)}</p>
         </div>
 
-        <Separator />
-
         <div>
-          <p className="font-medium text-foreground mb-2">{t('setup.guide.externalSteps')}</p>
-          <ol className="space-y-2 list-decimal pl-4 text-muted-foreground leading-relaxed">
+          <p className="font-semibold text-foreground mb-2.5">{t('setup.guide.externalSteps')}</p>
+          <ol className="space-y-2.5">
             {Array.isArray(steps) &&
               steps.map((step, index) => (
-                <li key={index} className="pl-1">
-                  {step}
+                <li key={index} className="flex items-start gap-2.5 text-muted-foreground leading-relaxed">
+                  <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/12 text-[11px] font-semibold text-primary mt-0.5">
+                    {index + 1}
+                  </span>
+                  <span className="flex-1">{step}</span>
                 </li>
               ))}
           </ol>
@@ -71,14 +76,19 @@ export function ProviderGuidePanel({
           <>
             <Separator />
             <div className="space-y-2">
-              <p className="font-medium text-foreground">{t('setup.guide.copyableValues')}</p>
+              <p className="font-semibold text-foreground">{t('setup.guide.copyableValues')}</p>
               {copyableValues.map((item) => (
-                <div key={item.label} className="rounded-md border bg-muted/40 p-2.5 space-y-1">
+                <div key={item.label} className="rounded-xl border code-surface p-3 space-y-1">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-muted-foreground">{item.label}</span>
-                    <CopyButton value={item.value} size="icon-sm" variant="ghost" />
+                    <span className="text-[11px] font-medium text-slate-400">{item.label}</span>
+                    <CopyButton
+                      value={item.value}
+                      size="icon-sm"
+                      variant="ghost"
+                      className="text-slate-300 hover:bg-white/10 hover:text-white"
+                    />
                   </div>
-                  <code className="block font-mono text-[11px] break-all text-foreground">{item.value}</code>
+                  <code className="block font-mono text-[11px] break-all text-cyan-200">{item.value}</code>
                 </div>
               ))}
             </div>
@@ -87,28 +97,30 @@ export function ProviderGuidePanel({
 
         <Separator />
 
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1.5 font-medium text-foreground">
-            <Wrench className="size-3.5 text-muted-foreground" />
-            <span>{t('setup.guide.whatWeHandle')}</span>
+        <div className="grid gap-2.5">
+          <div className="rounded-xl border bg-muted/35 p-3 space-y-1">
+            <div className="flex items-center gap-1.5 font-semibold text-foreground">
+              <Wrench className="size-3.5 text-indigo-500" />
+              <span>{t('setup.guide.whatWeHandle')}</span>
+            </div>
+            <p className="text-muted-foreground leading-relaxed">{t(`setup.guide.${guideKey}.automated`)}</p>
           </div>
-          <p className="text-muted-foreground leading-relaxed">{t(`setup.guide.${guideKey}.automated`)}</p>
-        </div>
 
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1.5 font-medium text-foreground">
-            <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-            <span>{t('setup.guide.verifyStep')}</span>
+          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/6 p-3 space-y-1">
+            <div className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+              <CheckCircle2 className="size-3.5" />
+              <span>{t('setup.guide.verifyStep')}</span>
+            </div>
+            <p className="text-muted-foreground leading-relaxed">{t(`setup.guide.${guideKey}.verify`)}</p>
           </div>
-          <p className="text-muted-foreground leading-relaxed">{t(`setup.guide.${guideKey}.verify`)}</p>
-        </div>
 
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1.5 font-medium text-foreground">
-            <HelpCircle className="size-3.5 text-amber-600 dark:text-amber-400" />
-            <span>{t('setup.guide.troubleshooting')}</span>
+          <div className="rounded-xl border border-amber-500/25 bg-amber-500/6 p-3 space-y-1">
+            <div className="flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-300">
+              <HelpCircle className="size-3.5" />
+              <span>{t('setup.guide.troubleshooting')}</span>
+            </div>
+            <p className="text-muted-foreground leading-relaxed">{t(`setup.guide.${guideKey}.troubleshoot`)}</p>
           </div>
-          <p className="text-muted-foreground leading-relaxed">{t(`setup.guide.${guideKey}.troubleshoot`)}</p>
         </div>
       </CardContent>
     </Card>

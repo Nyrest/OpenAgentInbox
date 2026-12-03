@@ -1,18 +1,42 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute } from '@tanstack/react-router'
-import { Mail, Plus, Shield, Sparkles, Trash2, Users } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import {
+  ArrowRight,
+  AtSign,
+  Globe,
+  Inbox,
+  Layers,
+  Mail,
+  Plus,
+  Shield,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  Users,
+} from 'lucide-react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { z } from 'zod'
+import { LetterAvatar, ProviderBrandIcon, StatusPulse, TintedIcon } from '@/components/brand-icons'
 import { EmptyState, PageHeader } from '@/components/page-header'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/components/ui/toast'
@@ -40,17 +64,24 @@ import { listInboxLabels } from '@/server/messages.functions'
 import { listOrganizationMembers } from '@/server/org.functions'
 import { listProviderConnections } from '@/server/providers.functions'
 
+const inboxesSearchSchema = z.object({
+  manage: z.string().optional(),
+})
+
 export const Route = createFileRoute('/_app/inboxes')({
+  validateSearch: inboxesSearchSchema,
   component: InboxesPage,
 })
 
 function InboxesPage() {
   const { t } = useTranslation()
   const { notify } = useToast()
+  const navigate = useNavigate()
+  const routeSearch = Route.useSearch()
   const { organizationId } = useWorkspace()
   const queryClient = useQueryClient()
 
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [manageId, setManageId] = useState<string | null>(routeSearch.manage ?? null)
   const [createOpen, setCreateOpen] = useState(false)
   const [newEmail, setNewEmail] = useState('')
   const [newDisplayName, setNewDisplayName] = useState('')
@@ -59,6 +90,10 @@ function InboxesPage() {
   const [newInboundId, setNewInboundId] = useState<string>('none')
   const [newOutboundId, setNewOutboundId] = useState<string>('none')
   const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (routeSearch.manage) setManageId(routeSearch.manage)
+  }, [routeSearch.manage])
 
   const inboxesQuery = useQuery({
     queryKey: ['inboxes', organizationId],
@@ -85,18 +120,28 @@ function InboxesPage() {
   })
 
   const inboxes = inboxesQuery.data ?? []
-  const activeInbox = inboxes.find((i) => i.id === selectedId) ?? inboxes[0] ?? null
   const domains = domainsQuery.data ?? []
   const providers = providersQuery.data ?? []
   const inboundProviders = providers.filter((p) => p.direction === 'inbound')
   const outboundProviders = providers.filter((p) => p.direction === 'outbound')
+
+  const domainMap = useMemo(() => new Map(domains.map((d) => [d.id, d.name])), [domains])
+  const providerMap = useMemo(() => new Map(providers.map((p) => [p.id, p])), [providers])
+  const managedInbox = inboxes.find((i) => i.id === manageId) ?? null
+
+  function closeManage() {
+    setManageId(null)
+    if (routeSearch.manage) {
+      void navigate({ to: '/inboxes', search: {}, replace: true })
+    }
+  }
 
   async function handleCreate(event: FormEvent) {
     event.preventDefault()
     if (!organizationId) return
     setBusy(true)
     try {
-      const created = await createInbox({
+      await createInbox({
         data: {
           organizationId,
           inbox: {
@@ -110,7 +155,6 @@ function InboxesPage() {
         },
       })
       void queryClient.invalidateQueries({ queryKey: ['inboxes', organizationId] })
-      setSelectedId(created.id)
       setCreateOpen(false)
       setNewEmail('')
       setNewDisplayName('')
@@ -123,27 +167,49 @@ function InboxesPage() {
     }
   }
 
+  async function handleQuickDelete(inboxId: string, email: string) {
+    if (!window.confirm(t('inboxes.deleteConfirm', { email }))) return
+    try {
+      await deleteInbox({ data: { inboxId } })
+      if (manageId === inboxId) closeManage()
+      void queryClient.invalidateQueries({ queryKey: ['inboxes', organizationId] })
+      notify(t('common.deletedSuccessfully'), 'success')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+    }
+  }
+
   return (
-    <div className="mx-auto max-w-6xl px-4 sm:px-6 py-6 space-y-6" data-route="inboxes">
+    <div className="mx-auto max-w-6xl px-4 sm:px-6 py-6 space-y-6 animate-page-in" data-route="inboxes">
       <PageHeader
+        icon={Inbox}
+        tone="indigo"
         title={t('inboxes.title')}
         description={t('inboxes.subtitle')}
         actions={
-          <Button size="sm" onClick={() => setCreateOpen(true)} disabled={!organizationId}>
-            <Plus className="size-3.5" />
-            <span>{t('inboxes.createButton')}</span>
-          </Button>
+          <>
+            {inboxes.length > 0 && (
+              <Button variant="outline" size="sm" asChild>
+                <Link to="/inbox">
+                  <Layers className="size-3.5 text-primary" />
+                  <span>{t('inboxes.openUnified')}</span>
+                </Link>
+              </Button>
+            )}
+            <Button size="sm" onClick={() => setCreateOpen(true)} disabled={!organizationId}>
+              <Plus className="size-3.5" />
+              <span>{t('inboxes.createButton')}</span>
+            </Button>
+          </>
         }
       />
 
       {inboxesQuery.isLoading ? (
-        <div className="grid gap-4 lg:grid-cols-12">
-          <Skeleton className="h-64 lg:col-span-4" />
-          <Skeleton className="h-96 lg:col-span-8" />
-        </div>
+        <Skeleton className="h-64 w-full rounded-xl" />
       ) : inboxes.length === 0 ? (
         <EmptyState
           icon={Mail}
+          tone="indigo"
           title={t('inboxes.emptyTitle')}
           description={t('inboxes.emptyHint')}
           action={
@@ -154,148 +220,254 @@ function InboxesPage() {
           }
         />
       ) : (
-        <div className="grid gap-6 lg:grid-cols-12 items-start">
-          {/* Inbox List */}
-          <Card className="lg:col-span-4 py-2 gap-0">
-            <div className="divide-y">
+        <Card className="overflow-hidden p-0">
+          <Table>
+            <TableHeader>
+              <TableRow className="bg-muted/35 hover:bg-muted/35">
+                <TableHead className="pl-5">{t('inboxes.emailAddress')}</TableHead>
+                <TableHead>{t('inboxes.domain')}</TableHead>
+                <TableHead>{t('nav.providers')}</TableHead>
+                <TableHead>{t('common.status')}</TableHead>
+                <TableHead className="text-right pr-5">{t('common.actions')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {inboxes.map((inbox) => {
-                const active = activeInbox?.id === inbox.id
+                const inProv = inbox.inboundProviderId ? providerMap.get(inbox.inboundProviderId) : null
+                const outProv = inbox.outboundProviderId ? providerMap.get(inbox.outboundProviderId) : null
+                const domainName = inbox.domainId ? domainMap.get(inbox.domainId) : null
+
                 return (
-                  <button
+                  <TableRow
                     key={inbox.id}
-                    type="button"
-                    onClick={() => setSelectedId(inbox.id)}
-                    className={`w-full text-left px-4 py-3 transition-colors cursor-pointer ${
-                      active ? 'bg-accent' : 'hover:bg-muted/40'
-                    }`}
+                    onClick={() => void navigate({ to: '/inbox', search: { inboxId: inbox.id } })}
+                    className="group cursor-pointer hover:bg-accent/45 transition-colors"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-medium truncate">{inbox.email}</span>
-                      <Badge variant={inbox.active ? 'success' : 'secondary'} className="text-[10px]">
-                        {inbox.active ? t('common.active') : t('common.inactive')}
-                      </Badge>
-                    </div>
-                    {inbox.displayName && (
-                      <p className="text-xs text-muted-foreground truncate mt-0.5">{inbox.displayName}</p>
-                    )}
-                  </button>
+                    <TableCell className="pl-5 py-3.5">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <LetterAvatar text={inbox.displayName || inbox.email} size="sm" />
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-foreground truncate">
+                            {inbox.displayName || inbox.email}
+                          </p>
+                          <p className="font-mono text-xs text-muted-foreground truncate">{inbox.email}</p>
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      {domainName ? (
+                        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
+                          <Globe className="size-3 text-cyan-500" />
+                          <span>{domainName}</span>
+                        </Badge>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {inProv && (
+                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-border/75 bg-muted/35 px-2 py-0.5 text-[11px] font-medium">
+                            <ProviderBrandIcon driver={inProv.driver} size="sm" />
+                            <span className="truncate max-w-28">{inProv.name}</span>
+                          </span>
+                        )}
+                        {outProv && (
+                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-border/75 bg-muted/35 px-2 py-0.5 text-[11px] font-medium">
+                            <ProviderBrandIcon driver={outProv.driver} size="sm" />
+                            <span className="truncate max-w-28">{outProv.name}</span>
+                          </span>
+                        )}
+                        {!inProv && !outProv && (
+                          <span className="text-xs text-muted-foreground">{t('inboxes.noProviderAssigned')}</span>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <StatusPulse
+                        tone={inbox.active ? 'healthy' : 'neutral'}
+                        label={inbox.active ? t('common.active') : t('common.inactive')}
+                      />
+                    </TableCell>
+                    <TableCell className="text-right pr-5">
+                      <div className="inline-flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+                        <Button variant="outline" size="sm" className="h-8 gap-1" asChild>
+                          <Link to="/inbox" search={{ inboxId: inbox.id }}>
+                            <span>{t('inboxes.openMailbox')}</span>
+                            <ArrowRight className="size-3.5 text-primary group-hover:translate-x-0.5 transition-transform" />
+                          </Link>
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          title={t('inboxes.manageSettings')}
+                          aria-label={t('inboxes.manageSettings')}
+                          onClick={() => setManageId(inbox.id)}
+                        >
+                          <SlidersHorizontal className="size-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          className="hover:bg-destructive/10"
+                          title={t('common.delete')}
+                          aria-label={t('common.delete')}
+                          onClick={() => void handleQuickDelete(inbox.id, inbox.email)}
+                        >
+                          <Trash2 className="size-3.5 text-destructive" />
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
                 )
               })}
-            </div>
-          </Card>
-
-          {/* Inbox Details */}
-          {activeInbox && (
-            <div className="lg:col-span-8">
-              <InboxDetailPanel
-                key={activeInbox.id}
-                inbox={activeInbox}
-                domains={domains}
-                inboundProviders={inboundProviders}
-                outboundProviders={outboundProviders}
-                orgMembers={orgMembersQuery.data ?? []}
-                onChanged={() => {
-                  void queryClient.invalidateQueries({ queryKey: ['inboxes', organizationId] })
-                }}
-              />
-            </div>
-          )}
-        </div>
+            </TableBody>
+          </Table>
+        </Card>
       )}
 
-      {/* Create Inbox Dialog */}
+      {/* Inbox Management Modal (General, Permissions, Aliases, Allow & Block, Automation) */}
+      <Dialog open={Boolean(managedInbox)} onOpenChange={(open) => !open && closeManage()}>
+        <DialogContent padded={false} className="max-w-3xl">
+          {managedInbox && (
+            <InboxSettingsModalContent
+              key={managedInbox.id}
+              inbox={managedInbox}
+              domains={domains}
+              inboundProviders={inboundProviders}
+              outboundProviders={outboundProviders}
+              orgMembers={orgMembersQuery.data ?? []}
+              onChanged={() => {
+                void queryClient.invalidateQueries({ queryKey: ['inboxes', organizationId] })
+              }}
+              onDeleted={() => {
+                closeManage()
+                void queryClient.invalidateQueries({ queryKey: ['inboxes', organizationId] })
+              }}
+              onClose={closeManage}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Create Inbox Modal with Live Sender Preview */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent>
-          <DialogHeader>
+        <DialogContent padded={false} className="max-w-xl">
+          <DialogHeader
+            className="border-b bg-muted/30 px-6 py-4"
+            icon={<TintedIcon icon={Mail} tone="indigo" />}
+          >
             <DialogTitle>{t('inboxes.createButton')}</DialogTitle>
             <DialogDescription>{t('inboxes.subtitle')}</DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleCreate} className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="inbox-email">{t('inboxes.emailAddress')}</Label>
-              <Input
-                id="inbox-email"
-                type="email"
-                value={newEmail}
-                onChange={(e) => setNewEmail(e.target.value)}
-                placeholder={t('inboxes.emailPlaceholder')}
-                required
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="inbox-display">{t('inboxes.displayName')}</Label>
-              <Input
-                id="inbox-display"
-                value={newDisplayName}
-                onChange={(e) => setNewDisplayName(e.target.value)}
-                placeholder={t('inboxes.displayNamePlaceholder')}
-              />
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label>{t('inboxes.inboundProvider')}</Label>
-                <Select value={newInboundId} onValueChange={setNewInboundId}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none">{t('inboxes.noProviderAssigned')}</SelectItem>
-                    {inboundProviders.map((p) => (
-                      <SelectItem key={p.id} value={p.id}>
-                        {p.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+          <form onSubmit={handleCreate}>
+            <DialogBody>
+              {/* Live Sender Preview Pill */}
+              <div className="flex items-center gap-3 rounded-xl border border-primary/20 bg-primary/5 px-3.5 py-2.5">
+                <LetterAvatar text={newDisplayName || newEmail || 'A'} size="sm" />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold truncate">
+                    {newDisplayName.trim() || t('inboxes.displayNamePlaceholder')}
+                  </p>
+                  <p className="font-mono text-[11px] text-muted-foreground truncate">
+                    &lt;{newEmail.trim() || t('inboxes.emailPlaceholder')}&gt;
+                  </p>
+                </div>
               </div>
-              <div className="space-y-1.5">
-                <Label>{t('inboxes.outboundProvider')}</Label>
-                <Select value={newOutboundId} onValueChange={setNewOutboundId}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none">{t('inboxes.noProviderAssigned')}</SelectItem>
-                    {outboundProviders.map((p) => (
-                      <SelectItem key={p.id} value={p.id}>
-                        {p.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+
+              <div className="grid gap-3.5 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="inbox-email">
+                    {t('inboxes.emailAddress')}
+                    <span className="text-destructive ml-0.5">*</span>
+                  </Label>
+                  <Input
+                    id="inbox-email"
+                    type="email"
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    placeholder={t('inboxes.emailPlaceholder')}
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="inbox-display">{t('inboxes.displayName')}</Label>
+                  <Input
+                    id="inbox-display"
+                    value={newDisplayName}
+                    onChange={(e) => setNewDisplayName(e.target.value)}
+                    placeholder={t('inboxes.displayNamePlaceholder')}
+                  />
+                </div>
               </div>
-            </div>
-            <div className="space-y-1.5">
-              <Label>{t('inboxes.domain')}</Label>
-              <Select value={newDomainId} onValueChange={setNewDomainId}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">{t('common.none')}</SelectItem>
-                  {domains.map((d) => (
-                    <SelectItem key={d.id} value={d.id}>
-                      {d.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="inbox-sig">{t('inboxes.signature')}</Label>
-              <Textarea
-                id="inbox-sig"
-                rows={3}
-                value={newSignature}
-                onChange={(e) => setNewSignature(e.target.value)}
-                placeholder={t('inboxes.signaturePlaceholder')}
-              />
-            </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setCreateOpen(false)}>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="space-y-1.5">
+                  <Label>{t('inboxes.domain')}</Label>
+                  <Select value={newDomainId} onValueChange={setNewDomainId}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">{t('common.none')}</SelectItem>
+                      {domains.map((d) => (
+                        <SelectItem key={d.id} value={d.id}>
+                          {d.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>{t('inboxes.inboundProvider')}</Label>
+                  <Select value={newInboundId} onValueChange={setNewInboundId}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">{t('inboxes.noProviderAssigned')}</SelectItem>
+                      {inboundProviders.map((p) => (
+                        <SelectItem key={p.id} value={p.id}>
+                          {p.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>{t('inboxes.outboundProvider')}</Label>
+                  <Select value={newOutboundId} onValueChange={setNewOutboundId}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">{t('inboxes.noProviderAssigned')}</SelectItem>
+                      {outboundProviders.map((p) => (
+                        <SelectItem key={p.id} value={p.id}>
+                          {p.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="inbox-sig">{t('inboxes.signature')}</Label>
+                <Textarea
+                  id="inbox-sig"
+                  rows={3}
+                  value={newSignature}
+                  onChange={(e) => setNewSignature(e.target.value)}
+                  placeholder={t('inboxes.signaturePlaceholder')}
+                />
+              </div>
+            </DialogBody>
+            <DialogFooter className="border-t bg-muted/20 px-6 py-3.5">
+              <Button type="button" variant="outline" size="sm" onClick={() => setCreateOpen(false)}>
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" disabled={busy}>
+              <Button type="submit" size="sm" disabled={busy}>
                 {busy ? t('common.creating') : t('common.create')}
               </Button>
             </DialogFooter>
@@ -306,13 +478,15 @@ function InboxesPage() {
   )
 }
 
-function InboxDetailPanel({
+function InboxSettingsModalContent({
   inbox,
   domains,
   inboundProviders,
   outboundProviders,
   orgMembers,
   onChanged,
+  onDeleted,
+  onClose,
 }: {
   inbox: Awaited<ReturnType<typeof listInboxes>>[number]
   domains: Awaited<ReturnType<typeof listDomains>>
@@ -320,6 +494,8 @@ function InboxDetailPanel({
   outboundProviders: Awaited<ReturnType<typeof listProviderConnections>>
   orgMembers: Awaited<ReturnType<typeof listOrganizationMembers>>
   onChanged: () => void
+  onDeleted: () => void
+  onClose: () => void
 }) {
   const { t } = useTranslation()
   const { notify } = useToast()
@@ -332,7 +508,6 @@ function InboxDetailPanel({
   const [outboundProviderId, setOutboundProviderId] = useState(inbox.outboundProviderId ?? 'none')
   const [saving, setSaving] = useState(false)
 
-  // Sub-resources
   const membersQuery = useQuery({
     queryKey: ['inbox-members', inbox.id],
     queryFn: () => listInboxMembers({ data: { inboxId: inbox.id } }),
@@ -401,7 +576,7 @@ function InboxDetailPanel({
     if (!window.confirm(t('inboxes.deleteConfirm', { email: inbox.email }))) return
     try {
       await deleteInbox({ data: { inboxId: inbox.id } })
-      onChanged()
+      onDeleted()
       notify(t('common.deletedSuccessfully'), 'success')
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
@@ -457,25 +632,37 @@ function InboxDetailPanel({
   }
 
   return (
-    <Card>
-      <CardHeader className="flex-row items-start justify-between space-y-0 gap-2">
-        <div className="min-w-0">
-          <CardTitle className="text-base font-mono truncate">{inbox.email}</CardTitle>
-          <CardDescription>{inbox.displayName || t('inboxes.displayNamePlaceholder')}</CardDescription>
-        </div>
-        <Button variant="ghost" size="icon-sm" onClick={handleDelete} aria-label={t('common.delete')}>
-          <Trash2 className="size-4 text-destructive" />
-        </Button>
-      </CardHeader>
+    <>
+      <div className="border-b border-border/80 bg-muted/35 px-6 py-4">
+        <DialogHeader icon={<LetterAvatar text={inbox.displayName || inbox.email} size="md" />}>
+          <DialogTitle className="font-mono text-base">{inbox.email}</DialogTitle>
+          <DialogDescription>{inbox.displayName || t('inboxes.displayNamePlaceholder')}</DialogDescription>
+        </DialogHeader>
+      </div>
 
-      <CardContent>
+      <DialogBody>
         <Tabs defaultValue="general">
           <TabsList>
-            <TabsTrigger value="general">{t('inboxes.tabs.general')}</TabsTrigger>
-            <TabsTrigger value="members">{t('inboxes.tabs.members')}</TabsTrigger>
-            <TabsTrigger value="aliases">{t('inboxes.tabs.aliases')}</TabsTrigger>
-            <TabsTrigger value="access">{t('inboxes.tabs.access')}</TabsTrigger>
-            <TabsTrigger value="automation">{t('inboxes.tabs.automation')}</TabsTrigger>
+            <TabsTrigger value="general" className="gap-1.5">
+              <SlidersHorizontal className="size-3.5" />
+              <span>{t('inboxes.tabs.general')}</span>
+            </TabsTrigger>
+            <TabsTrigger value="members" className="gap-1.5">
+              <Users className="size-3.5" />
+              <span>{t('inboxes.tabs.members')}</span>
+            </TabsTrigger>
+            <TabsTrigger value="aliases" className="gap-1.5">
+              <AtSign className="size-3.5" />
+              <span>{t('inboxes.tabs.aliases')}</span>
+            </TabsTrigger>
+            <TabsTrigger value="access" className="gap-1.5">
+              <Shield className="size-3.5" />
+              <span>{t('inboxes.tabs.access')}</span>
+            </TabsTrigger>
+            <TabsTrigger value="automation" className="gap-1.5">
+              <Sparkles className="size-3.5" />
+              <span>{t('inboxes.tabs.automation')}</span>
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="general">
@@ -587,15 +774,18 @@ function InboxDetailPanel({
               </Button>
             </div>
 
-            <div className="divide-y rounded-md border">
+            <div className="space-y-1.5">
               {(membersQuery.data ?? []).map((m) => (
-                <div key={m.userId} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                  <div className="min-w-0">
-                    <p className="font-medium truncate">{m.name}</p>
-                    <p className="font-mono text-[11px] text-muted-foreground truncate">{m.userId}</p>
+                <div key={m.userId} className="flex items-center justify-between gap-2 rounded-xl border bg-muted/20 px-3 py-2 text-xs">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <LetterAvatar text={m.name} size="xs" />
+                    <div className="min-w-0">
+                      <p className="font-semibold truncate">{m.name}</p>
+                      <p className="font-mono text-[11px] text-muted-foreground truncate">{m.userId}</p>
+                    </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <Badge variant="outline">{t(`inboxes.permission.${m.permission}`)}</Badge>
+                    <Badge variant="default">{t(`inboxes.permission.${m.permission}`)}</Badge>
                     <Button
                       variant="ghost"
                       size="icon-sm"
@@ -638,10 +828,10 @@ function InboxDetailPanel({
                 {t('common.add')}
               </Button>
             </div>
-            <div className="divide-y rounded-md border">
+            <div className="space-y-1.5">
               {(aliasesQuery.data ?? []).map((alias) => (
-                <div key={alias.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                  <span className="font-mono">{alias.email}</span>
+                <div key={alias.id} className="flex items-center justify-between gap-2 rounded-xl border bg-muted/20 px-3 py-2 text-xs">
+                  <span className="font-mono font-medium">{alias.email}</span>
                   <Button
                     variant="ghost"
                     size="icon-sm"
@@ -705,9 +895,9 @@ function InboxDetailPanel({
                 <span>{t('common.add')}</span>
               </Button>
             </div>
-            <div className="divide-y rounded-md border">
+            <div className="space-y-1.5">
               {(accessQuery.data ?? []).map((r) => (
-                <div key={r.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                <div key={r.id} className="flex items-center justify-between gap-2 rounded-xl border bg-muted/20 px-3 py-2 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
                     <Badge variant={r.action === 'allow' ? 'success' : 'destructive'}>
                       {t(`inboxes.accessAction.${r.action}`)}
@@ -732,7 +922,7 @@ function InboxDetailPanel({
 
           <TabsContent value="automation" className="space-y-4">
             <p className="text-xs text-muted-foreground">{t('inboxes.automationHint')}</p>
-            <form onSubmit={handleAddAutomation} className="space-y-3 rounded-md border p-3.5 bg-muted/20">
+            <form onSubmit={handleAddAutomation} className="space-y-3 rounded-xl border bg-muted/20 p-4">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <Label>{t('inboxes.ruleName')}</Label>
@@ -807,12 +997,12 @@ function InboxDetailPanel({
               </Button>
             </form>
 
-            <div className="divide-y rounded-md border">
+            <div className="space-y-1.5">
               {(automationQuery.data ?? []).map((rule) => (
-                <div key={rule.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                <div key={rule.id} className="flex items-center justify-between gap-2 rounded-xl border bg-muted/20 px-3 py-2 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-medium truncate">{rule.name}</span>
-                    <Badge variant="secondary">{t(`inboxes.ruleAction.${rule.action}`)}</Badge>
+                    <span className="font-semibold truncate">{rule.name}</span>
+                    <Badge variant="violet">{t(`inboxes.ruleAction.${rule.action}`)}</Badge>
                   </div>
                   <Button
                     variant="ghost"
@@ -829,7 +1019,31 @@ function InboxDetailPanel({
             </div>
           </TabsContent>
         </Tabs>
-      </CardContent>
-    </Card>
+      </DialogBody>
+
+      <DialogFooter className="border-t border-border/80 bg-muted/25 px-6 py-3.5 sm:justify-between">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="text-destructive hover:text-destructive hover:bg-destructive/10"
+          onClick={() => void handleDelete()}
+        >
+          <Trash2 className="size-3.5" />
+          <span>{t('common.delete')}</span>
+        </Button>
+        <div className="flex items-center gap-2">
+          <Button type="button" variant="outline" size="sm" asChild>
+            <Link to="/inbox" search={{ inboxId: inbox.id }}>
+              <span>{t('inboxes.openMailbox')}</span>
+              <ArrowRight className="size-3.5" />
+            </Link>
+          </Button>
+          <Button type="button" size="sm" onClick={onClose}>
+            {t('common.close')}
+          </Button>
+        </div>
+      </DialogFooter>
+    </>
   )
 }
