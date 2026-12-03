@@ -1,0 +1,261 @@
+import {
+  attachments, backgroundJobs, drafts, inboxAliases, inboxes, labels, messageLabels, messageRecipients, messages, threads, type Db,
+} from "@openagentinbox/db";
+import type { MailAddress } from "@openagentinbox/mail-engine";
+import type { DeliveryEvent } from "@openagentinbox/providers";
+import { ConflictError, NotFoundError, ValidationError, type ActorContext } from "@openagentinbox/shared";
+import type { AttachmentStorage } from "@openagentinbox/storage";
+import { and, desc, eq, exists, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import type { z } from "zod";
+import type { AuthzService } from "./authz";
+import { visibleInboxPredicate } from "./inbox-service";
+import { forwardedHtml, forwardedText, ingestInbound, processAutomationJob, type InboundMail } from "./inbound-mail";
+import {
+  decodeMailCursor, forwardMessageSchema, mailAddressSchema, mailPage, messageLabelSchema, messageListSchema, messageLocatorSchema,
+  messageStateSchema, parseMailInput, replyMessageSchema, sendMessageSchema, threadListSchema, threadLocatorSchema,
+} from "./mail-input";
+import { attachmentMetadata, type MailContext, type StoredAttachment } from "./mail-storage";
+import {
+  mailFingerprint, processOutboundJob, queueOutbound, reconcileFailedOutboundJobs, recordDeliveryEvents,
+  type OutboundProviderResolver, type OutgoingMail,
+} from "./outbound-mail";
+
+type MailJob = typeof backgroundJobs.$inferSelect;
+type Locator = z.input<typeof messageLocatorSchema>;
+type SendInput = z.input<typeof sendMessageSchema>;
+type ReplyInput = z.input<typeof replyMessageSchema>;
+type ForwardInput = z.input<typeof forwardMessageSchema>;
+type SavedMessage = typeof messages.$inferSelect;
+
+const summaryFields = {
+  id: messages.id, inboxId: messages.inboxId, organizationId: messages.organizationId, threadId: messages.threadId,
+  messageId: messages.messageId, fromAddress: messages.fromAddress, fromName: messages.fromName, subject: messages.subject,
+  direction: messages.direction, status: messages.status, readAt: messages.readAt, archivedAt: messages.archivedAt,
+  starred: messages.starred, messageAt: messages.messageAt, createdAt: messages.createdAt, updatedAt: messages.updatedAt,
+};
+const detailFields = {
+  ...summaryFields, headers: messages.headersJson, references: messages.references, inReplyTo: messages.inReplyTo,
+  replyTo: messages.replyTo, textBody: messages.textBody, sanitizedHtml: messages.sanitizedHtml, rawIsOriginal: messages.rawIsOriginal,
+};
+
+function prefixedSubject(subject: string, prefix: "Re" | "Fwd") {
+  return new RegExp(`^${prefix}:`, "i").test(subject) ? subject : `${prefix}: ${subject}`;
+}
+
+function referencesTo(source: SavedMessage): string[] {
+  return [...new Set([...source.references, ...(source.messageId ? [source.messageId] : [])])];
+}
+
+function validAddress(value: MailAddress): MailAddress[] {
+  const parsed = mailAddressSchema.safeParse(value);
+  return parsed.success ? [parsed.data] : [];
+}
+
+export class MessageService {
+  private readonly context: MailContext;
+
+  constructor(private readonly db: Db, private readonly authz: AuthzService, storage: AttachmentStorage) {
+    this.context = { db, authz, storage };
+  }
+
+  async listMessages(actor: ActorContext, input: z.input<typeof messageListSchema> = {}) {
+    const data = parseMailInput(messageListSchema, input);
+    this.authz.requireScope(actor, "messages:read");
+    if (data.inboxId) await this.authz.requireInbox(actor, data.inboxId, "read", "messages:read");
+    const cursor = decodeMailCursor(data.cursor);
+    const rows = await this.db.select(summaryFields).from(messages)
+      .innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.organizationId, messages.organizationId)))
+      .where(and(
+        visibleInboxPredicate(actor), data.inboxId ? eq(messages.inboxId, data.inboxId) : undefined,
+        data.threadId ? eq(messages.threadId, data.threadId) : undefined,
+        data.archived === true ? isNotNull(messages.archivedAt) : isNull(messages.archivedAt),
+        data.starred === undefined ? undefined : eq(messages.starred, data.starred),
+        data.unread === undefined ? undefined : data.unread ? isNull(messages.readAt) : isNotNull(messages.readAt),
+        data.labelId ? exists(this.db.select({ id: messageLabels.labelId }).from(messageLabels)
+          .where(and(eq(messageLabels.messageId, messages.id), eq(messageLabels.labelId, data.labelId)))) : undefined,
+        data.search ? sql`${messages.searchVector} @@ websearch_to_tsquery('simple', ${data.search})` : undefined,
+        cursor ? or(lt(messages.messageAt, cursor[0]), and(eq(messages.messageAt, cursor[0]), lt(messages.id, cursor[1]))) : undefined,
+      )).orderBy(desc(messages.messageAt), desc(messages.id)).limit(data.limit + 1);
+    return mailPage(rows, data.limit, (row) => row.messageAt);
+  }
+
+  async listThreads(actor: ActorContext, input: z.input<typeof threadListSchema> = {}) {
+    const data = parseMailInput(threadListSchema, input);
+    this.authz.requireScope(actor, "messages:read");
+    if (data.inboxId) await this.authz.requireInbox(actor, data.inboxId, "read", "messages:read");
+    const cursor = decodeMailCursor(data.cursor);
+    const rows = await this.db.select({ thread: threads }).from(threads)
+      .innerJoin(inboxes, and(eq(inboxes.id, threads.inboxId), eq(inboxes.organizationId, threads.organizationId)))
+      .where(and(visibleInboxPredicate(actor), data.inboxId ? eq(threads.inboxId, data.inboxId) : undefined,
+        cursor ? or(lt(threads.lastMessageAt, cursor[0]), and(eq(threads.lastMessageAt, cursor[0]), lt(threads.id, cursor[1]))) : undefined,
+      )).orderBy(desc(threads.lastMessageAt), desc(threads.id)).limit(data.limit + 1);
+    return mailPage(rows.map(({ thread }) => thread), data.limit, (row) => row.lastMessageAt);
+  }
+
+  async getMessage(actor: ActorContext, input: Locator) {
+    const { inboxId, messageId } = parseMailInput(messageLocatorSchema, input);
+    await this.authz.requireInbox(actor, inboxId, "read", "messages:read");
+    const [message] = await this.db.select(detailFields).from(messages)
+      .where(and(eq(messages.inboxId, inboxId), eq(messages.id, messageId)));
+    if (!message) throw new NotFoundError();
+    const [recipients, parts, assignedLabels] = await Promise.all([
+      this.db.select().from(messageRecipients).where(eq(messageRecipients.messageId, message.id)).orderBy(messageRecipients.position),
+      this.db.select(attachmentMetadata).from(attachments).where(eq(attachments.messageId, message.id)).orderBy(attachments.createdAt),
+      this.db.select({ id: labels.id, name: labels.name, color: labels.color }).from(messageLabels)
+        .innerJoin(labels, and(eq(labels.id, messageLabels.labelId), eq(labels.inboxId, inboxId)))
+        .where(eq(messageLabels.messageId, message.id)).orderBy(labels.name, labels.id),
+    ]);
+    return { ...message, recipients, attachments: parts, labels: assignedLabels };
+  }
+
+  async getThread(actor: ActorContext, input: z.input<typeof threadLocatorSchema>) {
+    const { inboxId, threadId } = parseMailInput(threadLocatorSchema, input);
+    await this.authz.requireInbox(actor, inboxId, "read", "messages:read");
+    const [thread] = await this.db.select().from(threads).where(and(eq(threads.inboxId, inboxId), eq(threads.id, threadId)));
+    if (!thread) throw new NotFoundError();
+    const rows = await this.db.select(summaryFields).from(messages).where(and(eq(messages.inboxId, inboxId), eq(messages.threadId, thread.id)))
+      .orderBy(desc(messages.messageAt), desc(messages.id)).limit(101);
+    const page = mailPage(rows, 100, (row) => row.messageAt);
+    return { thread, messages: page.items, nextCursor: page.nextCursor };
+  }
+
+  setMessageRead(actor: ActorContext, input: Locator & { read: boolean }) {
+    return this.setMessageState(actor, input);
+  }
+
+  async setMessageState(actor: ActorContext, input: z.input<typeof messageStateSchema>) {
+    const data = parseMailInput(messageStateSchema, input);
+    if (data.read === undefined && data.archived === undefined && data.starred === undefined) {
+      throw new ValidationError("Select a message state change");
+    }
+    return this.db.transaction(async (tx) => {
+      await this.authz.requireInbox(actor, data.inboxId, "send", "messages:send", tx);
+      const now = new Date();
+      const [updated] = await tx.update(messages).set({
+        readAt: data.read === undefined ? undefined : data.read ? sql`coalesce(${messages.readAt}, ${now.toISOString()}::timestamptz)` : null,
+        archivedAt: data.archived === undefined ? undefined : data.archived ? sql`coalesce(${messages.archivedAt}, ${now.toISOString()}::timestamptz)` : null,
+        starred: data.starred, updatedAt: now,
+      }).where(and(eq(messages.inboxId, data.inboxId), eq(messages.id, data.messageId))).returning(summaryFields);
+      if (!updated) throw new NotFoundError();
+      return updated;
+    });
+  }
+
+  async setMessageLabel(actor: ActorContext, input: z.input<typeof messageLabelSchema>) {
+    const { inboxId, messageId, labelId, assigned } = parseMailInput(messageLabelSchema, input);
+    await this.db.transaction(async (tx) => {
+      await this.authz.requireInbox(actor, inboxId, "send", "labels:manage", tx);
+      const [message] = await tx.select({ id: messages.id }).from(messages)
+        .where(and(eq(messages.inboxId, inboxId), eq(messages.id, messageId)));
+      const [label] = await tx.select({ id: labels.id }).from(labels)
+        .where(and(eq(labels.inboxId, inboxId), eq(labels.id, labelId)));
+      if (!message || !label) throw new NotFoundError();
+      if (assigned) await tx.insert(messageLabels).values({ inboxId, messageId, labelId }).onConflictDoNothing();
+      else await tx.delete(messageLabels).where(and(
+        eq(messageLabels.inboxId, inboxId), eq(messageLabels.messageId, messageId), eq(messageLabels.labelId, labelId),
+      ));
+    });
+  }
+
+  async send(actor: ActorContext, input: SendInput) {
+    const data = parseMailInput(sendMessageSchema, input);
+    const draft = await this.outgoingAttachments(actor, data);
+    return queueOutbound(this.context, { ...data, ...draft, fingerprint: mailFingerprint({ mode: "send", ...data }) }, actor);
+  }
+
+  async reply(actor: ActorContext, input: ReplyInput) {
+    const data = parseMailInput(replyMessageSchema, input);
+    const source = await this.requireSource(actor, data);
+    const draft = await this.outgoingAttachments(actor, data);
+    const [original, own] = await Promise.all([
+      this.db.select().from(messageRecipients).where(eq(messageRecipients.messageId, source.id)).orderBy(messageRecipients.position),
+      this.ownAddresses(source.inboxId),
+    ]);
+    const originalTo = original.filter(({ kind }) => kind === "to")
+      .flatMap(({ email, name }) => validAddress({ address: email, name: name ?? undefined }));
+    const originalCc = original.filter(({ kind }) => kind === "cc")
+      .flatMap(({ email, name }) => validAddress({ address: email, name: name ?? undefined }));
+    const replyFrom = source.replyTo.length ? source.replyTo : [{ address: source.fromAddress, name: source.fromName ?? undefined }];
+    const to = (source.direction === "outbound" ? originalTo : replyFrom.flatMap(validAddress))
+      .filter(({ address }) => !own.has(address.toLowerCase()));
+    const cc = data.replyAll ? [...(source.direction === "inbound" ? originalTo : []), ...originalCc]
+      .filter(({ address }) => !own.has(address.toLowerCase())) : [];
+    return queueOutbound(this.context, {
+      ...data, ...draft, to, cc, subject: data.subject ?? prefixedSubject(source.subject, "Re"),
+      mode: "reply", threadId: source.threadId, inReplyTo: source.messageId, references: referencesTo(source),
+      fingerprint: mailFingerprint({ mode: "reply", ...data }),
+    }, actor);
+  }
+
+  async forward(actor: ActorContext, input: ForwardInput) {
+    const data = parseMailInput(forwardMessageSchema, input);
+    const source = await this.requireSource(actor, data);
+    const draft = await this.outgoingAttachments(actor, data);
+    const originalParts = await this.db.select().from(attachments).where(eq(attachments.messageId, source.id));
+    return queueOutbound(this.context, {
+      ...data, ...draft, sourceAttachments: [...originalParts, ...draft.sourceAttachments],
+      subject: data.subject ?? prefixedSubject(source.subject, "Fwd"), textBody: forwardedText(source, data.textBody),
+      htmlBody: forwardedHtml(source, data.htmlBody, data.textBody),
+      mode: "forward", fingerprint: mailFingerprint({ mode: "forward", ...data }),
+    }, actor);
+  }
+
+  async queueDraft(actor: ActorContext, mail: OutgoingMail) {
+    return queueOutbound(this.context, mail, actor);
+  }
+
+  ingest(input: InboundMail) {
+    return ingestInbound(this.context, input);
+  }
+
+  processSend(job: MailJob, resolveProvider: OutboundProviderResolver, signal?: AbortSignal) {
+    return processOutboundJob(this.context, job, resolveProvider, signal);
+  }
+
+  processAutomation(job: MailJob) {
+    return processAutomationJob(this.context, job);
+  }
+
+  recordDeliveryEvents(connectionId: string, events: DeliveryEvent[]) {
+    return recordDeliveryEvents(this.context, connectionId, events);
+  }
+
+  reconcileExhaustedSends() {
+    return reconcileFailedOutboundJobs(this.context);
+  }
+
+  private async requireSource(actor: ActorContext, input: Locator) {
+    await this.authz.requireInbox(actor, input.inboxId, "read", "messages:read");
+    const [source] = await this.db.select().from(messages).where(and(eq(messages.inboxId, input.inboxId), eq(messages.id, input.messageId)));
+    if (!source) throw new NotFoundError();
+    return source;
+  }
+
+  private async ownAddresses(inboxId: string) {
+    const [inbox] = await this.db.select({ email: inboxes.email }).from(inboxes).where(eq(inboxes.id, inboxId));
+    if (!inbox) throw new NotFoundError();
+    const aliases = await this.db.select({ email: inboxAliases.email }).from(inboxAliases)
+      .where(and(eq(inboxAliases.inboxId, inboxId), eq(inboxAliases.active, true)));
+    return new Set([inbox.email, ...aliases.map(({ email }) => email)].map((email) => email.toLowerCase()));
+  }
+
+  private async outgoingAttachments(actor: ActorContext, input: { inboxId: string; draftId?: string; attachmentIds?: string[] }): Promise<{
+    draft?: OutgoingMail["draft"]; sourceAttachments: StoredAttachment[];
+  }> {
+    if (!input.draftId) {
+      if (input.attachmentIds?.length) throw new ValidationError("Select a draft for outgoing attachments");
+      return { sourceAttachments: [] };
+    }
+    await this.authz.requireInbox(actor, input.inboxId, "send", "drafts:manage");
+    const [draft] = await this.db.select({ id: drafts.id, revision: drafts.revision }).from(drafts)
+      .where(and(eq(drafts.id, input.draftId), eq(drafts.inboxId, input.inboxId)));
+    if (!draft) throw new NotFoundError();
+    const ids = [...new Set(input.attachmentIds)];
+    if (input.attachmentIds && !ids.length) return { draft, sourceAttachments: [] };
+    const sources = await this.db.select().from(attachments).where(and(
+      eq(attachments.draftId, draft.id), ids.length ? inArray(attachments.id, ids) : undefined,
+    )).orderBy(attachments.createdAt, attachments.id);
+    if (ids.length && sources.length !== ids.length) throw new ConflictError("A draft attachment is unavailable");
+    return { draft, sourceAttachments: sources };
+  }
+}

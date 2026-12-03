@@ -1,6 +1,6 @@
 # Self-hosting OpenAgentInbox
 
-Phase 1 starts the web and worker processes, applies the PostgreSQL migrations, bootstraps the initial administrator, and checks object storage. The web app exposes Better Auth at `/api/auth/*` and readiness at `/api/health`. Provider settings and setup progress can be stored through authenticated Server Functions. Mail adapter execution and the finished setup UI arrive in later phases.
+The web and worker processes apply PostgreSQL migrations, bootstrap the initial administrator, and check object storage. The web app exposes Better Auth at `/api/auth/*` and readiness at `/api/health`. Authenticated Server Functions manage mail providers, domains, inboxes, messages, drafts, and metrics. Configure the [provider webhook endpoints and capabilities](./provider-capabilities.md#4-backend-integration) for the connections you enable.
 
 ## Run the included stack
 

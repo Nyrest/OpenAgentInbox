@@ -15,6 +15,27 @@
       "when": 1796262584911,
       "tag": "0001_optional_search_extensions",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796263366774,
+      "tag": "0002_cold_justin_hammer",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796263860334,
+      "tag": "0003_fresh_lightspeed",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796264235272,
+      "tag": "0004_nervous_loa",
+      "breakpoints": true
     }
   ]
 }

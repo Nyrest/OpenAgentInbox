@@ -8,6 +8,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { getAuthTables } from "better-auth/db";
 import { admin, lastLoginMethod, organization as organizationPlugin, twoFactor } from "better-auth/plugins";
 import { eq, getTableColumns, isTable, sql } from "drizzle-orm";
+import journal from "../migrations/meta/_journal.json";
 import {
   account, attachments, backgroundJobs, bootstrapInitialAdmin, claimBackgroundJob,
   completeBackgroundJob, createDbClient, failBackgroundJob, inboxes, inboundDedup, member,
@@ -84,7 +85,7 @@ describe("PostgreSQL schema", () => {
     await expect(db.insert(platformSettings).values({ key: "DATABASE_URL", value: { encrypted: "test" } }).execute()).rejects.toThrow();
 
     const migrated = await db.execute<{ count: number }>(sql`select count(*)::int as count from drizzle.__drizzle_migrations`);
-    expect(migrated.rows[0]?.count).toBe(2);
+    expect(migrated.rows[0]?.count).toBe(journal.entries.length);
   });
 });
 

@@ -9,9 +9,14 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@openagentinbox/core": "workspace:*",
     "@openagentinbox/db": "workspace:*",
+    "@openagentinbox/providers": "workspace:*",
     "@openagentinbox/storage": "workspace:*",
     "@openagentinbox/web": "workspace:*",
     "drizzle-orm": "0.45.4"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.1"
   }
 }

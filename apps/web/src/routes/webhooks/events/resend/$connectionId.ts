@@ -1,0 +1,6 @@
+import { createFileRoute } from '@tanstack/react-router'
+import { createWebhookHandler } from '../../../../lib/mail-routes.server'
+
+export const Route = createFileRoute('/webhooks/events/resend/$connectionId')({
+  server: { handlers: { POST: createWebhookHandler('resend-events') } },
+})

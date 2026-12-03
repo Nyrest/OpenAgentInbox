@@ -46,20 +46,25 @@ const awsFields = {
   region: field("AWS_REGION"),
   accessKeyId: credential("AWS_ACCESS_KEY_ID", false),
   secretAccessKey: credential("AWS_SECRET_ACCESS_KEY", false),
+  sessionToken: credential("AWS_SESSION_TOKEN", false),
 };
 
 export const providerDriverSettings: Record<SetupStep, { selector: string; drivers: Record<string, Driver> }> = {
   inbound: {
     selector: "INBOUND_PROVIDER",
     drivers: {
-      imap: mailbox("IMAP"),
+      imap: { fields: { ...mailbox("IMAP").fields, mailbox: field("IMAP_MAILBOX", identifier, false) } },
       pop3: mailbox("POP3"),
       cloudflare: { fields: { webhookSecret: credential("CLOUDFLARE_INBOUND_WEBHOOK_SECRET") } },
       resend: {
         fields: { apiKey: credential("RESEND_API_KEY"), webhookSecret: credential("RESEND_INBOUND_WEBHOOK_SECRET") },
       },
       ses: {
-        fields: { ...awsFields, topicArn: field("SES_INBOUND_TOPIC_ARN"), bucket: field("SES_INBOUND_BUCKET") },
+        fields: {
+          ...awsFields, topicArn: field("SES_INBOUND_TOPIC_ARN"),
+          bucket: field("SES_INBOUND_BUCKET", identifier, false),
+          objectPrefix: field("SES_INBOUND_OBJECT_PREFIX", identifier, false),
+        },
         paired: ["accessKeyId", "secretAccessKey"],
         inferFrom: ["topicArn", "bucket"],
       },
@@ -78,12 +83,26 @@ export const providerDriverSettings: Record<SetupStep, { selector: string; drive
         },
         paired: ["username", "password"],
       },
-      cloudflare: { fields: { accountId: field("CLOUDFLARE_ACCOUNT_ID"), apiToken: credential("CLOUDFLARE_API_TOKEN") } },
-      resend: { fields: { apiKey: credential("RESEND_API_KEY") } },
+      cloudflare: {
+        fields: {
+          accountId: field("CLOUDFLARE_ACCOUNT_ID"), apiToken: credential("CLOUDFLARE_API_TOKEN"),
+          transport: field("CLOUDFLARE_EMAIL_TRANSPORT", z.enum(["rest", "smtp"]), false),
+        },
+      },
+      resend: {
+        fields: {
+          apiKey: credential("RESEND_API_KEY"),
+          webhookSecret: credential("RESEND_OUTBOUND_WEBHOOK_SECRET", false),
+        },
+      },
       ses: {
-        fields: { ...awsFields, configurationSet: field("SES_CONFIGURATION_SET", identifier, false) },
+        fields: {
+          ...awsFields, configurationSet: field("SES_CONFIGURATION_SET", identifier, false),
+          topicArn: field("SES_OUTBOUND_TOPIC_ARN", identifier, false),
+          format: field("SES_OUTBOUND_FORMAT", z.enum(["raw", "formatted"]), false),
+        },
         paired: ["accessKeyId", "secretAccessKey"],
-        inferFrom: ["configurationSet", "accessKeyId", "secretAccessKey"],
+        inferFrom: ["configurationSet", "topicArn", "accessKeyId", "secretAccessKey"],
       },
     },
   },
@@ -123,7 +142,7 @@ export type ResolvedProviderSettings = {
   target?: ProviderTarget;
 };
 /** Dial a validated target address and use the original hostname for TLS identity. */
-export type ConnectionVerifier = (settings: ResolvedProviderSettings) => Promise<void>;
+export type ConnectionVerifier = (settings: ResolvedProviderSettings) => Promise<void | "unavailable">;
 
 export async function verifyProviderTarget(
   fields: Readonly<Record<string, string>>, resolve?: HostResolver,

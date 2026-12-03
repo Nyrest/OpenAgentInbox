@@ -1,16 +1,16 @@
 import { sql } from "drizzle-orm";
 import {
-  bigint, check, customType, foreignKey, index, integer, jsonb,
+  bigint, boolean, check, customType, foreignKey, index, integer, jsonb,
   pgEnum, pgTable, primaryKey, real, text, unique, uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { user } from "./auth";
 import { createdAt, entityId, time, updatedAt, type JsonObject } from "./common";
-import { aiProviderConfigs } from "./configuration";
+import { aiProviderConfigs, providerConnections } from "./configuration";
 import { inboxes } from "./inboxes";
 
 const tsVector = customType<{ data: string }>({ dataType: () => "tsvector" });
 export const direction = pgEnum("message_direction", ["inbound", "outbound"]);
-export const messageStatus = pgEnum("message_status", ["received", "queued", "sending", "sent", "failed"]);
+export const messageStatus = pgEnum("message_status", ["received", "queued", "sending", "sent", "failed", "unknown", "cancelled"]);
 export const recipientKind = pgEnum("recipient_kind", ["to", "cc", "bcc"]);
 export const extractionStatus = pgEnum("extraction_status", ["pending", "completed", "unsupported", "failed"]);
 
@@ -38,13 +38,16 @@ export const messages = pgTable("messages", {
   organizationId: text("organization_id").notNull(),
   inboxId: text("inbox_id").notNull(),
   threadId: text("thread_id").notNull(),
+  inboundProviderConnectionId: text("inbound_provider_connection_id"),
   rawStorageKey: text("raw_storage_key").notNull(),
+  rawIsOriginal: boolean("raw_is_original").default(true).notNull(),
   messageId: text("message_id"),
   inReplyTo: text("in_reply_to"),
   references: text("references").array().notNull().default(sql`'{}'::text[]`),
   headersJson: jsonb("headers_json").$type<{ name: string; value: string }[]>().default([]).notNull(),
   fromAddress: text("from_address").notNull(),
   fromName: text("from_name"),
+  replyTo: jsonb("reply_to").$type<{ address: string; name?: string }[]>().default([]).notNull(),
   recipientSearchText: text("recipient_search_text").notNull().default(""),
   subject: text("subject").notNull().default(""),
   textBody: text("text_body"),
@@ -53,6 +56,8 @@ export const messages = pgTable("messages", {
   direction: direction("direction").notNull(),
   status: messageStatus("status").notNull(),
   readAt: time("read_at"),
+  archivedAt: time("archived_at"),
+  starred: boolean("starred").default(false).notNull(),
   messageAt: time("message_at").defaultNow().notNull(),
   searchVector: tsVector("search_vector").generatedAlwaysAs(sql`
     to_tsvector('simple'::regconfig, coalesce(from_address, '') || ' ' || coalesce(from_name, '')
@@ -71,6 +76,11 @@ export const messages = pgTable("messages", {
     columns: [table.inboxId, table.threadId],
     foreignColumns: [threads.inboxId, threads.id],
   }).onDelete("cascade"),
+  foreignKey({
+    name: "message_org_inbound_provider_fk",
+    columns: [table.organizationId, table.inboundProviderConnectionId],
+    foreignColumns: [providerConnections.organizationId, providerConnections.id],
+  }),
   unique("message_inbox_id_unique").on(table.inboxId, table.id),
   index("message_org_date_idx").on(table.organizationId, table.messageAt.desc(), table.id),
   index("message_inbox_date_idx").on(table.inboxId, table.messageAt.desc(), table.id),

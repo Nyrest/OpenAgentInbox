@@ -8,6 +8,7 @@ import {
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { AuthzService } from "./authz";
+import { queueInboxStorageCleanup } from "./storage-cleanup";
 
 const organizationFields = {
   id: organization.id,
@@ -109,6 +110,7 @@ export class OrganizationService {
 
   async remove(actor: ActorContext, organizationId: string): Promise<void> {
     await this.withLockedOrganization(actor, organizationId, ["owner"], async (tx) => {
+      await queueInboxStorageCleanup(tx, organizationId);
       await tx.delete(organization).where(eq(organization.id, organizationId));
     });
   }

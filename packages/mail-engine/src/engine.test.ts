@@ -1,0 +1,99 @@
+import { expect, test } from "bun:test";
+import { Readable } from "node:stream";
+import JSZip from "jszip";
+import { composeMimeBytes, extractAttachmentText, normalizeSubject, parseMime, sanitizeEmailHtml } from "./index";
+
+test("streams attachments and preserves addresses, thread references, headers, and bodies", async () => {
+  const bytes = await composeMimeBytes({
+    from: { address: "writer@example.com", name: "Åsa" },
+    to: [{ address: "reader@example.com" }],
+    cc: [{ address: "copy@example.com" }],
+    bcc: [{ address: "blind@example.com" }],
+    keepBcc: true,
+    replyTo: [{ address: "replies@example.com" }],
+    messageId: "third@example.com",
+    inReplyTo: "<second@example.com>",
+    references: ["<first@example.com>", "<second@example.com>"],
+    subject: "Re: FWD: Subject",
+    text: "Message text",
+    html: '<p>Message HTML</p><img src="cid:embedded">',
+    headers: { "X-Trace": "trace-id" },
+    attachments: [{ filename: "image.png", contentType: "image/png", cid: "embedded",
+      content: Readable.from([Buffer.from([1, 2]), Buffer.from([3])]) }],
+  });
+  const attachments: [unknown, unknown, unknown][] = [];
+  const result = await parseMime(bytes, async ({ filename, contentId, content }) => {
+    const parts: Buffer[] = [];
+    for await (const chunk of content) parts.push(Buffer.from(chunk));
+    attachments.push([filename, contentId, [...Buffer.concat(parts)]]);
+  });
+  expect(result).toMatchObject({
+    messageId: "<third@example.com>", inReplyTo: "<second@example.com>",
+    references: ["<first@example.com>", "<second@example.com>"],
+    from: [{ address: "writer@example.com", name: "Åsa" }], to: [{ address: "reader@example.com" }],
+    cc: [{ address: "copy@example.com" }], bcc: [{ address: "blind@example.com" }], replyTo: [{ address: "replies@example.com" }],
+    text: expect.stringContaining("Message text"), html: expect.stringContaining("cid:embedded"),
+  });
+  expect(result.headers).toContainEqual({ name: "X-Trace", value: "trace-id" });
+  expect(result.date).toBeInstanceOf(Date);
+  expect(attachments).toEqual([["image.png", "embedded", [1, 2, 3]]]);
+  expect(normalizeSubject(result.subject)).toBe("subject");
+});
+
+test("excludes Bcc from submitted MIME and rejects header injection", async () => {
+  const from = { address: "writer@example.com" };
+  const raw = await composeMimeBytes({ from, subject: "Private", bcc: [{ address: "private@example.com" }] });
+  expect((await parseMime(raw)).bcc).toEqual([]);
+  await expect(composeMimeBytes({ from, subject: "", headers: { "X-Trace": "x\r\nBcc: private@example.com" } })).rejects.toThrow();
+});
+
+test("sanitizes executable markup, tracks no images, and resolves only same-origin CID paths", () => {
+  const html = sanitizeEmailHtml(
+    '<p onclick="send()">Hi</p><script>send()</script><object>bad</object><embed src=x><iframe>bad2</iframe>'
+    + '<a href="jav&#x61;script:evil()">js</a><a href="vbscript:a">vbs</a><a href="data:text/html,evil">data</a>'
+    + '<img src="https://track.example.com/open"><img src="cid:good%40mail" onerror="bad()">'
+    + '<img src="cid:outside"><img src="cid:bad%ZZ">',
+    (cid) => cid === "good@mail" ? "/api/attachments/one?inline=1" : "//evil.example.com/image",
+  );
+  expect(html).toContain('<img src="/api/attachments/one?inline=1"');
+  expect(html).not.toMatch(/script|object|embed|iframe|onclick|onerror|track\.example|evil\.example|send\(\)|bad2/i);
+});
+
+function examplePdf(): Buffer {
+  const body = "BT /F1 18 Tf 38 100 Td (PDF fixture text) Tj ET";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 250 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${body.length} >>\nstream\n${body}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let file = "%PDF-1.4\n";
+  const offsets = objects.map((object, index) => {
+    const offset = file.length;
+    file += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = file.length;
+  file += `xref\n0 6\n0000000000 65535 f \n${offsets.map((n) => `${String(n).padStart(10, "0")} 00000 n \n`).join("")}`;
+  return Buffer.from(file + `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+}
+
+test("extracts real PDF and DOCX documents and handles malformed or excessive input", async () => {
+  const zip = new JSZip();
+  zip.file("word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+    <w:body><w:p><w:r><w:t>DOCX fixture text</w:t></w:r></w:p></w:body></w:document>`);
+  zip.file("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>');
+  zip.file("_rels/.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>');
+  const doc = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+  expect(await extractAttachmentText(examplePdf(), { mimeType: "application/pdf" }))
+    .toEqual({ status: "completed", text: "PDF fixture text" });
+  expect(await extractAttachmentText(doc, { mimeType: "application/octet-stream", filename: "text.docx" }))
+    .toEqual({ status: "completed", text: "DOCX fixture text" });
+  expect(await extractAttachmentText(new TextEncoder().encode("a,b\n1,2"), { mimeType: "text/csv" }))
+    .toEqual({ status: "completed", text: "a,b\n1,2" });
+  expect(await extractAttachmentText(Buffer.from("not a PDF"), { mimeType: "application/pdf" }))
+    .toEqual({ status: "failed", text: null });
+  expect(await extractAttachmentText(Buffer.alloc(0), { mimeType: "text/plain", size: 50 * 1024 * 1024 }))
+    .toEqual({ status: "unsupported", text: null });
+});

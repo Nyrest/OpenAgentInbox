@@ -74,6 +74,7 @@ export const metricsSchema = z.object({
   complaintRate: rate,
   inboundCount: count,
   scheduledCount: count,
+  queuedCount: count,
 });
 export const analyticsQuerySchema = z.object({
   from: timestamp, to: timestamp, inboxId: id.optional(), domainId: id.optional(), providerId: id.optional(),

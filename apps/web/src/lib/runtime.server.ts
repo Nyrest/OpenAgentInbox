@@ -1,5 +1,10 @@
-import { AuthzService, ConfigService, OrganizationService, UserPreferenceService } from '@openagentinbox/core'
+import {
+  AttachmentService, AuthzService, ConfigService, DomainService, DraftService, InboxService, MessageService,
+  LabelService, MetricsService, OrganizationService, ProviderIngressService, ProviderService, UserPreferenceService,
+} from '@openagentinbox/core'
 import { bootstrapInitialAdmin, createDbClient, runMigrations } from '@openagentinbox/db'
+import { CloudflareDnsService, createInboundProvider, createOutboundProvider } from '@openagentinbox/providers'
+import { inboundDriverSchema, outboundDriverSchema } from '@openagentinbox/shared'
 import { createAttachmentStorage } from '@openagentinbox/storage'
 import { createAuth } from './auth'
 import { createCredentialVerifier } from './credentials.server'
@@ -11,14 +16,41 @@ async function startWebRuntime() {
     const auth = createAuth(connection.db)
     await bootstrapInitialAdmin(connection.db, auth)
     const authz = new AuthzService(connection.db, createCredentialVerifier(auth))
+    const { db } = connection
+    const storage = createAttachmentStorage()
+    const providers = new ProviderService(db, authz)
+    const messages = new MessageService(db, authz, storage)
+    const cloudflare = process.env.CLOUDFLARE_DNS_API_TOKEN
+      ? new CloudflareDnsService({
+        apiToken: process.env.CLOUDFLARE_DNS_API_TOKEN,
+        confirmationSecret: auth.options.secret!,
+      })
+      : undefined
     return {
       ...connection,
       auth,
       authz,
-      config: new ConfigService(connection.db, authz),
-      organizations: new OrganizationService(connection.db, authz),
-      preferences: new UserPreferenceService(connection.db),
-      storage: createAttachmentStorage(),
+      config: new ConfigService(db, authz, {
+        verifiers: {
+          inbound: async ({ driver, fields }) => {
+            if (driver === 'cloudflare') return 'unavailable'
+            await createInboundProvider(inboundDriverSchema.parse(driver), fields).testConnection()
+          },
+          outbound: ({ driver, fields }) => createOutboundProvider(outboundDriverSchema.parse(driver), fields).testConnection(),
+        },
+      }),
+      organizations: new OrganizationService(db, authz),
+      preferences: new UserPreferenceService(db),
+      providers,
+      domains: new DomainService(db, authz, { cloudflare }),
+      inboxes: new InboxService(db, authz),
+      labels: new LabelService(db, authz),
+      messages,
+      drafts: new DraftService(db, authz, messages),
+      attachments: new AttachmentService(db, authz, storage),
+      metrics: new MetricsService(db, authz),
+      providerIngress: new ProviderIngressService(db, storage, providers, messages),
+      storage,
     }
   } catch (error) {
     await connection.close()

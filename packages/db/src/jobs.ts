@@ -72,3 +72,19 @@ export async function failBackgroundJob(
   }).where(activeLease(id, lockToken)).returning({ id: jobs.id });
   return !!job;
 }
+
+export async function renewBackgroundJob(db: Db, id: string, lockToken: string, leaseMs: number): Promise<boolean> {
+  if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0) throw new RangeError("Invalid background job lease");
+  const [job] = await db.update(jobs).set({
+    leaseExpiresAt: sql`now() + (${leaseMs} * interval '1 millisecond')`,
+    updatedAt: now,
+  }).where(activeLease(id, lockToken)).returning({ id: jobs.id });
+  return !!job;
+}
+
+export async function repeatBackgroundJob(db: Db, id: string, lockToken: string, runAt: Date): Promise<boolean> {
+  const [job] = await db.update(jobs).set({
+    ...unlocked, status: "pending", runAt, attempts: 0, lastError: null, updatedAt: now,
+  }).where(activeLease(id, lockToken)).returning({ id: jobs.id });
+  return !!job;
+}

@@ -8,7 +8,10 @@
   },
   "dependencies": {
     "@openagentinbox/db": "workspace:*",
+    "@openagentinbox/mail-engine": "workspace:*",
+    "@openagentinbox/providers": "workspace:*",
     "@openagentinbox/shared": "workspace:*",
+    "@openagentinbox/storage": "workspace:*",
     "drizzle-orm": "0.45.4",
     "zod": "4.6.7"
   },

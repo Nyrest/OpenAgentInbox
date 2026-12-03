@@ -45,7 +45,8 @@ export const scheduleStatus = pgEnum("schedule_status", ["scheduled", "queued", 
 export const scheduledMessages = pgTable("scheduled_messages", {
   id: entityId(),
   inboxId: text("inbox_id").notNull().references(() => inboxes.id, { onDelete: "cascade" }),
-  draftId: text("draft_id").notNull(),
+  draftId: text("draft_id"),
+  messageId: text("message_id"),
   jobId: text("job_id").references(() => backgroundJobs.id, { onDelete: "set null" }),
   idempotencyKey: text("idempotency_key").notNull(),
   scheduledAt: time("scheduled_at").notNull(),
@@ -58,6 +59,11 @@ export const scheduledMessages = pgTable("scheduled_messages", {
     name: "schedule_inbox_draft_fk",
     columns: [table.inboxId, table.draftId],
     foreignColumns: [drafts.inboxId, drafts.id],
+  }),
+  foreignKey({
+    name: "schedule_inbox_message_fk",
+    columns: [table.inboxId, table.messageId],
+    foreignColumns: [messages.inboxId, messages.id],
   }).onDelete("cascade"),
   index("schedule_due_idx").on(table.status, table.scheduledAt),
 ]);

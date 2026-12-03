@@ -1,0 +1,264 @@
+import {
+  attachments, backgroundJobs, inboxAccessRules, inboxAliases, inboxAutomationRules, inboxes, inboundDedup, labels,
+  messageLabels, messageRecipients, messages, outboxEvents, providerConnections, threads,
+} from "@openagentinbox/db";
+import { limitMimeSource, normalizeSubject, parseMime, sanitizeEmailHtml, type MimeSource, type ParsedMessage } from "@openagentinbox/mail-engine";
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@openagentinbox/shared";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { ATTACHMENT_EXTRACT_JOB } from "./attachment-service";
+import { inboxAutomationRuleSchema, isInboxAddressAllowed, matchesInboxAddress } from "./inbox-service";
+import { mailAddressSchema } from "./mail-input";
+import { discardUnreferenced, inlineAttachmentPath, storagePath, type MailContext, type MailTransaction } from "./mail-storage";
+import { mailFingerprint, queueOutbound, saveThread } from "./outbound-mail";
+
+export const MAIL_AUTOMATION_JOB = "mail.automation";
+
+export type InboundMail = {
+  inboxId: string;
+  providerConnectionId: string;
+  providerMessageKey: string;
+  raw: MimeSource;
+  envelopeSender?: string;
+  originalRaw?: boolean;
+};
+
+type MailJob = typeof backgroundJobs.$inferSelect;
+
+async function getInboundInbox(
+  db: Pick<MailTransaction, "select">, mail: InboundMail, lock = false,
+) {
+  const query = db.select({ inbox: inboxes }).from(inboxes).innerJoin(providerConnections, and(
+    eq(providerConnections.id, inboxes.inboundProviderId), eq(providerConnections.organizationId, inboxes.organizationId),
+  )).where(and(
+    eq(inboxes.id, mail.inboxId), eq(inboxes.active, true), eq(providerConnections.id, mail.providerConnectionId),
+    eq(providerConnections.direction, "inbound"), eq(providerConnections.enabled, true),
+  ));
+  const [result] = lock ? await query.for("update", { of: inboxes }) : await query;
+  if (!result) throw new NotFoundError();
+  return result.inbox;
+}
+
+const replySubject = /^(?:re|aw|sv)(?:\[\d+\])?\s*:/iu;
+const dayMs = 24 * 60 * 60 * 1_000;
+
+async function findThread(tx: MailTransaction, inboxId: string, parsed: ParsedMessage, date: Date): Promise<string | undefined> {
+  const linkedIds = [...new Set([parsed.inReplyTo, ...parsed.references.slice().reverse()].filter((id): id is string => !!id))];
+  if (linkedIds.length) {
+    const found = await tx.select({ externalId: messages.messageId, threadId: messages.threadId }).from(messages)
+      .where(and(eq(messages.inboxId, inboxId), inArray(messages.messageId, linkedIds)))
+      .orderBy(desc(messages.createdAt), desc(messages.id));
+    for (const id of linkedIds) {
+      const parent = found.find(({ externalId }) => externalId === id);
+      if (parent) return parent.threadId;
+    }
+  }
+  if (parsed.messageId) {
+    const [child] = await tx.select({ threadId: messages.threadId }).from(messages).where(and(eq(messages.inboxId, inboxId),
+      or(eq(messages.inReplyTo, parsed.messageId), sql`${parsed.messageId} = any(${messages.references})`)))
+      .orderBy(messages.createdAt, messages.id).limit(1);
+    if (child) return child.threadId;
+  }
+  const subject = normalizeSubject(parsed.subject);
+  const sender = parsed.from[0]?.address.toLowerCase();
+  if (!sender || !subject || (!parsed.inReplyTo && !replySubject.test(parsed.subject.trim()))) return undefined;
+  const earliest = new Date(date.getTime() - 30 * dayMs).toISOString();
+  const latest = new Date(date.getTime() + dayMs).toISOString();
+  const matches = await tx.select({ id: threads.id }).from(threads).where(and(
+    eq(threads.inboxId, inboxId), eq(threads.subject, subject),
+    sql`${threads.lastMessageAt} between ${earliest}::timestamptz and ${latest}::timestamptz`,
+    sql`exists (select 1 from jsonb_array_elements_text(${threads.participants}) participant(address)
+      where lower(participant.address) = ${sender})`,
+  )).limit(2);
+  return matches.length === 1 ? matches[0]?.id : undefined;
+}
+
+export async function ingestInbound(context: MailContext, mail: InboundMail) {
+  if (!mail.providerMessageKey || mail.providerMessageKey.length > 1024) throw new ValidationError("Invalid provider message key");
+  const { db, storage } = context;
+  const inbox = await getInboundInbox(db, mail);
+  const scopedKey = `${mail.providerConnectionId.length}:${mail.providerConnectionId}:${mail.providerMessageKey}`;
+  const dedupScope = and(eq(inboundDedup.inboxId, inbox.id), eq(inboundDedup.providerMessageKey, scopedKey));
+  const [existing] = await db.select({ messageId: inboundDedup.messageId }).from(inboundDedup).where(dedupScope);
+  if (existing) {
+    if ("cancel" in mail.raw) await mail.raw.cancel();
+    else if ("destroy" in mail.raw) mail.raw.destroy();
+    return { status: "duplicate" as const, messageId: existing.messageId };
+  }
+
+  const id = crypto.randomUUID();
+  const rawStorageKey = storagePath(inbox.organizationId, inbox.id, `raw/${id}.eml`);
+  const staged = [rawStorageKey];
+  const parts: Array<typeof attachments.$inferInsert> = [];
+  const inline = new Map<string, string>();
+  try {
+    await storage.upload(rawStorageKey, limitMimeSource(mail.raw), { contentType: "message/rfc822" });
+    const parsed = await parseMime(await storage.download(rawStorageKey), async (part) => {
+      const partId = crypto.randomUUID();
+      const storageKey = storagePath(inbox.organizationId, inbox.id, `attachment/${partId}`);
+      staged.push(storageKey);
+      const metadata = await storage.upload(storageKey, part.content, { contentType: part.contentType });
+      parts.push({
+        id: partId, messageId: id, storageKey, filename: part.filename, mimeType: part.contentType,
+        size: metadata.sizeBytes, contentId: part.contentId, contentDisposition: part.disposition,
+      });
+      const url = inlineAttachmentPath(partId, part.contentType);
+      if (url && part.contentId && !inline.has(part.contentId)) inline.set(part.contentId, url);
+    });
+    const sender = parsed.from[0];
+    const senderAddress = sender?.address ?? "";
+    const recipients = [parsed.to, parsed.cc, parsed.bcc];
+    const result = await db.transaction(async (tx) => {
+      const current = await getInboundInbox(tx, mail, true);
+      const [duplicate] = await tx.select({ messageId: inboundDedup.messageId }).from(inboundDedup).where(dedupScope);
+      if (duplicate) return { status: "duplicate" as const, messageId: duplicate.messageId };
+      const rules = await tx.select().from(inboxAccessRules).where(eq(inboxAccessRules.inboxId, inbox.id));
+      const checkedSenders = [senderAddress, ...(mail.envelopeSender ? [mail.envelopeSender] : [])];
+      if (checkedSenders.some((address) => !isInboxAddressAllowed(rules, "receive", address))) {
+        await tx.insert(inboundDedup).values({ inboxId: inbox.id, providerMessageKey: scopedKey });
+        return { status: "blocked" as const, messageId: null };
+      }
+      const date = parsed.date ?? new Date();
+      const threadId = await saveThread(tx, current, await findThread(tx, current.id, parsed, date), parsed.subject,
+        [senderAddress, ...recipients.flat().map(({ address }) => address)].filter(Boolean), date);
+      await tx.insert(messages).values({
+        id, organizationId: current.organizationId, inboxId: current.id, threadId, rawStorageKey,
+        inboundProviderConnectionId: mail.providerConnectionId, rawIsOriginal: mail.originalRaw ?? true,
+        messageId: parsed.messageId, inReplyTo: parsed.inReplyTo, references: parsed.references, headersJson: parsed.headers,
+        fromAddress: senderAddress, fromName: sender?.name, replyTo: parsed.replyTo, subject: parsed.subject,
+        textBody: parsed.text, htmlBody: parsed.html,
+        sanitizedHtml: parsed.html ? sanitizeEmailHtml(parsed.html, (cid) => inline.get(cid)) : null,
+        recipientSearchText: recipients.flat().map(({ address, name }) => `${address} ${name ?? ""}`).join(" "),
+        direction: "inbound", status: "received", messageAt: date,
+      });
+      const rows = (["to", "cc", "bcc"] as const).flatMap((kind) => parsed[kind].map(({ address, name }, position) =>
+        ({ messageId: id, kind, email: address, name, position })));
+      if (rows.length) await tx.insert(messageRecipients).values(rows);
+      if (parts.length) await tx.insert(attachments).values(parts);
+      await tx.insert(inboundDedup).values({ inboxId: inbox.id, providerMessageKey: scopedKey, messageId: id });
+      await tx.insert(outboxEvents).values({
+        organizationId: current.organizationId, inboxId: current.id, eventType: "message.received", metadata: { messageId: id, threadId },
+      });
+      await tx.insert(backgroundJobs).values([
+        { organizationId: current.organizationId, jobType: MAIL_AUTOMATION_JOB, idempotencyKey: id, payload: { messageId: id } },
+        ...parts.map((part) => ({
+          organizationId: current.organizationId, jobType: ATTACHMENT_EXTRACT_JOB, idempotencyKey: part.id,
+          payload: { attachmentId: part.id! },
+        })),
+      ]);
+      return { status: "received" as const, messageId: id };
+    });
+    if (result.status !== "received") await discardUnreferenced(context, staged);
+    return result;
+  } catch (error) {
+    await discardUnreferenced(context, staged);
+    throw error;
+  }
+}
+
+function preventAutomationLoop(message: typeof messages.$inferSelect, mailboxAddresses: Set<string>) {
+  if (!message.fromAddress || mailboxAddresses.has(message.fromAddress.toLowerCase())
+    || /^(?:mailer-daemon|postmaster)@/i.test(message.fromAddress)) return true;
+  return message.headersJson.some(({ name, value }) => (
+    (/^auto-submitted$/i.test(name) && value.split(";")[0]?.trim().toLowerCase() !== "none")
+    || (/^return-path$/i.test(name) && value.trim() === "<>")
+    || (/^precedence$/i.test(name) && /^(bulk|list|junk)$/i.test(value.trim()))
+    || /^list-id$/i.test(name)
+    || (/^x-auto-response-suppress$/i.test(name) && /\b(?:all|autoreply)\b/i.test(value))
+  ));
+}
+
+export async function processAutomationJob(context: MailContext, job: MailJob): Promise<void> {
+  if (job.jobType !== MAIL_AUTOMATION_JOB || !job.organizationId || typeof job.payload.messageId !== "string" || !job.lockToken) return;
+  const { db } = context;
+  const [source] = await db.select({ message: messages, inbox: inboxes }).from(messages)
+    .innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.active, true)))
+    .innerJoin(backgroundJobs, and(eq(backgroundJobs.id, job.id), eq(backgroundJobs.lockToken, job.lockToken),
+      eq(backgroundJobs.status, "running"), sql`${backgroundJobs.leaseExpiresAt} > now()`))
+    .where(and(eq(messages.id, job.payload.messageId), eq(messages.organizationId, job.organizationId), eq(messages.direction, "inbound")));
+  if (!source) return;
+  const { message, inbox } = source;
+  const [rules, recipients, aliases] = await Promise.all([
+    db.select().from(inboxAutomationRules).where(and(eq(inboxAutomationRules.inboxId, inbox.id), eq(inboxAutomationRules.enabled, true)))
+      .orderBy(inboxAutomationRules.createdAt, inboxAutomationRules.id),
+    db.select({ email: messageRecipients.email }).from(messageRecipients).where(eq(messageRecipients.messageId, message.id)),
+    db.select({ email: inboxAliases.email }).from(inboxAliases).where(and(eq(inboxAliases.inboxId, inbox.id), eq(inboxAliases.active, true))),
+  ]);
+  const mailboxAddresses = new Set([inbox.email, ...aliases.map(({ email }) => email)].map((email) => email.toLowerCase()));
+  for (const rule of rules) {
+    const parsed = inboxAutomationRuleSchema.safeParse({
+      name: rule.name, action: rule.action, conditions: rule.conditions, options: rule.options,
+    });
+    if (!parsed.success) continue;
+    const parsedRule = parsed.data;
+    const { from, recipient, subjectContains } = parsedRule.conditions ?? {};
+    if (from && !matchesInboxAddress(from, message.fromAddress)) continue;
+    if (recipient && !recipients.some(({ email }) => matchesInboxAddress(recipient, email))) continue;
+    if (subjectContains && !message.subject.toLowerCase().includes(subjectContains.toLowerCase())) continue;
+    if (parsedRule.action === "label" || parsedRule.action === "filter") {
+      await db.transaction(async (tx) => {
+        await tx.select({ id: messages.id }).from(messages).where(eq(messages.id, message.id)).for("update");
+        const [applied] = await tx.select({ id: outboxEvents.id }).from(outboxEvents).where(and(
+          eq(outboxEvents.inboxId, inbox.id), eq(outboxEvents.eventType, "automation.applied"),
+          eq(sql`${outboxEvents.metadata}->>'messageId'`, message.id), eq(sql`${outboxEvents.metadata}->>'ruleId'`, rule.id),
+        )).limit(1);
+        if (applied) return;
+        if (parsedRule.action === "label") {
+          const [label] = await tx.select({ id: labels.id }).from(labels)
+            .where(and(eq(labels.id, parsedRule.options.labelId), eq(labels.inboxId, inbox.id)));
+          if (label) await tx.insert(messageLabels).values({ inboxId: inbox.id, messageId: message.id, labelId: label.id }).onConflictDoNothing();
+        } else {
+          const { read, archive } = parsedRule.options;
+          const now = new Date();
+          await tx.update(messages).set({
+            readAt: read === undefined ? undefined : read ? now : null,
+            archivedAt: archive === undefined ? undefined : archive ? now : null, updatedAt: now,
+          }).where(eq(messages.id, message.id));
+        }
+        await tx.insert(outboxEvents).values({
+          organizationId: inbox.organizationId, inboxId: inbox.id, eventType: "automation.applied",
+          metadata: { messageId: message.id, ruleId: rule.id },
+        });
+      });
+      continue;
+    }
+    if (preventAutomationLoop(message, mailboxAddresses)) continue;
+    const fingerprint = mailFingerprint({ messageId: message.id, ruleId: rule.id });
+    const references = [...new Set([...message.references, ...(message.messageId ? [message.messageId] : [])])];
+    const returnPath = message.headersJson.find(({ name }) => /^return-path$/i.test(name))?.value?.trim().replace(/^<|>$/g, "");
+    const to = mailAddressSchema.safeParse({
+      address: parsedRule.action === "reply" ? returnPath || message.fromAddress : parsedRule.options.to,
+    });
+    if (!to.success || mailboxAddresses.has(to.data.address.toLowerCase())) continue;
+    try {
+      await queueOutbound(context, {
+        inboxId: inbox.id, idempotencyKey: `automation:${fingerprint}`, fingerprint, threadId: message.threadId,
+        to: [to.data], references, inReplyTo: message.messageId,
+        mode: parsedRule.action === "reply" ? "auto-reply" : "auto-forward",
+        subject: parsedRule.action === "reply" ? parsedRule.options.subject ?? `Re: ${message.subject}` : `Fwd: ${message.subject}`,
+        textBody: parsedRule.action === "reply" ? parsedRule.options.text : forwardedText(message),
+        htmlBody: parsedRule.action === "forward" ? forwardedHtml(message) : undefined,
+        sourceAttachments: parsedRule.action === "forward"
+          ? await db.select().from(attachments).where(eq(attachments.messageId, message.id)) : undefined,
+      }, undefined, inbox.organizationId);
+    } catch (error) {
+      if (!(error instanceof ForbiddenError || error instanceof ConflictError)) throw error;
+    }
+  }
+}
+
+export function forwardedText(message: typeof messages.$inferSelect, introduction?: string | null): string {
+  return [introduction, "---------- Forwarded message ----------", `From: ${message.fromAddress}`,
+    `Date: ${message.messageAt.toISOString()}`, `Subject: ${message.subject}`, "", message.textBody ?? ""]
+    .filter((line) => line !== null && line !== undefined).join("\n");
+}
+
+export function forwardedHtml(
+  message: typeof messages.$inferSelect, introductionHtml?: string | null, introductionText?: string | null,
+): string | null | undefined {
+  if (!message.htmlBody) return introductionHtml;
+  const original = sanitizeEmailHtml(message.htmlBody);
+  if (!original) return introductionHtml;
+  const escapedText = introductionText?.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const introduction = introductionHtml ?? (escapedText ? `<p>${escapedText}</p>` : "");
+  return `${introduction}<blockquote>${original}</blockquote>`;
+}

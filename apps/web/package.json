@@ -20,6 +20,7 @@
     "@openagentinbox/core": "workspace:*",
     "@openagentinbox/db": "workspace:*",
     "@openagentinbox/i18n": "workspace:*",
+    "@openagentinbox/providers": "workspace:*",
     "@openagentinbox/shared": "workspace:*",
     "@openagentinbox/storage": "workspace:*",
     "@tanstack/react-form": "1.33.6",

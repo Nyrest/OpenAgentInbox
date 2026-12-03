@@ -1,0 +1,90 @@
+import { draftAttachmentSchema, type AttachmentService, type AuthzService, type ProviderIngressService } from '@openagentinbox/core'
+import { WebhookVerificationError } from '@openagentinbox/providers'
+import { AppError, NotFoundError, ValidationError } from '@openagentinbox/shared'
+import { getWebRuntime } from './runtime.server'
+
+function endpointError(error: unknown, event: string, fallbackStatus = 500): Response {
+  if (error instanceof AppError) {
+    const safe = error.status === 403 ? new NotFoundError() : error
+    return Response.json(safe.toEnvelope(), { status: safe.status, headers: { 'Cache-Control': 'no-store' } })
+  }
+  console.error(JSON.stringify({ event }))
+  return Response.json({ error: { code: 'internal_error', message: 'Request failed' } }, {
+    status: fallbackStatus, headers: { 'Cache-Control': 'no-store' },
+  })
+}
+
+export function createWebhookHandler(
+  route: 'cloudflare' | 'resend-inbound' | 'resend-events' | 'ses',
+  getServices: () => Promise<{ providerIngress: Pick<ProviderIngressService, 'receive'> }> = getWebRuntime,
+) {
+  return async ({ request, params }: { request: Request; params: { connectionId: string } }) => {
+    try {
+      if (params.connectionId.length > 128) throw new NotFoundError()
+      const { providerIngress } = await getServices()
+      await providerIngress.receive(params.connectionId, route, request)
+      return new Response(null, { status: 204 })
+    } catch (error) {
+      if (error instanceof WebhookVerificationError) return new Response(null, { status: 401 })
+      return endpointError(error, 'provider_webhook_failed', 503)
+    }
+  }
+}
+
+function attachmentDisposition(filename: string | null, inline: boolean) {
+  const name = filename?.replace(/[/\\\x00-\x1f\x7f]/g, '_').replace(/[\uD800-\uDFFF]/gu, '') || 'attachment'
+  const ascii = name.replace(/[^\x20-\x7e]|"/g, '_')
+  const encoded = encodeURIComponent(name).replace(/['()*]/g, (value) => '%' + value.charCodeAt(0).toString(16))
+  return `${inline ? 'inline' : 'attachment'}; filename="${ascii}"; filename*=UTF-8''${encoded}`
+}
+
+export async function downloadAttachment(
+  { request, params }: { request: Request; params: { attachmentId: string } },
+  getServices: () => Promise<{
+    authz: Pick<AuthzService, 'authenticate'>
+    attachments: Pick<AttachmentService, 'download'>
+  }> = getWebRuntime,
+) {
+  try {
+    if (params.attachmentId.length > 128) throw new NotFoundError()
+    const { authz, attachments } = await getServices()
+    const actor = await authz.authenticate(request.headers)
+    const result = await attachments.download(actor, { attachmentId: params.attachmentId })
+    const inline = result.inline && new URL(request.url).searchParams.get('inline') === '1'
+    return new Response(result.body, {
+      headers: {
+        'Content-Type': inline ? result.attachment.contentType : 'application/octet-stream',
+        'Content-Length': String(result.attachment.sizeBytes),
+        'Content-Disposition': attachmentDisposition(result.attachment.filename, inline),
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, no-store',
+      },
+    })
+  } catch (error) {
+    return endpointError(error, 'attachment_download_failed')
+  }
+}
+
+export async function uploadAttachment({ request }: { request: Request }) {
+  try {
+    const { auth, authz, attachments } = await getWebRuntime()
+    // Session uploads may mutate drafts. Machine credentials do not rely on browser cookies.
+    if (!request.headers.has('authorization') && !request.headers.has('x-api-key') &&
+        request.headers.get('origin') !== String(auth.options.baseURL)) {
+      throw new AppError('forbidden', 'Permission denied', 403)
+    }
+    const actor = await authz.authenticate(request.headers)
+    const params = new URL(request.url).searchParams
+    const data = draftAttachmentSchema.safeParse({
+      inboxId: params.get('inboxId'), draftId: params.get('draftId'), filename: params.get('filename'),
+      contentType: request.headers.get('content-type'), contentId: params.get('contentId') ?? undefined,
+    })
+    if (!data.success || !request.body) throw new ValidationError('Invalid attachment upload')
+    const result = await attachments.uploadDraft(actor, data.data, request.body)
+    return Response.json(result, { status: 201, headers: { 'Cache-Control': 'no-store' } })
+  } catch (error) {
+    return endpointError(error, 'attachment_upload_failed')
+  }
+}

@@ -162,6 +162,7 @@ describe("ConfigService", () => {
       env: { APP_ENCRYPTION_KEY: configurationKey, EMBEDDING_MODEL: "test-model" },
       resolveHostname: async () => [{ address: "8.8.8.8", family: 4 }],
       verifiers: {
+        inbound: async () => "unavailable",
         embedding: async ({ fields, target }) => {
           expect(target?.kind).toBe("http");
           expect(target?.addresses).toEqual([{ address: "8.8.8.8", family: 4 }]);
@@ -177,6 +178,9 @@ describe("ConfigService", () => {
       .toEqual({ status: "failed" });
     expect(await service.testConnection(admin, "embedding", { fields: { baseUrl: "http://127.0.0.1" } }))
       .toEqual({ status: "failed" });
+    expect(await service.testConnection(admin, "inbound", {
+      driver: "cloudflare", fields: { webhookSecret: "unused-test-cloudflare-secret-with-32-bytes" },
+    })).toEqual({ status: "unavailable" });
     expect(seen).toEqual(["test-secret", "failed-credential"]);
     expect((await service.getSetup(admin)).steps.embedding.status).toBe("pending");
   });

@@ -1,8 +1,19 @@
-import { setTimeout as delay } from "node:timers/promises";
-import { sql } from "drizzle-orm";
+import {
+  ATTACHMENT_EXTRACT_JOB, AttachmentService, AuthzService, MAIL_AUTOMATION_JOB, MAIL_SEND_JOB,
+  MessageService, MetricsService, ProviderService, STORAGE_DELETE_JOB,
+} from "@openagentinbox/core";
 import { bootstrapInitialAdmin, createDbClient, runMigrations } from "@openagentinbox/db";
+import { createOutboundProvider } from "@openagentinbox/providers";
 import { createAttachmentStorage } from "@openagentinbox/storage";
 import { createAuth } from "@openagentinbox/web/auth";
+import { createMailboxHandlers, ensureMailboxJobs } from "./mailbox-jobs";
+import { runJobs, wait, type JobHandler } from "./runner";
+
+const noExternalCredentials = {
+  verifySession: async () => null,
+  verifyApiKey: async () => null,
+  verifyOAuthToken: async () => null,
+};
 
 async function run() {
   const client = createDbClient();
@@ -15,22 +26,54 @@ async function run() {
     const { db } = client;
     await runMigrations(db);
     await bootstrapInitialAdmin(db, createAuth(db));
-    await createAttachmentStorage().checkReady();
+    const storage = createAttachmentStorage();
+    await storage.checkReady();
+    const authz = new AuthzService(db, noExternalCredentials);
+    const providers = new ProviderService(db, authz);
+    const messages = new MessageService(db, authz, storage);
+    const attachments = new AttachmentService(db, authz, storage);
+    const metrics = new MetricsService(db, authz);
+    const general: Record<string, JobHandler> = {
+      [MAIL_SEND_JOB]: (job, signal) => messages.processSend(job, async (connection) => {
+        const settings = await providers.getRuntimeConnection(connection.organizationId, connection.id, "outbound");
+        if (settings.direction !== "outbound") throw new Error("Outbound provider unavailable");
+        return createOutboundProvider(settings.driver, settings.fields);
+      }, signal),
+      [MAIL_AUTOMATION_JOB]: (job) => messages.processAutomation(job),
+      [ATTACHMENT_EXTRACT_JOB]: (job) => attachments.processExtraction(job),
+      [STORAGE_DELETE_JOB]: (job) => attachments.processStorageDelete(job),
+      "storage.delete": async (job) => {
+        if (typeof job.payload.key !== "string") throw new Error("Invalid storage cleanup job");
+        await storage.delete(job.payload.key);
+      },
+      metrics_reconcile: async () => {
+        await metrics.reconcile();
+        await messages.reconcileExhaustedSends();
+        return { repeatAt: new Date(Date.now() + 60_000) };
+      },
+    };
+    const discover = async () => {
+      try {
+        await ensureMailboxJobs(db);
+      } catch {
+        console.error(JSON.stringify({ event: "worker.discovery_failed" }));
+      }
+    };
+    await discover();
     console.log(JSON.stringify({ event: "worker.ready" }));
 
-    while (!shutdown.signal.aborted) {
-      try {
-        // Future job handlers register their job types here before the worker starts claiming work.
-        await db.execute(sql`select 1`);
-        await delay(5000, undefined, { signal: shutdown.signal });
-      } catch {
-        if (shutdown.signal.aborted) break;
-        console.error(JSON.stringify({ event: "worker.poll_failed" }));
-        await delay(5000, undefined, { signal: shutdown.signal }).catch((error: unknown) => {
-          if (!shutdown.signal.aborted) throw error;
-        });
+    const refreshMailboxJobs = async () => {
+      while (!shutdown.signal.aborted) {
+        await wait(10_000, shutdown.signal);
+        if (!shutdown.signal.aborted) await discover();
       }
-    }
+    };
+    const workerId = crypto.randomUUID();
+    await Promise.all([
+      refreshMailboxJobs(),
+      runJobs(db, workerId, general, shutdown.signal),
+      runJobs(db, workerId, createMailboxHandlers(db, providers, messages), shutdown.signal),
+    ]);
     console.log(JSON.stringify({ event: "worker.stopped" }));
   } finally {
     process.off("SIGINT", stop);

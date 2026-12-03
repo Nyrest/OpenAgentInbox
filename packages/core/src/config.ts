@@ -112,8 +112,8 @@ export class ConfigService {
     if (!verify) return { status: "unavailable" };
     try {
       const target = await verifyProviderTarget(effective, this.resolveHostname);
-      await verify({ step: key, driver, fields: effective, ...(target ? { target } : {}) });
-      return { status: "passed" };
+      const outcome = await verify({ step: key, driver, fields: effective, ...(target ? { target } : {}) });
+      return { status: outcome ?? "passed" };
     } catch {
       return { status: "failed" };
     }
