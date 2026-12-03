@@ -1,4 +1,5 @@
-import { decryptSecret, encryptSecret, providerConnections, type Db } from "@openagentinbox/db";
+import { isIP } from "node:net";
+import { decryptSecret, encryptSecret, inboxes, organization, providerConnections, type Db } from "@openagentinbox/db";
 import {
   createInboundProvider, createOutboundProvider, getInboundCapabilities, getOutboundCapabilities,
 } from "@openagentinbox/providers";
@@ -6,7 +7,7 @@ import {
   ConflictError, inboundDriverSchema, NotFoundError, outboundDriverSchema, providerSettingsInputSchema,
   ValidationError, type ActorContext,
 } from "@openagentinbox/shared";
-import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { AuthzService } from "./authz";
 import { resolveProviderSettings } from "./provider-settings";
@@ -17,6 +18,7 @@ const name = z.string().trim().min(1).max(120);
 const managers = ["owner", "admin"] as const;
 type Direction = z.infer<typeof directionSchema>;
 type StoredProvider = typeof providerConnections.$inferSelect;
+type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type ProviderAdapter = Pick<ReturnType<typeof createInboundProvider> | ReturnType<typeof createOutboundProvider>, "testConnection">;
 
 const createFields = { name, fields: fieldValues, enabled: z.boolean().optional() };
@@ -36,6 +38,7 @@ const encryptedProviderSettings = z.strictObject({
 
 export type ProviderServiceOptions = {
   env?: Record<string, string | undefined>;
+  setupOrganizationId?: string | null;
   createInbound?: (driver: z.infer<typeof inboundDriverSchema>, fields: Record<string, string>) => ProviderAdapter;
   createOutbound?: (driver: z.infer<typeof outboundDriverSchema>, fields: Record<string, string>) => ProviderAdapter;
 };
@@ -46,11 +49,29 @@ function parseInput<T>(schema: z.ZodType<T>, input: unknown): T {
   return result.data;
 }
 
-function resolveSettings(direction: Direction, driver: string, stored: Record<string, string>, input?: Record<string, string>) {
-  // Setup environment variables apply to platform setup. Each organization owns its named connection credentials.
-  const settings = resolveProviderSettings(direction, {}, { driver, fields: stored }, { driver, fields: input });
+export function setupMailConnectionId(organizationId: string, direction: Direction, driver: string) {
+  return `setup-${direction}-${driver}-${organizationId}`;
+}
+
+function isSetupConnection(row: StoredProvider) {
+  return row.id === setupMailConnectionId(row.organizationId, row.direction, row.driver);
+}
+
+function pollingMailboxKey(driver: string, fields: Record<string, string>) {
+  if (driver !== "imap" && driver !== "pop3") return null;
+  const host = fields.host!.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+  const hostname = isIP(host) === 6 ? new URL(`https://[${host}]`).hostname : host;
+  const folder = fields.mailbox ?? "INBOX";
+  return JSON.stringify([hostname, Number(fields.port), fields.username, /^inbox$/i.test(folder) ? "INBOX" : folder]);
+}
+
+function resolveSettings(
+  direction: Direction, driver: string, stored: Record<string, string>, input?: Record<string, string>,
+  env?: Record<string, string | undefined>,
+) {
+  const settings = resolveProviderSettings(direction, env ?? {}, { driver, fields: stored }, { driver, fields: input });
   if (!settings.effectiveComplete) throw new ValidationError("Provider settings are incomplete");
-  if (driver === "ses" && (!settings.effective.accessKeyId || !settings.effective.secretAccessKey)) {
+  if (driver === "ses" && !env && (!settings.effective.accessKeyId || !settings.effective.secretAccessKey)) {
     throw new ValidationError("Organization SES connections require explicit AWS credentials");
   }
   return settings;
@@ -92,13 +113,45 @@ export class ProviderService {
     await this.authorize(actor, organizationId);
     const settings = parseInput(createProviderConnectionSchema, input);
     const { effective } = resolveSettings(settings.direction, settings.driver, {}, settings.fields);
-    const [row] = await this.db.insert(providerConnections).values({
-      organizationId, direction: settings.direction, driver: settings.driver, enabled: settings.enabled,
-      name: settings.name, encryptedConfig: this.encrypt(organizationId, settings.direction, settings.driver, effective),
-      capabilities: capabilities(settings.direction, settings.driver, effective),
-    }).onConflictDoNothing().returning();
-    if (!row) throw new ConflictError("Provider name is already in use");
-    return this.view(row);
+    return this.db.transaction(async (tx) => {
+      await this.lockOrganization(tx, organizationId);
+      await this.authz.requireOrganization(actor, organizationId, managers, "providers:manage", tx);
+      await this.assertExclusiveMailbox(tx, organizationId, settings.driver, effective);
+      const [row] = await tx.insert(providerConnections).values({
+        organizationId, direction: settings.direction, driver: settings.driver, enabled: settings.enabled,
+        name: settings.name, encryptedConfig: this.encrypt(organizationId, settings.direction, settings.driver, effective),
+        capabilities: capabilities(settings.direction, settings.driver, effective),
+      }).onConflictDoNothing().returning();
+      if (!row) throw new ConflictError("Provider name is already in use");
+      return this.view(row);
+    });
+  }
+
+  /** Called by the platform setup transaction after selecting the bootstrap organization. */
+  async saveSetupConnection(
+    tx: Transaction, organizationId: string, direction: Direction, driver: string,
+    manual: Record<string, string>, effective: Record<string, string>, startup: boolean,
+  ) {
+    const id = setupMailConnectionId(organizationId, direction, driver);
+    await this.lockOrganization(tx, organizationId);
+    const [current] = await tx.select().from(providerConnections).where(this.scope(organizationId, id)).for("update");
+    if (current?.driver === driver && (current.enabled || startup) && JSON.stringify(this.readFields(current)) === JSON.stringify(manual)) return;
+    await this.assertExclusiveMailbox(tx, organizationId, driver, effective, id);
+    const values = {
+      driver, enabled: true, encryptedConfig: this.encrypt(organizationId, direction, driver, manual),
+      capabilities: capabilities(direction, driver, effective), health: "unknown" as const,
+      lastHealthCheckAt: null, updatedAt: new Date(),
+    };
+    if (current) {
+      await tx.update(providerConnections).set(values).where(this.scope(organizationId, id));
+    } else {
+      const name = `Setup ${driver.toUpperCase()}`;
+      const [created] = await tx.insert(providerConnections).values({ ...values, id, organizationId, direction, name })
+        .onConflictDoNothing().returning({ id: providerConnections.id });
+      if (!created) await tx.insert(providerConnections).values({
+        ...values, id, organizationId, direction, name: `${name} (${crypto.randomUUID().slice(0, 8)})`,
+      });
+    }
   }
 
   async update(actor: ActorContext, organizationId: string, providerId: string, input: z.input<typeof updateProviderConnectionSchema>) {
@@ -106,10 +159,13 @@ export class ProviderService {
     const changes = parseInput(updateProviderConnectionSchema, input);
     try {
       return await this.db.transaction(async (tx) => {
+        await this.lockOrganization(tx, organizationId);
         await this.authz.requireOrganization(actor, organizationId, managers, "providers:manage", tx);
         const [row] = await tx.select().from(providerConnections).where(this.scope(organizationId, providerId)).for("update");
         if (!row) throw new NotFoundError();
-        const { effective } = resolveSettings(row.direction, row.driver, this.readFields(row), changes.fields);
+        if (isSetupConnection(row) && changes.fields) throw new ValidationError("Change this connection in the setup guide");
+        const { effective } = this.resolveConnection(row, changes.fields);
+        if (changes.fields || changes.enabled === true) await this.assertExclusiveMailbox(tx, organizationId, row.driver, effective, row.id);
         const configUpdate = changes.fields ? {
           encryptedConfig: this.encrypt(organizationId, row.direction, row.driver, effective),
           capabilities: capabilities(row.direction, row.driver, effective),
@@ -151,7 +207,8 @@ export class ProviderService {
     const direction = existing?.direction ?? candidate.direction;
     const driver = existing?.driver ?? candidate.driver;
     if (!direction || !driver) throw new ValidationError("Select a provider to test");
-    const { effective } = resolveSettings(direction, driver, existing ? this.readFields(existing) : {}, candidate.fields);
+    const { effective } = existing ? this.resolveConnection(existing, candidate.fields)
+      : resolveSettings(direction, driver, {}, candidate.fields);
     if (direction === "inbound" && driver === "cloudflare") {
       // Only the configured Email Worker can initiate a delivery to this webhook.
       return { status: "unavailable" };
@@ -182,7 +239,8 @@ export class ProviderService {
   async getRuntimeConnection(organizationId: string, providerId: string, direction: Direction) {
     const row = await this.load(organizationId, providerId);
     if (!row.enabled || row.direction !== direction) throw new NotFoundError();
-    const fields = resolveSettings(row.direction, row.driver, this.readFields(row)).effective;
+    const fields = this.resolveConnection(row).effective;
+    if (direction === "inbound") await this.assertExclusiveMailbox(this.db, organizationId, row.driver, fields, row.id, true);
     const base = { id: row.id, organizationId, fields };
     return row.direction === "inbound"
       ? { ...base, direction: row.direction, driver: inboundDriverSchema.parse(row.driver), capabilities: getInboundCapabilities(inboundDriverSchema.parse(row.driver), fields) }
@@ -191,6 +249,34 @@ export class ProviderService {
 
   private authorize(actor: ActorContext, organizationId: string) {
     return this.authz.requireOrganization(actor, organizationId, managers, "providers:manage");
+  }
+
+  private async lockOrganization(tx: Transaction, organizationId: string) {
+    const [row] = await tx.select({ id: organization.id }).from(organization).where(eq(organization.id, organizationId)).for("update");
+    if (!row) throw new NotFoundError();
+  }
+
+  private async assertExclusiveMailbox(
+    db: Pick<Db, "select">, organizationId: string, driver: string, fields: Record<string, string>,
+    connectionId?: string, activeOnly = false,
+  ) {
+    const key = pollingMailboxKey(driver, fields);
+    if (!key) return;
+    const scope = and(eq(providerConnections.organizationId, organizationId), eq(providerConnections.direction, "inbound"),
+      eq(providerConnections.driver, driver), connectionId ? ne(providerConnections.id, connectionId) : undefined);
+    const query = db.select({ connection: providerConnections }).from(providerConnections);
+    const others = activeOnly ? await query.innerJoin(inboxes, and(eq(inboxes.organizationId, providerConnections.organizationId),
+      eq(inboxes.inboundProviderId, providerConnections.id), eq(inboxes.active, true)))
+      .where(and(scope, eq(providerConnections.enabled, true))) : await query.where(scope);
+    const conflict = others.some(({ connection }) => {
+      try {
+        return pollingMailboxKey(driver, this.resolveConnection(connection).effective) === key;
+      } catch {
+        // A connection with unreadable or incomplete settings cannot poll mail.
+        return false;
+      }
+    });
+    if (conflict) throw new ConflictError("This mailbox is already configured in the workspace");
   }
 
   private scope(organizationId: string, providerId: string) {
@@ -215,11 +301,28 @@ export class ProviderService {
     return stored.fields;
   }
 
+  private resolveConnection(row: StoredProvider, input?: Record<string, string>) {
+    const fields = this.readFields(row);
+    return resolveSettings(row.direction, row.driver, fields, input, this.connectionEnv(row, fields));
+  }
+
+  private connectionEnv(row: StoredProvider, fields: Record<string, string>) {
+    if (!isSetupConnection(row)) return undefined;
+    if (this.options.setupOrganizationId !== undefined && this.options.setupOrganizationId !== row.organizationId) return {};
+    const env = this.options.env ?? process.env;
+    const selected = resolveProviderSettings(row.direction, env, { driver: row.driver, fields });
+    return selected.driver === row.driver ? env : {};
+  }
+
   private view(row: StoredProvider) {
     const { encryptedConfig: _encrypted, capabilities: _cached, ...publicRow } = row;
-    const { publicFields, secretFields, effective } = resolveSettings(row.direction, row.driver, this.readFields(row));
+    const fields = this.readFields(row);
+    const env = this.connectionEnv(row, fields) ?? {};
+    const { publicFields, secretFields, effective, effectiveComplete } = resolveProviderSettings(
+      row.direction, env, { driver: row.driver, fields },
+    );
     return {
-      ...publicRow, fields: publicFields, configuredSecretFields: secretFields,
+      ...publicRow, enabled: row.enabled && effectiveComplete, fields: publicFields, configuredSecretFields: secretFields,
       capabilities: capabilities(row.direction, row.driver, effective),
     };
   }

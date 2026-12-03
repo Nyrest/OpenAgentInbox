@@ -5,7 +5,7 @@ import {
 import {
   ConflictError, ForbiddenError, inboxPermissionSchema, NotFoundError, ValidationError, type ActorContext,
 } from "@openagentinbox/shared";
-import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import type { AuthzService } from "./authz";
 import { queueInboxStorageCleanup } from "./storage-cleanup";
@@ -18,6 +18,10 @@ const addressPattern = z.string().trim().toLowerCase().max(255)
   .refine((value) => email.safeParse(value.startsWith("@") ? `local${value}` : value).success);
 const managementRoles = ["owner", "admin"] as const;
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
+const aliasSelection = {
+  id: inboxAliases.id, inboxId: inboxAliases.inboxId, email: inboxAliases.email,
+  active: inboxAliases.active, createdAt: inboxAliases.createdAt,
+};
 
 export const createInboxSchema = z.strictObject({
   email,
@@ -141,8 +145,9 @@ export class InboxService {
     return this.db.transaction(async (tx) => {
       await this.lockOrganization(tx, organizationId);
       await this.authz.requireOrganization(actor, organizationId, managementRoles, "inboxes:manage", tx);
+      await this.validateAddress(tx, organizationId, settings.email, settings.domainId);
       await this.validateAssignments(tx, organizationId, settings);
-      await this.reserveEmail(tx, settings.email);
+      await this.reserveEmail(tx, organizationId, settings.email);
       const [inbox] = await tx.insert(inboxes).values({ organizationId, ...settings }).onConflictDoNothing().returning();
       if (!inbox) throw new ConflictError("Email address is already assigned");
       return inbox;
@@ -152,12 +157,17 @@ export class InboxService {
   async update(actor: ActorContext, inboxId: string, input: z.input<typeof updateInboxSchema>) {
     const settings = parseInput(updateInboxSchema, input);
     return this.withInbox(actor, inboxId, async (tx, current) => {
+      const changesEmail = settings.email !== undefined && settings.email !== current.email;
+      if (changesEmail || settings.domainId !== undefined) {
+        await this.validateAddress(tx, current.organizationId, settings.email ?? current.email,
+          settings.domainId === undefined ? current.domainId : settings.domainId);
+      }
       await this.validateAssignments(tx, current.organizationId, {
-        ...settings,
-        email: settings.email ?? current.email,
-        domainId: settings.email !== undefined && settings.domainId === undefined ? current.domainId : settings.domainId,
-      });
-      if (settings.email && settings.email !== current.email) await this.reserveEmail(tx, settings.email);
+        inboundProviderId: settings.inboundProviderId === undefined && settings.active === true
+          ? current.inboundProviderId : settings.inboundProviderId,
+        outboundProviderId: settings.outboundProviderId, active: settings.active ?? current.active,
+      }, inboxId);
+      if (changesEmail && settings.email) await this.reserveEmail(tx, current.organizationId, settings.email);
       const [updated] = await tx.update(inboxes).set({ ...settings, updatedAt: new Date() })
         .where(eq(inboxes.id, inboxId)).returning();
       if (!updated) throw new NotFoundError();
@@ -174,14 +184,16 @@ export class InboxService {
 
   async listAliases(actor: ActorContext, inboxId: string) {
     await this.authz.requireInbox(actor, inboxId, "read");
-    return this.db.select().from(inboxAliases).where(eq(inboxAliases.inboxId, inboxId)).orderBy(inboxAliases.email);
+    return this.db.select(aliasSelection).from(inboxAliases).where(eq(inboxAliases.inboxId, inboxId)).orderBy(inboxAliases.email);
   }
 
   async addAlias(actor: ActorContext, inboxId: string, input: z.input<typeof inboxAliasSchema>) {
     const settings = parseInput(inboxAliasSchema, input);
-    return this.withInbox(actor, inboxId, async (tx) => {
-      await this.reserveEmail(tx, settings.email);
-      const [alias] = await tx.insert(inboxAliases).values({ inboxId, ...settings }).onConflictDoNothing().returning();
+    return this.withInbox(actor, inboxId, async (tx, { organizationId }) => {
+      await this.validateAddress(tx, organizationId, settings.email);
+      await this.reserveEmail(tx, organizationId, settings.email);
+      const [alias] = await tx.insert(inboxAliases).values({ organizationId, inboxId, ...settings })
+        .onConflictDoNothing().returning(aliasSelection);
       if (!alias) throw new ConflictError("Email address is already assigned");
       return alias;
     });
@@ -306,29 +318,52 @@ export class InboxService {
     });
   }
 
-  private async reserveEmail(tx: Transaction, address: string) {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${address}, 0))`);
-    const [existing] = await tx.select({ id: inboxes.id }).from(inboxes).where(eq(sql`lower(${inboxes.email})`, address));
-    const [alias] = await tx.select({ id: inboxAliases.id }).from(inboxAliases).where(eq(sql`lower(${inboxAliases.email})`, address));
+  private async reserveEmail(tx: Transaction, organizationId: string, address: string) {
+    const [existing] = await tx.select({ id: inboxes.id }).from(inboxes).where(and(
+      eq(inboxes.organizationId, organizationId), eq(sql`lower(${inboxes.email})`, address),
+    ));
+    const [alias] = await tx.select({ id: inboxAliases.id }).from(inboxAliases).where(and(
+      eq(inboxAliases.organizationId, organizationId), eq(sql`lower(${inboxAliases.email})`, address),
+    ));
     if (existing || alias) throw new ConflictError("Email address is already assigned");
   }
 
-  private async validateAssignments(tx: Transaction, organizationId: string, settings: z.output<typeof createInboxSchema>) {
-    if (settings.domainId) {
+  private async validateAddress(tx: Transaction, organizationId: string, address: string, domainId?: string | null) {
+    const domainName = address.slice(address.lastIndexOf("@") + 1);
+    if (domainId) {
       const [domain] = await tx.select({ name: domains.name, status: domains.status }).from(domains)
-        .where(and(eq(domains.id, settings.domainId), eq(domains.organizationId, organizationId)));
+        .where(and(eq(domains.id, domainId), eq(domains.organizationId, organizationId)));
       if (!domain) throw new NotFoundError();
-      if (domain.status !== "verified" || settings.email.split("@").at(-1) !== domain.name) {
+      if (domain.status !== "verified" || domainName !== domain.name) {
         throw new ValidationError("Select a verified domain matching the email address");
       }
+      return;
     }
+    const [foreignDomain] = await tx.select({ id: domains.id }).from(domains).where(and(
+      eq(sql`lower(${domains.name})`, domainName), eq(domains.status, "verified"), ne(domains.organizationId, organizationId),
+    ));
+    if (foreignDomain) throw new ForbiddenError();
+  }
+
+  private async validateAssignments(
+    tx: Transaction, organizationId: string,
+    settings: Pick<z.output<typeof createInboxSchema>, "inboundProviderId" | "outboundProviderId" | "active">,
+    inboxId?: string,
+  ) {
     const assignments = { inbound: settings.inboundProviderId, outbound: settings.outboundProviderId } as const;
     for (const [direction, providerId] of Object.entries(assignments) as ["inbound" | "outbound", string | null | undefined][]) {
       if (!providerId) continue;
-      const [provider] = await tx.select({ id: providerConnections.id }).from(providerConnections)
+      const [provider] = await tx.select({ driver: providerConnections.driver }).from(providerConnections)
         .where(and(eq(providerConnections.id, providerId), eq(providerConnections.organizationId, organizationId),
           eq(providerConnections.direction, direction)));
       if (!provider) throw new NotFoundError();
+      if (direction === "inbound" && settings.active !== false && (provider.driver === "imap" || provider.driver === "pop3")) {
+        const [existing] = await tx.select({ id: inboxes.id }).from(inboxes).where(and(
+          eq(inboxes.organizationId, organizationId), eq(inboxes.inboundProviderId, providerId), eq(inboxes.active, true),
+          inboxId === undefined ? undefined : ne(inboxes.id, inboxId),
+        )).limit(1);
+        if (existing) throw new ConflictError("Polling connection is already assigned to an active inbox");
+      }
     }
   }
 

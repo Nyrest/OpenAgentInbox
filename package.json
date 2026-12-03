@@ -25,5 +25,9 @@
     "@tanstack/intent": "0.5.6",
     "@types/bun": "1.4.5",
     "typescript": "5.9.3"
+  },
+  "overrides": {
+    "@stablelib/ed25519": "2.1.0",
+    "esbuild": "0.28.2"
   }
 }

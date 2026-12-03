@@ -1,11 +1,11 @@
 import { PGlite } from "@electric-sql/pglite";
-import { createDbClient, decryptSecret, inboxes, inboxMembers, member, platformSettings, runMigrations, user } from "@openagentinbox/db";
+import { aiProviderConfigs, createDbClient, decryptSecret, encryptSecret, inboxes, inboxMembers, member, platformSettings, providerConnections, runMigrations, setupState, user } from "@openagentinbox/db";
 import {
   ConflictError, ForbiddenError, NotFoundError, UnauthorizedError, ValidationError, type ActorContext,
 } from "@openagentinbox/shared";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { AuthzService, ConfigService, OrganizationService, UserPreferenceService } from "../src";
+import { AuthzService, ConfigService, OrganizationService, ProviderService, UserPreferenceService } from "../src";
 
 const client = createDbClient({ pglite: new PGlite() });
 const { db } = client;
@@ -102,8 +102,7 @@ describe("AuthzService", () => {
 
 describe("ConfigService", () => {
   test("auto-completes fully configured providers and locks fields without exposing infrastructure or credentials", async () => {
-    const service = new ConfigService(db, authz, {
-      env: {
+    const env = {
         APP_ENCRYPTION_KEY: configurationKey,
         DATABASE_URL: "postgres://private-database",
         S3_BUCKET: "private-bucket",
@@ -113,8 +112,9 @@ describe("ConfigService", () => {
         IMAP_TLS: "implicit",
         IMAP_USERNAME: "inbox@example.org",
         IMAP_PASSWORD: "private-imap-password",
-      },
-    });
+    };
+    const service = new ConfigService(db, authz, { env, initialOrganizationId: alphaId });
+    await service.initialize();
     const wizard = await service.getSetup(admin);
     expect(wizard.steps.inbound).toMatchObject({
       status: "completed", driver: "imap", envDetected: true,
@@ -123,6 +123,11 @@ describe("ConfigService", () => {
     });
     expect(wizard.steps.outbound).toMatchObject({ status: "pending", driver: null, envDetected: false });
     expect(JSON.stringify(wizard)).not.toMatch(/DATABASE_URL|S3_|private-/);
+    const [connection] = await db.select().from(providerConnections).where(eq(providerConnections.direction, "inbound"));
+    expect(connection?.organizationId).toBe(alphaId);
+    expect(decryptSecret(connection!.encryptedConfig.encrypted, configurationKey)).not.toContain(env.IMAP_PASSWORD);
+    const runtime = await new ProviderService(db, authz, { env }).getRuntimeConnection(alphaId, connection!.id, "inbound");
+    expect(runtime.fields).toMatchObject({ host: env.IMAP_HOST, password: env.IMAP_PASSWORD });
     await expect(service.saveStep(admin, "inbound", { fields: { password: "replacement" } }))
       .rejects.toBeInstanceOf(ValidationError);
     await expect(service.getSetup(reader)).rejects.toBeInstanceOf(ForbiddenError);
@@ -141,6 +146,8 @@ describe("ConfigService", () => {
     expect(stored?.value.encrypted).toBeString();
     expect(JSON.stringify(stored)).not.toContain("stored-password");
     expect(decryptSecret(stored!.value.encrypted, configurationKey)).toContain("stored-password");
+    const [connection] = await db.select().from(providerConnections).where(eq(providerConnections.direction, "outbound"));
+    expect(connection).toMatchObject({ organizationId: alphaId, enabled: true, driver: "smtp" });
 
     const resumed = new ConfigService(db, authz, { env: { APP_ENCRYPTION_KEY: configurationKey, SMTP_HOST: "env.example.org" } });
     const wizard = await resumed.getSetup(admin);
@@ -150,6 +157,10 @@ describe("ConfigService", () => {
     });
     expect(wizard.steps.reranker.status).toBe("skipped");
     expect(JSON.stringify(wizard)).not.toContain("stored-password");
+    const runtime = await new ProviderService(db, authz, {
+      env: { APP_ENCRYPTION_KEY: configurationKey, SMTP_HOST: "env.example.org" },
+    }).getRuntimeConnection(alphaId, connection!.id, "outbound");
+    expect(runtime.fields).toMatchObject({ host: "env.example.org", password: "stored-password" });
     await expect(resumed.saveStep(admin, "outbound", { fields: { DATABASE_URL: "postgres://injected" } }))
       .rejects.toBeInstanceOf(ValidationError);
     await expect(resumed.saveStep(admin, "outbound", { fields: { S3_BUCKET: "injected" } }))
@@ -183,6 +194,37 @@ describe("ConfigService", () => {
     })).toEqual({ status: "unavailable" });
     expect(seen).toEqual(["test-secret", "failed-credential"]);
     expect((await service.getSetup(admin)).steps.embedding.status).toBe("pending");
+  });
+
+  test("materializes saved AI providers, and restores legacy embedding setup without stored dimensions", async () => {
+    const options = {
+      env: { APP_ENCRYPTION_KEY: configurationKey }, initialOrganizationId: alphaId,
+      resolveHostname: async () => [{ address: "8.8.8.8", family: 4 as const }],
+    };
+    const service = new ConfigService(db, authz, options);
+    const setup = await service.saveStep(admin, "reranker", {
+      driver: "cohere-compatible", fields: { baseUrl: "https://rerank.example.org/v2", model: "rerank", apiKey: "rerank-key" },
+    });
+    expect(setup.steps.reranker.status).toBe("completed");
+    const [reranker] = await db.select().from(aiProviderConfigs).where(eq(aiProviderConfigs.kind, "reranker"));
+    expect(reranker).toMatchObject({ driver: "cohere", endpoint: "https://rerank.example.org/v2/rerank", enabled: true });
+    expect(JSON.stringify(reranker)).not.toContain("rerank-key");
+
+    const old = { driver: "openai-compatible", fields: { baseUrl: "https://models.example.org/v1", model: "legacy" } };
+    await db.insert(platformSettings).values({
+      key: "setup.embedding", value: { encrypted: encryptSecret(JSON.stringify(old), configurationKey) },
+    });
+    await db.update(setupState).set({ steps: { outbound: "completed", embedding: "completed", reranker: "completed" } });
+    expect((await service.getSetup(admin)).steps.embedding.status).toBe("pending");
+    const repaired = new ConfigService(db, authz, {
+      ...options,
+      request: async () => Response.json({ data: [{ index: 0, embedding: [1, 2, 3] }] }),
+    });
+    await repaired.initialize();
+    const embedding = (await repaired.getSetup(admin)).steps.embedding;
+    expect(embedding).toMatchObject({ status: "completed", fields: { model: "legacy", dimensions: "3" } });
+    const [runtime] = await db.select().from(aiProviderConfigs).where(eq(aiProviderConfigs.kind, "embedding"));
+    expect(runtime).toMatchObject({ endpoint: "https://models.example.org/v1/embeddings", dimensions: 3, enabled: true });
   });
 });
 

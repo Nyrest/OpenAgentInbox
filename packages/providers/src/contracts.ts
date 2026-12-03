@@ -40,7 +40,7 @@ export type DeliveryEvent = {
 
 export type WebhookResult = { messages: InboundMessage[]; events: DeliveryEvent[] };
 export type SyncCursor = Record<string, unknown>;
-export type PollResult = { messages: InboundMessage[]; cursor: SyncCursor };
+export type PollResult = { messages: InboundMessage[]; cursor: SyncCursor; skippedCount?: number };
 export type BinarySource = Uint8Array | ReadableStream<Uint8Array> | Readable;
 
 export type OutboundMessage = {
@@ -64,6 +64,7 @@ export type OutboundSubmission = {
   messageId: string;
   accepted?: string[];
   rejected?: string[];
+  recipientRejections?: { recipient: string; responseCode: number }[];
   events?: DeliveryEvent[];
 };
 

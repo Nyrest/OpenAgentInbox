@@ -49,6 +49,7 @@ import {
   listOrganizationMembers,
   removeOrganizationMember,
   revokeOrganizationInvitation,
+  sendOrganizationInvitation,
   updateOrganization,
   updateOrganizationMember,
 } from '@/server/org.functions'
@@ -131,6 +132,7 @@ function SettingsPage() {
     enabled: Boolean(organizationId),
     queryFn: () => listOrganizationInvitations({ data: { organizationId: organizationId! } }),
   })
+  const pendingInvitations = invitationsQuery.data?.filter((inv) => inv.status === 'pending' && inv.expiresAt > new Date()) ?? []
   const aiProvidersQuery = useQuery({
     queryKey: ['ai-providers'],
     enabled: isPlatformAdmin,
@@ -180,14 +182,32 @@ function SettingsPage() {
     if (!organizationId) return
     setBusy(true)
     try {
-      await createOrganizationInvitation({
+      const result = await createOrganizationInvitation({
         data: { organizationId, invitation: { email: inviteEmail.trim(), role: inviteRole } },
       })
       setInviteEmail('')
       void queryClient.invalidateQueries({ queryKey: ['org-invitations', organizationId] })
-      notify(t('common.savedSuccessfully'), 'success')
+      reportInvitationDelivery(result.delivery)
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function reportInvitationDelivery(delivery: 'sent' | 'failed' | 'unavailable') {
+    if (delivery === 'sent') notify(t('invitation.sent'), 'success')
+    else notify(t(delivery === 'unavailable' ? 'invitation.sendingUnavailable' : 'invitation.sendFailed'), 'error')
+  }
+
+  async function handleInvitationResend(invitationId: string) {
+    if (!organizationId) return
+    setBusy(true)
+    try {
+      const result = await sendOrganizationInvitation({ data: { organizationId, invitationId } })
+      reportInvitationDelivery(result.delivery)
+    } catch {
+      notify(t('invitation.sendFailed'), 'error')
     } finally {
       setBusy(false)
     }
@@ -576,31 +596,37 @@ function SettingsPage() {
                 ))}
               </div>
 
-              {(invitationsQuery.data?.length ?? 0) > 0 && (
+              {pendingInvitations.length > 0 && (
                 <div className="space-y-2 pt-2">
                   <p className="text-xs font-semibold text-muted-foreground">{t('settings.pendingInvitations')}</p>
                   <div className="divide-y rounded-xl border border-border/80 overflow-hidden">
-                    {invitationsQuery.data!.map((inv) => (
-                      <div key={inv.id} className="flex items-center justify-between gap-2 px-4 py-2.5 text-xs">
-                        <div className="flex items-center gap-2.5">
+                    {pendingInvitations.map((inv) => (
+                      <div key={inv.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs">
+                        <div className="flex min-w-0 items-center gap-2.5">
                           <TintedIcon icon={Mail} tone="amber" size="sm" />
-                          <span className="font-medium">{inv.email}</span>
+                          <span className="min-w-0 break-all font-medium">{inv.email}</span>
                           <Badge variant="warning" className="text-[10px]">
-                            {inv.role}
+                            {inv.role === 'admin' || inv.role === 'member' || inv.role === 'viewer'
+                              ? t(`settings.roles.${inv.role}`) : inv.role}
                           </Badge>
                         </div>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="text-destructive hover:text-destructive hover:bg-destructive/10"
-                          onClick={async () => {
-                            if (!organizationId) return
-                            await revokeOrganizationInvitation({ data: { organizationId, invitationId: inv.id } })
-                            void queryClient.invalidateQueries({ queryKey: ['org-invitations', organizationId] })
-                          }}
-                        >
-                          {t('common.revoke')}
-                        </Button>
+                        <div className="flex flex-wrap gap-1">
+                          <Button variant="ghost" size="sm" disabled={busy} onClick={() => void handleInvitationResend(inv.id)}>
+                            {t('invitation.sendEmail')}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                            onClick={async () => {
+                              if (!organizationId) return
+                              await revokeOrganizationInvitation({ data: { organizationId, invitationId: inv.id } })
+                              void queryClient.invalidateQueries({ queryKey: ['org-invitations', organizationId] })
+                            }}
+                          >
+                            {t('common.revoke')}
+                          </Button>
+                        </div>
                       </div>
                     ))}
                   </div>

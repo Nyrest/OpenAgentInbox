@@ -27,6 +27,8 @@ curl -fsS http://localhost:3000/api/health
 
 The web app binds to loopback by default, as do the RustFS S3 and console ports at `9000` and `9001`. Keep the storage console on a private interface. Publish the web app through a TLS reverse proxy or set `WEB_BIND_ADDRESS` and `WEB_PORT` for your deployment. Compose keeps ParadeDB and RustFS data in separate named volumes.
 
+Set `AUTH_TRUSTED_PROXY_CIDRS` to the socket addresses or CIDR ranges of the reverse proxies that own your `X-Forwarded-For` chain. Each trusted proxy must append the immediate peer or overwrite the chain with the verified peer. The web server uses the first untrusted address when it reads the chain from right to left. Leave the setting empty for direct connections.
+
 ## PostgreSQL
 
 The bundled database uses ParadeDB. Inside Compose its connection hostname is `db`. Web and worker read the connection string exclusively from `DATABASE_URL`.
@@ -52,7 +54,9 @@ S3_SECRET_ACCESS_KEY=<secret-key>
 S3_FORCE_PATH_STYLE=true
 ```
 
-With an external storage service, provision the bucket and configure the web and worker environment directly. Set `S3_ENDPOINT` to the service URL for an S3-compatible endpoint. Omit it for AWS S3 and set `S3_REGION` to the bucket region. Set `S3_FORCE_PATH_STYLE` according to how the endpoint addresses buckets. Grant bucket-readiness access and object upload, download, delete, and multipart upload permissions for the application bucket. Retain the storage bucket alongside PostgreSQL when backing up the instance. See the [RustFS Docker deployment guide](https://docs.rustfs.com/en/installation/container/docker).
+With an external storage service, provision the bucket and configure the web and worker environment directly. Set `S3_ENDPOINT` to the service URL for an S3-compatible endpoint. Omit it for AWS S3 and set `S3_REGION` to the bucket region. Set `S3_FORCE_PATH_STYLE` according to how the endpoint addresses buckets. Grant bucket-readiness access and object upload, download, delete, and multipart upload permissions for the application bucket. The worker also needs to list objects under `incoming/` and delete expired objects in batches. Keep the storage bucket with PostgreSQL when backing up the instance. See the [RustFS Docker deployment guide](https://docs.rustfs.com/en/installation/container/docker).
+
+The worker deletes temporary inbound staging objects after 24 hours. If the bucket uses versioning, configure expiration of noncurrent versions and abandoned multipart uploads for the `incoming/` prefix. The worker prunes completed and failed jobs after 30 days once their dependent work is settled, and dispatched events after 90 days once all webhook deliveries are terminal. Recent events and events still waiting for dispatch remain available through the event API. Send idempotency receipts and delivery records are kept separately.
 
 To check storage readiness, use `/api/health` on the web app. If it returns `503`, check the database and storage containers, confirm the bucket initialization completed, and confirm that the credentials can access the bucket.
 
@@ -60,11 +64,13 @@ To check storage readiness, use `/api/health` on the web app. If it returns `503
 
 Web and worker both run migrations and the administrator bootstrap during startup. On a fresh database, bootstrap creates the platform administrator and an initial organization. Subsequent starts preserve the existing account and organization. To change the account password after bootstrap, use the account flow. Changing `ADMIN_PASSWORD` in the environment alone leaves the existing credentials in place.
 
+Organization invitation emails use a dedicated SMTP relay managed by the instance operator. Set `AUTH_MAIL_FROM`, `AUTH_SMTP_HOST`, `AUTH_SMTP_PORT`, and `AUTH_SMTP_TLS` (`starttls` or `implicit`). Set `AUTH_SMTP_USERNAME` and `AUTH_SMTP_PASSWORD` together if the relay requires authentication. The From address must be authorized by that relay. Managers can send or retry a pending invitation from Settings. The recipient's link expires 48 hours after creation and can be redeemed once. Invited users can create an account even when `AUTH_ALLOW_SIGNUP` is disabled.
+
 Self-service email signup defaults to disabled. Set `AUTH_ALLOW_SIGNUP=true` if you want to permit it. Use `AUTH_ENABLE_TWO_FACTOR=true` or `AUTH_ENABLE_PASSKEY=true` to expose the corresponding Better Auth endpoints. Passkeys on a public deployment require an HTTPS origin.
 
-Optional provider settings supplied in the environment take precedence over stored settings and lock matching fields. Use `INBOUND_PROVIDER`, `OUTBOUND_PROVIDER`, `EMBEDDING_PROVIDER`, and `RERANKER_PROVIDER` to select an explicit driver when more than one driver is configured. The [environment example](../.env.example) includes SMTP, IMAP, embedding, and reranker inputs. Fully configured environment steps are marked complete. Connection tests require a registered provider verification hook.
+Optional provider settings supplied in the environment take precedence over stored settings and lock matching fields. Use `INBOUND_PROVIDER`, `OUTBOUND_PROVIDER`, `EMBEDDING_PROVIDER`, and `RERANKER_PROVIDER` to select an explicit driver when more than one driver is configured. The [environment example](../.env.example) includes SMTP, IMAP, embedding, and reranker inputs. Setup creates mail connections in the initial administrator’s owned workspace. Select each connection on the inboxes that should use it.
 
-Enhanced search activates when a platform administrator saves and enables an embedding model. The runtime applies `EMBEDDING_*` and `RERANKER_*` overrides to saved search configurations. `EMBEDDING_DIMENSIONS` can override the saved dimensions. Set the corresponding `*_BASE_URL` when supplying an API key through the environment. An embedding model, endpoint, or dimension change triggers a new index build.
+Enhanced search activates when setup or an administrator enables an embedding model. The runtime applies `EMBEDDING_*` and `RERANKER_*` overrides to saved search configurations. Set `EMBEDDING_DIMENSIONS` to configure the vector length explicitly. Setup can detect the dimension from a test embedding when the field is blank. Set the corresponding `*_BASE_URL` when supplying an API key through the environment. An embedding model, endpoint, or dimension change triggers a new index build.
 
 Organization invitations can be created and redeemed by a session with a verified matching email address. Invitation delivery and an email-verification sender will be connected to the mail engine in a later stage. The OAuth provider can issue and verify PKCE access tokens for provisioned clients. The login and consent routes are scaffolds for the later browser experience.
 

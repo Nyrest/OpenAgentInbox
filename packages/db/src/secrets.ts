@@ -1,8 +1,9 @@
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from "node:crypto";
 
 const version = "v1";
 const aad = Buffer.from("OpenAgentInbox credential v1", "utf8");
 const redacted = "[REDACTED]";
+let lastPassphraseKey: { fingerprint: string; key: Buffer } | undefined;
 
 function encryptionKey(value: string | undefined): Buffer {
   if (!value?.trim()) throw new Error("APP_ENCRYPTION_KEY is required");
@@ -17,7 +18,14 @@ function encryptionKey(value: string | undefined): Buffer {
     return decoded;
   }
   if (/^[\da-f]{64}$/i.test(value)) return Buffer.from(value, "hex");
-  return decodeBase64Key(value) ?? scryptSync(value, "openagentinbox/app-encryption-key/v1", 32);
+  const decoded = decodeBase64Key(value);
+  if (decoded) return decoded;
+  // A process normally uses one app key. Avoid running scrypt for each credential read.
+  const fingerprint = createHash("sha256").update(value).digest("hex");
+  if (lastPassphraseKey?.fingerprint !== fingerprint) {
+    lastPassphraseKey = { fingerprint, key: scryptSync(value, "openagentinbox/app-encryption-key/v1", 32) };
+  }
+  return lastPassphraseKey.key;
 }
 
 function decodeBase64Key(value: string): Buffer | undefined {

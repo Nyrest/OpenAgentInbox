@@ -15,6 +15,7 @@ import { AuthzService } from "../src/authz";
 import { DraftService } from "../src/draft-service";
 import { MAIL_AUTOMATION_JOB } from "../src/inbound-mail";
 import { MessageService } from "../src/message-service";
+import { MetricsService } from "../src/metrics-service";
 import { MAIL_SEND_JOB } from "../src/outbound-mail";
 
 const client = createDbClient({ pglite: new PGlite() });
@@ -177,6 +178,127 @@ test("retries only a definitive temporary failure and never retries an ambiguous
     .orderBy(outboundAttempts.attemptNumber);
   expect(attempts.map(({ status }) => status)).toEqual(["deferred", "unknown"]);
   expect((await mail.getMessage(owner, { inboxId, messageId: queued.messageId })).status).toBe("unknown");
+});
+
+test("SMTP retries only deferred recipients and keeps earlier acceptance across attempts", async () => {
+  const deferred = "deferred@example.org";
+  const queued = await mail.send(owner, {
+    inboxId, to: [sender, secondRecipient, { address: deferred }], subject: "Partial", idempotencyKey: "partial-retry",
+  });
+  const first = await finishSend(async () => ({
+    messageId: "partial-provider-message", accepted: [sender.address], rejected: [secondRecipient.address, deferred],
+    recipientRejections: [
+      { recipient: secondRecipient.address, responseCode: 550 },
+      { recipient: deferred, responseCode: 451 },
+    ],
+  }));
+  expect(first.retryAt).toBeInstanceOf(Date);
+  await db.update(backgroundJobs).set({ runAt: new Date(0) }).where(eq(backgroundJobs.id, queued.jobId));
+  const second = await finishSend(async ({ to, cc, bcc }) => {
+    expect(to).toEqual([deferred]);
+    expect(cc).toEqual([]);
+    expect(bcc).toEqual([]);
+    return { messageId: "", rejected: [deferred], recipientRejections: [{ recipient: deferred, responseCode: 550 }] };
+  });
+  expect(second.retryAt).toBeUndefined();
+  expect((await mail.getMessage(owner, { inboxId, messageId: queued.messageId })).status).toBe("sent");
+  const outcomes = await db.select({ email: deliveryEvents.recipientAddress, status: deliveryEvents.status,
+    payload: deliveryEvents.payload }).from(deliveryEvents)
+    .innerJoin(outboundAttempts, eq(deliveryEvents.outboundAttemptId, outboundAttempts.id))
+    .where(eq(outboundAttempts.messageId, queued.messageId));
+  expect(outcomes).toEqual(expect.arrayContaining([
+    { email: sender.address, status: "accepted", payload: {} },
+    { email: secondRecipient.address, status: "failed", payload: { responseCode: 550 } },
+    { email: deferred, status: "deferred", payload: { responseCode: 451 } },
+    { email: deferred, status: "failed", payload: { responseCode: 550 } },
+  ]));
+  expect(outcomes).toHaveLength(4);
+
+  const initialAt = new Date("2026-01-17T01:00:00Z");
+  const retryAt = new Date("2026-01-17T02:00:00Z");
+  await db.update(outboundAttempts).set({ createdAt: initialAt }).where(and(
+    eq(outboundAttempts.messageId, queued.messageId), eq(outboundAttempts.attemptNumber, 1),
+  ));
+  await db.update(outboundAttempts).set({ createdAt: retryAt }).where(and(
+    eq(outboundAttempts.messageId, queued.messageId), eq(outboundAttempts.attemptNumber, 2),
+  ));
+  const metrics = new MetricsService(db, authz);
+  const to = "2026-01-17T03:00:00Z";
+  expect((await metrics.overview(owner, "mail-org", { from: initialAt.toISOString(), to })).totals).toMatchObject({
+    uniqueOutboundMessages: 1, totalRecipients: 3, submissionAttempts: 2, acceptedCount: 1,
+    failedCount: 2, deferredCount: 0, unknownCount: 1, deliveryRate: null,
+  });
+  expect((await metrics.overview(owner, "mail-org", { from: retryAt.toISOString(), to })).totals).toMatchObject({
+    uniqueOutboundMessages: 1, totalRecipients: 1, submissionAttempts: 1, acceptedCount: 0,
+    failedCount: 1, deferredCount: 0, unknownCount: 0, deliveryRate: null,
+  });
+});
+
+test("a late SMTP retry result cannot reopen a completed recovery job", async () => {
+  const queued = await mail.send(owner, {
+    inboxId, to: [sender, secondRecipient], subject: "Late partial retry", idempotencyKey: "late-partial-retry",
+  });
+  const rejection = { recipient: secondRecipient.address, responseCode: 451 };
+  const partial = await finishSend(async () => ({
+    messageId: "late-partial-provider-id", accepted: [sender.address],
+    rejected: [secondRecipient.address], recipientRejections: [rejection],
+  }));
+  expect(partial.retryAt).toBeInstanceOf(Date);
+  await db.update(backgroundJobs).set({ runAt: new Date(0) }).where(eq(backgroundJobs.id, queued.jobId));
+  const initial = await claim(MAIL_SEND_JOB);
+  if (!initial?.lockToken) throw new Error("Expected retry claim");
+  const began = Promise.withResolvers<void>();
+  const respond = Promise.withResolvers<void>();
+  const running = mail.processSend(initial, () => adapter(async ({ to }) => {
+    began.resolve();
+    expect(to).toEqual([secondRecipient.address]);
+    await respond.promise;
+    return { messageId: "", rejected: [secondRecipient.address], recipientRejections: [rejection] };
+  }));
+  try {
+    await began.promise;
+    await db.update(backgroundJobs).set({ leaseExpiresAt: new Date(0) }).where(eq(backgroundJobs.id, queued.jobId));
+    const next = await claim(MAIL_SEND_JOB);
+    if (!next?.lockToken) throw new Error("Expected recovery claim");
+    await mail.processSend(next, () => { throw new Error("Recovery attempted duplicate submission"); });
+    await completeBackgroundJob(db, next.id, next.lockToken);
+  } finally {
+    respond.resolve();
+    expect(await running).toEqual({});
+  }
+  expect(await claim(MAIL_SEND_JOB)).toBeNull();
+  expect((await mail.getMessage(owner, { inboxId, messageId: queued.messageId })).status).toBe("sent");
+  const attempts = await db.select().from(outboundAttempts).where(eq(outboundAttempts.messageId, queued.messageId))
+    .orderBy(outboundAttempts.attemptNumber);
+  expect(attempts).toMatchObject([
+    { status: "accepted", recipientAddresses: [sender.address, secondRecipient.address] },
+    { status: "failed", recipientAddresses: [secondRecipient.address] },
+  ]);
+  const events = await db.select({ email: deliveryEvents.recipientAddress }).from(deliveryEvents)
+    .where(eq(deliveryEvents.outboundAttemptId, attempts[1]!.id));
+  expect([...new Set(events.map(({ email }) => email))]).toEqual([secondRecipient.address]);
+});
+
+test("reconciles deferred recipients when the last retry lease expires before submission", async () => {
+  const queued = await mail.send(owner, {
+    inboxId, to: [sender, secondRecipient], subject: "Exhausted partial retry", idempotencyKey: "exhausted-partial-retry",
+  });
+  await db.update(backgroundJobs).set({ maxAttempts: 2 }).where(eq(backgroundJobs.id, queued.jobId));
+  const first = await finishSend(async () => ({
+    messageId: "exhausted-partial-provider-id", accepted: [sender.address], rejected: [secondRecipient.address],
+    recipientRejections: [{ recipient: secondRecipient.address, responseCode: 451 }],
+  }));
+  expect(first.retryAt).toBeInstanceOf(Date);
+  await db.update(backgroundJobs).set({ runAt: new Date(0) }).where(eq(backgroundJobs.id, queued.jobId));
+  expect(await claim(MAIL_SEND_JOB)).toMatchObject({ id: queued.jobId, attempts: 2 });
+  await db.update(backgroundJobs).set({ leaseExpiresAt: new Date(0) }).where(eq(backgroundJobs.id, queued.jobId));
+  expect(await claim(MAIL_SEND_JOB)).toBeNull();
+  await mail.reconcileExhaustedSends();
+  expect((await mail.getMessage(owner, { inboxId, messageId: queued.messageId })).status).toBe("sent");
+  const outcomes = await db.select({ email: deliveryEvents.recipientAddress, status: deliveryEvents.status }).from(deliveryEvents)
+    .innerJoin(outboundAttempts, eq(deliveryEvents.outboundAttemptId, outboundAttempts.id))
+    .where(and(eq(outboundAttempts.messageId, queued.messageId), eq(deliveryEvents.providerEventType, "local.retry-abandoned")));
+  expect(outcomes).toEqual([{ email: secondRecipient.address, status: "failed" }]);
 });
 
 test("correlates an early delivery callback once and avoids a second submission after a lease expires", async () => {

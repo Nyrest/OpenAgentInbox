@@ -119,6 +119,35 @@ function LoadMore({ query }: { query: {
   )
 }
 
+type PageParam = { cursor?: string; previous?: PageParam }
+const windowedPages = {
+  initialPageParam: {} as PageParam,
+  maxPages: 5,
+  structuralSharing: false,
+  getNextPageParam: (page: { nextCursor: string | null }, _pages: unknown[], pageParam: PageParam): PageParam | undefined =>
+    page.nextCursor ? { cursor: page.nextCursor, previous: pageParam } : undefined,
+  // The cursor chain retains navigation history without retaining the fetched messages.
+  getPreviousPageParam: (_page: unknown, _pages: unknown[], pageParam: PageParam) => pageParam.previous,
+}
+
+function LoadPrevious({ query }: { query: {
+  hasPreviousPage: boolean
+  isFetching: boolean
+  isFetchingPreviousPage: boolean
+  isFetchPreviousPageError: boolean
+  fetchPreviousPage: () => Promise<unknown>
+} }) {
+  const { t } = useTranslation()
+  if (!query.hasPreviousPage) return null
+  return (
+    <div className="flex justify-center px-4 py-3">
+      <Button variant="outline" size="sm" disabled={query.isFetching} onClick={() => void query.fetchPreviousPage()}>
+        {query.isFetchingPreviousPage ? t('common.loading') : query.isFetchPreviousPageError ? t('common.retry') : t('common.back')}
+      </Button>
+    </div>
+  )
+}
+
 function UnifiedInboxPage() {
   const { t } = useTranslation()
   const { notify } = useToast()
@@ -181,9 +210,9 @@ function UnifiedInboxPage() {
   const isSearching = !isDraftView && Boolean(debouncedQuery)
 
   const messagesQuery = useInfiniteQuery({
+    ...windowedPages,
     queryKey: ['messages', effectiveInboxId, view],
     enabled: !isDraftView && !isSearching,
-    initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) =>
       listMessages({
         data: {
@@ -192,16 +221,15 @@ function UnifiedInboxPage() {
           starred: view === 'starred' ? true : undefined,
           archived: view === 'archived' ? true : undefined,
           limit: 50,
-          cursor: pageParam,
+          cursor: pageParam.cursor,
         },
       }),
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
   })
 
   const searchQuery = useInfiniteQuery({
+    ...windowedPages,
     queryKey: ['search', organizationId, effectiveInboxId, debouncedQuery],
     enabled: isSearching,
-    initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) =>
       searchMessages({
         data: {
@@ -209,29 +237,26 @@ function UnifiedInboxPage() {
           inboxId: effectiveInboxId,
           organizationId: organizationId ?? undefined,
           limit: 50,
-          cursor: pageParam,
+          cursor: pageParam.cursor,
         },
       }),
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
   })
   const firstSearchPage = searchQuery.data?.pages[0]
   const searchFallbackReason = firstSearchPage?.mode === 'lexical' ? firstSearchPage.degradedReason : null
   const messageListQuery = isSearching ? searchQuery : messagesQuery
 
   const draftsQuery = useInfiniteQuery({
+    ...windowedPages,
     queryKey: ['drafts', effectiveInboxId],
     enabled: view === 'drafts' && Boolean(effectiveInboxId),
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) => listDrafts({ data: { inboxId: effectiveInboxId!, limit: 50, cursor: pageParam } }),
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
+    queryFn: ({ pageParam }) => listDrafts({ data: { inboxId: effectiveInboxId!, limit: 50, cursor: pageParam.cursor } }),
   })
 
   const scheduledQuery = useInfiniteQuery({
+    ...windowedPages,
     queryKey: ['scheduled', effectiveInboxId],
     enabled: view === 'scheduled' && Boolean(effectiveInboxId),
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) => listScheduledMessages({ data: { inboxId: effectiveInboxId!, limit: 50, cursor: pageParam } }),
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
+    queryFn: ({ pageParam }) => listScheduledMessages({ data: { inboxId: effectiveInboxId!, limit: 50, cursor: pageParam.cursor } }),
   })
   const draftItems = draftsQuery.data?.pages.flatMap((page) => page.items) ?? []
   const scheduledItems = scheduledQuery.data?.pages.flatMap((page) => page.items) ?? []
@@ -558,10 +583,11 @@ function UnifiedInboxPage() {
           {!effectiveInboxId ? (
             <EmptyState icon={InboxIcon} tone="indigo" title={t('inbox.selectInboxFirst')} />
           ) : view === 'drafts' ? (
-            draftItems.length === 0 ? (
+            draftItems.length === 0 && !draftsQuery.hasPreviousPage ? (
               <EmptyState icon={FileEdit} tone="cyan" title={t('inbox.noDrafts')} />
             ) : (
               <div className="space-y-2 max-w-3xl">
+                <LoadPrevious query={draftsQuery} />
                 {draftItems.map((draft) => (
                   <div key={draft.id} className="card-interactive flex items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3">
                     <div className="min-w-0">
@@ -591,10 +617,11 @@ function UnifiedInboxPage() {
                 <LoadMore query={draftsQuery} />
               </div>
             )
-          ) : scheduledItems.length === 0 ? (
+          ) : scheduledItems.length === 0 && !scheduledQuery.hasPreviousPage ? (
             <EmptyState icon={Clock} tone="violet" title={t('inbox.noScheduled')} />
           ) : (
             <div className="space-y-2 max-w-3xl">
+              <LoadPrevious query={scheduledQuery} />
               {scheduledItems.map((item) => {
                 const when = new Date(item.scheduledAt)
                 return (
@@ -634,6 +661,7 @@ function UnifiedInboxPage() {
             ref={listScrollRef}
             className={`lg:col-span-5 xl:col-span-4 border-r border-border/80 bg-card/35 overflow-y-auto ${selectedLocator ? 'hidden lg:block' : 'block'}`}
           >
+            <LoadPrevious query={messageListQuery} />
             {messageListQuery.isLoading ? (
               <div className="p-3 space-y-2.5">
                 <Skeleton className="h-18 w-full rounded-xl" />

@@ -113,6 +113,8 @@ export const providerDriverSettings: Record<SetupStep, { selector: string; drive
         fields: {
           baseUrl: field("EMBEDDING_BASE_URL", httpUrl),
           model: field("EMBEDDING_MODEL"),
+          dimensions: field("EMBEDDING_DIMENSIONS", z.string().regex(/^\d+$/)
+            .refine((value) => Number(value) >= 1 && Number(value) <= 4096), false),
           apiKey: credential("EMBEDDING_API_KEY", false),
         },
       },
@@ -256,8 +258,8 @@ export function resolveProviderSettings(
   };
 }
 
-export function setupStepView(selection: Selection, savedStatus?: "completed" | "skipped"): SetupStepState {
-  const status = selection.envComplete || (savedStatus === "completed" && selection.effectiveComplete)
+export function setupStepView(selection: Selection, runtimeReady: boolean, savedStatus?: "completed" | "skipped"): SetupStepState {
+  const status = runtimeReady && (selection.envComplete || (savedStatus === "completed" && selection.effectiveComplete))
     ? "completed"
     : savedStatus === "skipped" ? "skipped" : "pending";
   return {

@@ -32,15 +32,29 @@ export type ParsedMessage = {
 export function nodeReadable(source: MimeSource): Readable {
   if (source instanceof Readable) return source;
   if (source instanceof Uint8Array) return Readable.from([source]);
-  return Readable.from((async function* () {
-    const reader = source.getReader();
-    try {
-      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) yield chunk.value;
-    } finally {
-      await reader.cancel().catch(() => undefined);
-      reader.releaseLock();
-    }
-  })(), { objectMode: false });
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let ended = false;
+  return new Readable({
+    read() {
+      reader ??= source.getReader();
+      void reader.read().then((chunk) => {
+        if (this.destroyed) return;
+        if (chunk.done) {
+          ended = true;
+          reader?.releaseLock();
+        }
+        this.push(chunk.done ? null : chunk.value);
+      }, (error) => this.destroy(error));
+    },
+    destroy(error, done) {
+      if (!ended) {
+        const cancellation = reader ? reader.cancel(error) : source.cancel(error);
+        reader?.releaseLock();
+        void cancellation.catch(() => undefined);
+      }
+      done(error);
+    },
+  });
 }
 
 export function limitMimeSource(source: MimeSource, maxBytes = MAX_RAW_MESSAGE_BYTES): Readable {

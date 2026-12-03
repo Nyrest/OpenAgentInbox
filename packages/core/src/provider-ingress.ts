@@ -2,7 +2,7 @@ import { inboxAliases, inboxes, providerConnections, type Db } from "@openagenti
 import { limitMimeSource, parseMime } from "@openagentinbox/mail-engine";
 import { createInboundProvider, createOutboundProvider, type InboundMessage } from "@openagentinbox/providers";
 import { NotFoundError, ValidationError } from "@openagentinbox/shared";
-import type { AttachmentStorage } from "@openagentinbox/storage";
+import { INBOUND_STAGING_PREFIX, type AttachmentStorage } from "@openagentinbox/storage";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import type { MessageService } from "./message-service";
 import type { ProviderService } from "./provider-service";
@@ -45,7 +45,7 @@ export class ProviderIngressService {
   }
 
   private async routeInbound(organizationId: string, connectionId: string, message: InboundMessage) {
-    const stageKey = `incoming/${crypto.randomUUID()}.eml`;
+    const stageKey = `${INBOUND_STAGING_PREFIX}${crypto.randomUUID()}.eml`;
     try {
       await this.storage.upload(stageKey, limitMimeSource(message.raw), { contentType: "message/rfc822" });
       let addresses = message.recipients;
@@ -56,7 +56,8 @@ export class ProviderIngressService {
       const recipients = [...new Set(addresses.map((address) => address.trim().toLowerCase()).filter(Boolean))];
       if (!recipients.length) return;
       const targets = await this.db.selectDistinct({ id: inboxes.id }).from(inboxes)
-        .leftJoin(inboxAliases, and(eq(inboxAliases.inboxId, inboxes.id), eq(inboxAliases.active, true)))
+        .leftJoin(inboxAliases, and(eq(inboxAliases.organizationId, inboxes.organizationId),
+          eq(inboxAliases.inboxId, inboxes.id), eq(inboxAliases.active, true)))
         .where(and(
           eq(inboxes.organizationId, organizationId),
           eq(inboxes.inboundProviderId, connectionId),

@@ -45,7 +45,7 @@ function LoginPage() {
     if (typeof window === 'undefined') return '/'
     const params = new URLSearchParams(window.location.search)
     const redirect = params.get('redirect')
-    if (redirect && redirect.startsWith('/') && !redirect.startsWith('//')) return redirect
+    if (redirect === '/invite') return redirect
     if (params.has('client_id') && params.has('sig')) {
       return `/oauth/consent${window.location.search}`
     }
@@ -54,7 +54,7 @@ function LoginPage() {
 
   async function finishRedirect() {
     const target = postAuthDestination()
-    if (target.startsWith('/oauth/')) {
+    if (target === '/invite' || target.startsWith('/oauth/')) {
       window.location.assign(target)
       return
     }

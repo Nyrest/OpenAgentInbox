@@ -48,23 +48,24 @@ const MAIL_STEP_DRIVERS: Record<'inbound' | 'outbound', readonly string[]> = {
   outbound: ['cloudflare', 'resend', 'ses', 'smtp'],
 }
 
-const AI_STEP_FIELDS: Record<'embedding' | 'reranker', ProviderFieldSpec[]> = {
+const AI_STEP_FIELDS: Record<'embedding' | 'reranker', Omit<ProviderFieldSpec, 'labelKey'>[]> = {
   embedding: [
-    { key: 'baseUrl', labelKey: 'providers.fields.host', required: true, placeholder: 'https://api.openai.com/v1' },
-    { key: 'model', labelKey: 'providers.fields.username', required: true, placeholder: 'text-embedding-3-small' },
-    { key: 'apiKey', labelKey: 'providers.fields.apiKey', secret: true },
+    { key: 'baseUrl', required: true, placeholder: 'https://api.openai.com/v1' },
+    { key: 'model', required: true, placeholder: 'text-embedding-3-small' },
+    { key: 'dimensions', placeholder: '1536' },
+    { key: 'apiKey', secret: true },
   ],
   reranker: [
-    { key: 'baseUrl', labelKey: 'providers.fields.host', required: true, placeholder: 'https://api.cohere.com/v2' },
-    { key: 'model', labelKey: 'providers.fields.username', required: true, placeholder: 'rerank-v3.5' },
-    { key: 'apiKey', labelKey: 'providers.fields.apiKey', secret: true },
+    { key: 'baseUrl', required: true, placeholder: 'https://api.cohere.com/v2' },
+    { key: 'model', required: true, placeholder: 'rerank-v3.5' },
+    { key: 'apiKey', secret: true },
   ],
 }
 
-function cleanFieldRecord(values: Record<string, string>) {
+function cleanFieldRecord(values: Record<string, string>, lockedFields: readonly string[]) {
   const out: Record<string, string> = {}
   for (const [k, v] of Object.entries(values)) {
-    if (v.trim() !== '') out[k] = v.trim()
+    if (v.trim() !== '' && !lockedFields.includes(k)) out[k] = v.trim()
   }
   return out
 }
@@ -153,7 +154,9 @@ function SetupWizardPage() {
     setBusy(true)
     setTestOutcome(null)
     try {
-      const res = await testSetupConnection({ data: { step: mailStep, settings: { driver, fields: cleanFieldRecord(fields) } } })
+      const res = await testSetupConnection({
+        data: { step: mailStep, settings: { driver, fields: cleanFieldRecord(fields, mailStepState?.lockedFields ?? []) } },
+      })
       setTestOutcome(res.status)
     } catch {
       setTestOutcome('failed')
@@ -166,7 +169,9 @@ function SetupWizardPage() {
     if (!mailStep) return
     setBusy(true)
     try {
-      const nextState = await saveSetupStep({ data: { step: mailStep, settings: { driver, fields: cleanFieldRecord(fields) } } })
+      const nextState = await saveSetupStep({
+        data: { step: mailStep, settings: { driver, fields: cleanFieldRecord(fields, mailStepState?.lockedFields ?? []) } },
+      })
       setSetupState(nextState)
       notify(t('common.savedSuccessfully'), 'success')
       if (activeIndex < WIZARD_TABS.length - 1) setActiveIndex(activeIndex + 1)
@@ -199,7 +204,7 @@ function SetupWizardPage() {
     else setRerankTestOutcome(null)
     try {
       const res = await testSetupConnection({
-        data: { step: aiStep, settings: { driver: aiDriver, fields: cleanFieldRecord(currentFields) } },
+        data: { step: aiStep, settings: { driver: aiDriver, fields: cleanFieldRecord(currentFields, setupState?.steps[aiStep].lockedFields ?? []) } },
       })
       if (aiStep === 'embedding') setEmbTestOutcome(res.status)
       else setRerankTestOutcome(res.status)
@@ -217,7 +222,7 @@ function SetupWizardPage() {
     const currentFields = aiStep === 'embedding' ? embFields : rerankFields
     try {
       const nextState = await saveSetupStep({
-        data: { step: aiStep, settings: { driver: aiDriver, fields: cleanFieldRecord(currentFields) } },
+        data: { step: aiStep, settings: { driver: aiDriver, fields: cleanFieldRecord(currentFields, setupState?.steps[aiStep].lockedFields ?? []) } },
       })
       setSetupState(nextState)
       notify(t('common.savedSuccessfully'), 'success')
@@ -323,12 +328,9 @@ function SetupWizardPage() {
           {AI_STEP_FIELDS[aiStep].map((spec) => {
             const isLocked = locked.has(spec.key)
             const isSecretSet = secrets.has(spec.key)
-            const fieldLabel =
-              spec.key === 'baseUrl'
-                ? t('settings.aiEndpoint')
-                : spec.key === 'model'
-                  ? t('settings.aiModel')
-                  : t('settings.aiApiKey')
+            const fieldLabel = spec.key === 'baseUrl' ? t('settings.aiEndpoint')
+              : spec.key === 'model' ? t('settings.aiModel')
+              : spec.key === 'dimensions' ? t('settings.aiDimensions') : t('settings.aiApiKey')
 
             return (
               <div key={spec.key} className="space-y-1.5">
@@ -350,7 +352,7 @@ function SetupWizardPage() {
                 </div>
                 <Input
                   id={`setup-${aiStep}-${spec.key}`}
-                  type={spec.secret ? 'password' : 'text'}
+                  type={spec.secret ? 'password' : spec.key === 'dimensions' ? 'number' : 'text'}
                   value={values[spec.key] ?? ''}
                   onFocus={() => setAiGuideFocus(aiStep)}
                   onChange={(e) => setValues((prev) => ({ ...prev, [spec.key]: e.target.value }))}

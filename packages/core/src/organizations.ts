@@ -1,5 +1,6 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import {
-  inboxes, inboxMembers, invitation, member, organization, session, user, type Db,
+  account, inboxes, inboxMembers, invitation, member, organization, session, user, type Db,
 } from "@openagentinbox/db";
 import {
   ConflictError, ForbiddenError, NotFoundError, UnauthorizedError, ValidationError,
@@ -21,6 +22,23 @@ const invitationRoles = ["admin", "member", "viewer"] as const;
 const managementRoles: readonly OrgRole[] = ["owner", "admin"];
 const invitationLifetime = 48 * 60 * 60 * 1000;
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+export function organizationInvitationToken(invitationId: string, secret: string): string {
+  const signature = createHmac("sha256", secret).update(`organization-invitation:${invitationId}`).digest("base64url");
+  return `${invitationId}.${signature}`;
+}
+
+function invitationIdFromToken(token: string, secret: string): string {
+  const match = /^([a-z0-9-]{1,128})\.[a-zA-Z0-9_-]{43}$/.exec(token);
+  if (!match || !timingSafeEqual(Buffer.from(token), Buffer.from(organizationInvitationToken(match[1]!, secret)))) {
+    throw new NotFoundError();
+  }
+  return match[1]!;
+}
+
+function pendingInvitation(invitationId: string) {
+  return and(eq(invitation.id, invitationId), eq(invitation.status, "pending"), gt(invitation.expiresAt, new Date()));
+}
 
 export const createOrganizationSchema = z.strictObject({
   name: z.string().trim().min(1).max(120),
@@ -199,29 +217,90 @@ export class OrganizationService {
     });
   }
 
+  async invitationForDelivery(actor: ActorContext, organizationId: string, invitationId: string) {
+    return this.withLockedOrganization(actor, organizationId, managementRoles, async (tx, managerRole) => {
+      const [target] = await tx.select({
+        id: invitation.id, email: invitation.email, role: invitation.role, organizationName: organization.name,
+        locale: user.locale,
+      }).from(invitation).innerJoin(organization, eq(organization.id, invitation.organizationId))
+        .leftJoin(user, eq(user.email, invitation.email))
+        .where(and(eq(invitation.organizationId, organizationId), pendingInvitation(invitationId)));
+      if (!target) throw new NotFoundError();
+      assertCanManageRole(managerRole, target.role ?? "");
+      return target;
+    });
+  }
+
+  async invitationPreview(token: string, secret: string) {
+    const id = invitationIdFromToken(token, secret);
+    const [target] = await this.db.select({
+      email: invitation.email, organizationName: organization.name, existingUserId: user.id,
+    }).from(invitation).innerJoin(organization, eq(organization.id, invitation.organizationId))
+      .leftJoin(user, eq(user.email, invitation.email)).where(pendingInvitation(id));
+    if (!target) throw new NotFoundError();
+    return { email: target.email, organizationName: target.organizationName, hasAccount: Boolean(target.existingUserId) };
+  }
+
+  async registerInvitedUser(token: string, secret: string, credentials: { name: string; passwordHash: string }) {
+    const id = invitationIdFromToken(token, secret);
+    return this.db.transaction(async (tx) => {
+      const target = await this.lockPendingInvitation(tx, id);
+      const [invitee] = await tx.insert(user).values({
+        id: crypto.randomUUID(), email: target.email, emailVerified: true, name: credentials.name,
+      }).onConflictDoNothing({ target: user.email }).returning({ id: user.id });
+      if (!invitee) throw new ConflictError("An account already exists for this invitation");
+      await tx.insert(account).values({
+        id: crypto.randomUUID(), accountId: invitee.id, userId: invitee.id, providerId: "credential",
+        password: credentials.passwordHash,
+      });
+      return this.joinInvitedMember(tx, invitee.id, target);
+    });
+  }
+
   async acceptInvitation(actor: ActorContext, invitationId: string) {
+    return this.redeemInvitation(actor, invitationId, false);
+  }
+
+  async acceptSignedInvitation(actor: ActorContext, token: string, secret: string) {
+    return this.redeemInvitation(actor, invitationIdFromToken(token, secret), true);
+  }
+
+  private async redeemInvitation(actor: ActorContext, invitationId: string, emailProven: boolean) {
     return this.db.transaction(async (tx) => {
       const account = await this.authz.requireSessionActor(actor, tx);
-      if (!account.emailVerified) throw new ForbiddenError("Email verification is required");
-      const eligible = () => and(
-        eq(invitation.id, invitationId), eq(invitation.email, account.email.toLowerCase()),
-        eq(invitation.status, "pending"), gt(invitation.expiresAt, new Date()),
-      );
-      const [candidate] = await tx.select({ organizationId: invitation.organizationId }).from(invitation).where(eligible());
-      if (!candidate) throw new NotFoundError();
-      await tx.select({ id: organization.id }).from(organization)
-        .where(eq(organization.id, candidate.organizationId)).for("update");
-      const [target] = await tx.select().from(invitation).where(eligible());
-      const role = z.enum(invitationRoles).safeParse(target?.role);
-      if (!target || !role.success) throw new NotFoundError();
-      const [joined] = await tx.insert(member).values({
-        id: crypto.randomUUID(), organizationId: target.organizationId, userId: account.id,
-        role: role.data, createdAt: new Date(),
-      }).onConflictDoNothing().returning();
-      if (!joined) throw new ConflictError("User is already a member");
-      await tx.update(invitation).set({ status: "accepted" }).where(eq(invitation.id, target.id));
-      return joined;
+      if (!emailProven && !account.emailVerified) throw new ForbiddenError("Email verification is required");
+      const email = account.email.toLowerCase();
+      const target = await this.lockPendingInvitation(tx, invitationId, email);
+      if (!account.emailVerified) {
+        const [verified] = await tx.update(user).set({ emailVerified: true }).where(and(
+          eq(user.id, account.id), eq(user.email, account.email),
+        )).returning({ id: user.id });
+        if (!verified) throw new NotFoundError();
+      }
+      return this.joinInvitedMember(tx, account.id, target);
     });
+  }
+
+  private async lockPendingInvitation(tx: Transaction, invitationId: string, email?: string) {
+    const eligible = () => and(pendingInvitation(invitationId), email === undefined ? undefined : eq(invitation.email, email));
+    const [candidate] = await tx.select({ organizationId: invitation.organizationId }).from(invitation).where(eligible());
+    if (!candidate) throw new NotFoundError();
+    await tx.select({ id: organization.id }).from(organization)
+      .where(eq(organization.id, candidate.organizationId)).for("update");
+    const [target] = await tx.select().from(invitation).where(eligible());
+    const role = z.enum(invitationRoles).safeParse(target?.role);
+    if (!target || !role.success) throw new NotFoundError();
+    return { ...target, role: role.data };
+  }
+
+  private async joinInvitedMember(tx: Transaction, userId: string, target: Awaited<ReturnType<OrganizationService["lockPendingInvitation"]>>) {
+    const [joined] = await tx.insert(member).values({
+      id: crypto.randomUUID(), organizationId: target.organizationId, userId,
+      role: target.role, createdAt: new Date(),
+    }).onConflictDoNothing().returning();
+    if (!joined) throw new ConflictError("User is already a member");
+    await tx.update(invitation).set({ status: "accepted" }).where(eq(invitation.id, target.id));
+    return joined;
   }
 
   private async withLockedOrganization<T>(

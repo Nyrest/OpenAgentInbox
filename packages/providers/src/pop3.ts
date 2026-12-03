@@ -10,6 +10,8 @@ const lineEnd = Buffer.from("\r\n");
 const uidlLimit = 8 * 1024 * 1024;
 const multilineLineLimit = 64 * 1024;
 
+class Pop3LimitError extends ValidationError {}
+
 class Pop3Session {
   private pending = Buffer.alloc(0);
 
@@ -29,7 +31,7 @@ class Pop3Session {
       if (line.length === 1 && line[0] === 46) return lines;
       const content = line[0] === 46 ? line.subarray(1) : line;
       total += content.length + lineEnd.length;
-      if (total > limit) throw new ValidationError("POP3 response exceeds the byte limit");
+      if (total > limit) throw new Pop3LimitError("POP3 response exceeds the byte limit");
       lines.push(content, lineEnd);
     }
   }
@@ -58,16 +60,22 @@ class Pop3Session {
     this.socket.destroy();
   }
 
+  async quit(): Promise<void> {
+    if (!this.socket.destroyed) await this.command("QUIT").catch(() => {});
+  }
+
   private async line(limit: number): Promise<Buffer> {
     while (true) {
       const end = this.pending.indexOf(lineEnd);
       if (end >= 0) {
-        if (end > limit) throw new ValidationError("POP3 line exceeds the byte limit");
+        if (end > limit) throw new Pop3LimitError("POP3 line exceeds the byte limit");
         const line = this.pending.subarray(0, end);
         this.pending = this.pending.subarray(end + lineEnd.length);
         return line;
       }
-      if (this.pending.length > limit) throw new ValidationError("POP3 line exceeds the byte limit");
+      if (this.pending.length > limit && (this.pending.length !== limit + 1 || this.pending[limit] !== 13)) {
+        throw new Pop3LimitError("POP3 line exceeds the byte limit");
+      }
       const chunk: Buffer | null = this.socket.read();
       if (chunk) {
         this.pending = this.pending.length ? Buffer.concat([this.pending, chunk]) : Buffer.from(chunk);
@@ -123,7 +131,7 @@ export function createPop3Provider(fields: ProviderFields, options: ProviderOpti
       await session.command(`USER ${username}`);
       await session.command(`PASS ${password}`);
       const result = await action(session);
-      await session.command("QUIT").catch(() => {});
+      await session.quit();
       return result;
     } finally {
       signal?.removeEventListener("abort", close);
@@ -156,16 +164,27 @@ export function createPop3Provider(fields: ProviderFields, options: ProviderOpti
         const seen = new Set(strings(cursor.uidls).filter((uidl) => available.has(uidl)));
         const messages: InboundMessage[] = [];
         let remaining = maxMessageBytes;
+        let skippedCount = 0;
         for (const { number, uidl } of current.filter(({ uidl }) => !seen.has(uidl)).slice(0, 20)) {
           signal?.throwIfAborted();
           await session.command(`RETR ${number}`);
-          const raw = Buffer.concat(await session.multiline(maxMessageBytes));
+          let raw: Buffer;
+          try {
+            raw = Buffer.concat(await session.multiline(maxMessageBytes));
+          } catch (error) {
+            if (!(error instanceof Pop3LimitError)) throw error;
+            // The oversized response may still be arriving. Resume on a fresh session.
+            session.close();
+            seen.add(uidl);
+            skippedCount++;
+            break;
+          }
           if (raw.length > remaining) break;
           remaining -= raw.length;
           messages.push({ key: `pop3:${uidl}`, raw, originalRaw: true });
           seen.add(uidl);
         }
-        return { messages, cursor: { uidls: [...seen] } };
+        return { messages, cursor: { uidls: [...seen] }, skippedCount };
       }, signal);
     },
   };

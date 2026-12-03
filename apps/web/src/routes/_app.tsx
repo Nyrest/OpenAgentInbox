@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, Outlet, redirect, useNavigate, useRouterState } from '@tanstack/react-router'
 import {
   BarChart3,
@@ -61,8 +62,18 @@ export const Route = createFileRoute('/_app')({
     const organizations = await getCurrentOrganizations()
     return { session: context.session, organizations }
   },
-  component: AppShell,
+  component: AuthenticatedApp,
 })
+
+function AuthenticatedApp() {
+  const { session } = Route.useLoaderData()
+  return <AccountApp key={session.user.id} />
+}
+
+function AccountApp() {
+  const [queryClient] = useState(() => new QueryClient())
+  return <QueryClientProvider client={queryClient}><AppShell /></QueryClientProvider>
+}
 
 type NavItem = {
   to: '/' | '/inboxes' | '/providers' | '/domains' | '/metrics' | '/developer' | '/settings'
@@ -114,6 +125,7 @@ function AppShell() {
   const { t } = useTranslation()
   const { notify } = useToast()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const { session, organizations: initialOrgs } = Route.useLoaderData()
 
@@ -189,7 +201,12 @@ function AppShell() {
   }
 
   async function handleSignOut() {
-    await authClient.signOut()
+    const result = await authClient.signOut()
+    if (result.error) {
+      notify(t('common.unexpectedError'), 'error')
+      return
+    }
+    queryClient.clear()
     await navigate({ to: '/login' })
   }
 

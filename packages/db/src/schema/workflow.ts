@@ -38,6 +38,19 @@ export const backgroundJobs = pgTable("background_jobs", {
   index("job_poll_idx").on(table.jobType, table.runAt, table.priority.desc(), table.id)
     .where(sql`${table.status} in ('pending', 'running')`),
   index("job_lease_idx").on(table.leaseExpiresAt).where(sql`${table.status} = 'running'`),
+  index("job_terminal_idx").on(table.updatedAt, table.id).where(sql`${table.status} in ('completed', 'failed')`),
+]);
+
+// Compact receipts keep send idempotency independent of worker job retention.
+export const outboundSendReceipts = pgTable("outbound_send_receipts", {
+  jobId: text("job_id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+  idempotencyKey: text("idempotency_key").notNull(),
+  fingerprint: text("fingerprint").notNull(),
+  messageId: text("message_id").notNull(),
+  scheduledId: text("scheduled_id"),
+}, (table) => [
+  unique("send_receipt_idempotency_unique").on(table.organizationId, table.idempotencyKey),
 ]);
 
 export const scheduleStatus = pgEnum("schedule_status", ["scheduled", "queued", "sent", "cancelled", "failed"]);
@@ -78,6 +91,7 @@ export const outboundAttempts = pgTable("outbound_attempts", {
   messageId: text("message_id").notNull(),
   providerConnectionId: text("provider_connection_id").notNull(),
   attemptNumber: integer("attempt_number").notNull(),
+  recipientAddresses: text("recipient_addresses").array(),
   idempotencyKey: text("idempotency_key").notNull(),
   providerMessageId: text("provider_message_id"),
   status: submissionStatus("status").notNull().default("pending"),
@@ -186,6 +200,7 @@ export const outboxEvents = pgTable("outbox_events", {
   unique("outbox_org_id_unique").on(table.organizationId, table.id),
   index("outbox_org_event_idx").on(table.organizationId, table.occurredAt, table.id),
   index("outbox_pending_idx").on(table.occurredAt, table.id).where(sql`${table.publishedAt} is null`),
+  index("outbox_published_idx").on(table.publishedAt, table.id).where(sql`${table.publishedAt} is not null`),
 ]);
 
 export const eventSubscriptions = pgTable("event_subscriptions", {
@@ -239,4 +254,5 @@ export const webhookDeliveries = pgTable("webhook_deliveries", {
   }).onDelete("cascade"),
   unique("webhook_event_subscription_unique").on(table.eventId, table.subscriptionId),
   index("webhook_delivery_retry_idx").on(table.nextRetryAt).where(sql`${table.status} = 'pending'`),
+  index("webhook_delivery_event_idx").on(table.organizationId, table.eventId),
 ]);

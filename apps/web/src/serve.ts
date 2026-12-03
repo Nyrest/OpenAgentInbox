@@ -2,6 +2,7 @@ import { readdir } from 'node:fs/promises'
 import { relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CLIENT_IP_HEADER } from './lib/auth-constants'
+import { createTrustedClientIP } from './lib/client-ip.server'
 import type { WebRuntimeOptions } from './lib/runtime.server'
 
 type BuiltEntry = {
@@ -14,6 +15,7 @@ export async function startProductionServer({
   port = Number(process.env.PORT ?? 3000), hostname = '0.0.0.0', runtime,
 }: { port?: number; hostname?: string; runtime?: WebRuntimeOptions } = {}) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT must be a valid TCP port')
+  const resolveClientIP = createTrustedClientIP(process.env.AUTH_TRUSTED_PROXY_CIDRS)
 
   const entry = await import(new URL('../dist/server/server.js', import.meta.url).href) as BuiltEntry
   const clientDirectory = fileURLToPath(new URL('../dist/client/', import.meta.url))
@@ -46,7 +48,7 @@ export async function startProductionServer({
         }
         const headers = new Headers(request.headers)
         headers.delete(CLIENT_IP_HEADER)
-        const address = server.requestIP(request)?.address
+        const address = resolveClientIP(server.requestIP(request)?.address, headers.get('x-forwarded-for'))
         if (address) headers.set(CLIENT_IP_HEADER, address)
         return entry.default.fetch(new Request(request, { headers }))
       },

@@ -11,7 +11,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { AuthzService } from "../src/authz";
 import { SEARCH_INDEX_JOB } from "../src/search-index";
 import { MessageService } from "../src/message-service";
-import { cosineSimilarity, reciprocalRankFusion, SearchService } from "../src/search-service";
+import { SearchService } from "../src/search-service";
 
 const connection = createDbClient({ pglite: new PGlite() });
 const { db } = connection;
@@ -224,16 +224,6 @@ test("updates the lexical projection and enqueues fresh embedding work when extr
   expect((await search.getStatus(admin)).indexed).toBe(0);
 });
 
-test("rank fusion combines rank positions, and cosine handles incompatible vectors", () => {
-  const ranking = reciprocalRankFusion(
-    [{ id: "keyword", score: 99 }, { id: "hybrid", score: 4 }],
-    [{ id: "semantic", score: 1 }, { id: "hybrid", score: 0.1 }],
-  );
-  expect(ranking[0]?.id).toBe("hybrid");
-  expect(cosineSimilarity([4, 4], [2, 2])).toBeCloseTo(1);
-  expect(cosineSimilarity([0, 0], [2, 2])).toBeNull();
-  expect(cosineSimilarity([1], [2, 2])).toBeNull();
-});
 
 test("locks environment overrides and indexes them separately from stored model vectors", async () => {
   expect(await finishIndexing()).toBe(4);
@@ -303,4 +293,43 @@ test("locks environment overrides and indexes them separately from stored model 
     payload: { model: "operator-reranker" },
   });
   await search.removeAIProvider(admin, model.id);
+});
+
+test("hybrid cursors cover all results beyond the old candidate ceiling and reranked prefix", async () => {
+  const ids = Array.from({ length: 213 }, (_, index) => `hybrid-page-${String(index).padStart(3, "0")}`);
+  await db.insert(inboxes).values({ id: "hybrid-page", organizationId: "search-org", email: "hybrid-page@example.org" });
+  await db.insert(threads).values({ id: "hybrid-page", inboxId: "hybrid-page", organizationId: "search-org" });
+  await db.insert(messages).values(ids.map((id, index) => ({
+    id, inboxId: "hybrid-page", organizationId: "search-org", threadId: "hybrid-page",
+    fromAddress: "sender@example.org", direction: "inbound" as const, status: "received" as const,
+    messageAt: new Date("2026-03-01T00:00:00Z"), rawStorageKey: id,
+    subject: index === 0 ? "Semantic only" : "paginationmarker",
+  })));
+  const config = await search.saveAIProvider(admin, embedding);
+  await db.execute(sql`
+    insert into message_embeddings (id, message_id, ai_provider_config_id, model, source_revision, embedding)
+    select gen_random_uuid()::text, d.message_id, ${config.id}, ${config.model}, d.revision, array[0,1,0]::real[]
+    from message_search_documents d where d.message_id like 'hybrid-page-%' and d.message_id < 'hybrid-page-208'
+  `);
+  const reranker = await search.saveAIProvider(admin, {
+    kind: "reranker", driver: "jina", endpoint: "https://models.example.org/v1/rerank", model: "paging-reranker",
+  });
+  try {
+    const found: string[] = [];
+    let cursor: string | null = null;
+    for (let request = 0; request < 10; request++) {
+      const page: Awaited<ReturnType<typeof search.search>> = await search.search(owner, {
+        inboxId: "hybrid-page", query: "paginationmarker", enhanced_search: true, limit: 23, cursor: cursor ?? undefined,
+      });
+      expect(page.mode).toBe("hybrid");
+      expect(page.rerankerApplied).toBe(true);
+      found.push(...page.items.map(({ id }) => id));
+      cursor = page.nextCursor;
+      if (!cursor) break;
+    }
+    expect(cursor).toBeNull();
+    expect(found.sort()).toEqual(ids);
+  } finally {
+    await search.removeAIProvider(admin, reranker.id);
+  }
 });

@@ -1,7 +1,29 @@
 import { expect, test } from "bun:test";
+import { once } from "node:events";
 import { Readable } from "node:stream";
 import JSZip from "jszip";
-import { composeMimeBytes, extractAttachmentText, normalizeSubject, parseMime, sanitizeEmailHtml } from "./index";
+import { composeMimeBytes, extractAttachmentText, nodeReadable, normalizeSubject, parseMime, sanitizeEmailHtml } from "./index";
+
+test("destroying a Node adapter cancels a pending web read and releases its lock", async () => {
+  const pulling = Promise.withResolvers<void>();
+  const cancelled = Promise.withResolvers<void>();
+  const web = new ReadableStream<Uint8Array>({
+    pull() {
+      pulling.resolve();
+      return new Promise<void>(() => {});
+    },
+    cancel() { cancelled.resolve(); },
+  });
+  const node = nodeReadable(web);
+  node.resume();
+  await pulling.promise;
+  expect(web.locked).toBe(true);
+  const closed = once(node, "close");
+  node.destroy();
+  await cancelled.promise;
+  await closed;
+  expect(web.locked).toBe(false);
+});
 
 test("streams attachments and preserves addresses, thread references, headers, and bodies", async () => {
   const bytes = await composeMimeBytes({

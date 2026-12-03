@@ -24,11 +24,11 @@ async function startWebRuntime({ eventResolver, dbClient }: WebRuntimeOptions = 
   try {
     await runMigrations(connection.db)
     const auth = createAuth(connection.db)
-    await bootstrapInitialAdmin(connection.db, auth)
+    const { organizationId } = await bootstrapInitialAdmin(connection.db, auth)
     const authz = new AuthzService(connection.db, createCredentialVerifier(auth))
     const { db } = connection
     const storage = createAttachmentStorage()
-    const providers = new ProviderService(db, authz)
+    const providers = new ProviderService(db, authz, { setupOrganizationId: organizationId })
     const messages = new MessageService(db, authz, storage)
     const cloudflare = process.env.CLOUDFLARE_DNS_API_TOKEN
       ? new CloudflareDnsService({
@@ -36,19 +36,22 @@ async function startWebRuntime({ eventResolver, dbClient }: WebRuntimeOptions = 
         confirmationSecret: auth.options.secret!,
       })
       : undefined
+    const config = new ConfigService(db, authz, {
+      initialOrganizationId: organizationId,
+      verifiers: {
+        inbound: async ({ driver, fields }) => {
+          if (driver === 'cloudflare') return 'unavailable'
+          await createInboundProvider(inboundDriverSchema.parse(driver), fields).testConnection()
+        },
+        outbound: ({ driver, fields }) => createOutboundProvider(outboundDriverSchema.parse(driver), fields).testConnection(),
+      },
+    })
+    await config.initialize()
     return {
       ...connection,
       auth,
       authz,
-      config: new ConfigService(db, authz, {
-        verifiers: {
-          inbound: async ({ driver, fields }) => {
-            if (driver === 'cloudflare') return 'unavailable'
-            await createInboundProvider(inboundDriverSchema.parse(driver), fields).testConnection()
-          },
-          outbound: ({ driver, fields }) => createOutboundProvider(outboundDriverSchema.parse(driver), fields).testConnection(),
-        },
-      }),
+      config,
       organizations: new OrganizationService(db, authz),
       preferences: new UserPreferenceService(db),
       providers,

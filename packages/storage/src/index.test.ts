@@ -1,7 +1,76 @@
 import { expect, test } from "bun:test";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { Readable } from "node:stream";
 import { NotFoundError } from "@openagentinbox/shared";
-import { createAttachmentStorage, MemoryStreamingStorage } from "./index";
+import { createAttachmentStorage, MemoryStreamingStorage, S3AttachmentStorage } from "./index";
+
+const storageEnvironment = (endpoint: string) => ({
+  S3_ENDPOINT: endpoint, S3_REGION: "us-east-1", S3_BUCKET: "attachments",
+  S3_ACCESS_KEY_ID: "test-access", S3_SECRET_ACCESS_KEY: "test-secret", S3_FORCE_PATH_STYLE: "true",
+});
+
+test("times out stalled downloads and closes the origin response on cancellation", async () => {
+  const closed = new Map(["stalled", "cancelled"].map((key) => [key, Promise.withResolvers<void>()]));
+  const server = createServer((request, response) => {
+    response.writeHead(200, { "content-length": "2" });
+    response.write("a");
+    const key = new URL(request.url ?? "", "http://localhost").pathname.split("/").at(-1) ?? "";
+    response.once("close", () => closed.get(key)?.resolve());
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing fixture address");
+    const storage = new S3AttachmentStorage(storageEnvironment(`http://127.0.0.1:${address.port}`), 1000);
+    const stalled = (await storage.download("stalled")).getReader();
+    expect(await stalled.read()).toMatchObject({ value: Uint8Array.of(97), done: false });
+    await expect(stalled.read()).rejects.toMatchObject({ name: "TimeoutError" });
+    const cancelled = (await storage.download("cancelled")).getReader();
+    expect((await cancelled.read()).done).toBe(false);
+    await cancelled.cancel();
+    await Promise.all(Array.from(closed.values(), ({ promise }) => promise));
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("sweeps a bounded staging page without removing recent, unrelated, or malformed keys", async () => {
+  const expired = "incoming/00000000-0000-0000-0000-000000000000.eml";
+  const current = "incoming/11111111-1111-1111-1111-111111111111.eml";
+  const extra = ["incoming/keep.txt", "mail/org/inbox/raw/123.eml"];
+  let deleteBody = "";
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      const { searchParams } = new URL(request.url);
+      if (request.method === "POST" && searchParams.has("delete")) {
+        deleteBody = await request.text();
+        return new Response(`<DeleteResult><Error><Key>${expired}</Key><Code>AccessDenied</Code></Error></DeleteResult>`);
+      }
+      expect(searchParams.get("prefix")).toBe("incoming/");
+      expect(searchParams.get("max-keys")).toBe("100");
+      if (searchParams.get("start-after") === extra.at(-1)) return new Response("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>");
+      const contents = [expired, current, ...extra].map((key) =>
+        `<Contents><Key>${key}</Key><LastModified>${key === current ? "2026-06-01" : "2026-04-01"}T00:00:00Z</LastModified></Contents>`);
+      return new Response(`<ListBucketResult><IsTruncated>true</IsTruncated>${contents.join("")}</ListBucketResult>`);
+    },
+  });
+  try {
+    const storage = createAttachmentStorage(storageEnvironment(server.url.origin));
+    const cutoff = new Date("2026-05-01T00:00:00Z");
+    const { next, failures } = await storage.deleteExpiredInboundStaging(cutoff);
+    expect(next).toBe(extra.at(-1)!);
+    expect(failures).toBe(1);
+    expect(deleteBody).toContain(`<Key>${expired}</Key>`);
+    for (const key of [current, ...extra]) expect(deleteBody).not.toContain(key);
+    expect(await storage.deleteExpiredInboundStaging(cutoff, next)).toEqual({ next: undefined, failures: 0 });
+  } finally {
+    await server.stop(true);
+  }
+});
 
 test("streams chunks independently, returns metadata and supports idempotent deletion", async () => {
   const storage = new MemoryStreamingStorage();
@@ -76,10 +145,7 @@ test("initializes the bucket idempotently and starts multipart upload before con
     },
   });
   try {
-    const storage = createAttachmentStorage({
-      S3_ENDPOINT: server.url.origin, S3_REGION: "us-east-1", S3_BUCKET: "attachments",
-      S3_ACCESS_KEY_ID: "test-access", S3_SECRET_ACCESS_KEY: "test-secret", S3_FORCE_PATH_STYLE: "true",
-    });
+    const storage = createAttachmentStorage(storageEnvironment(server.url.origin));
     await storage.ensureBucket();
     await storage.ensureBucket();
     expect(bucketCreates).toBe(1);

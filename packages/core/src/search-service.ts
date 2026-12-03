@@ -3,7 +3,7 @@ import {
   backgroundJobs, inboxes, messageEmbeddings, messageLabels, messageSearchDocuments, messages, type Db,
 } from "@openagentinbox/db";
 import { ValidationError, type ActorContext } from "@openagentinbox/shared";
-import { and, asc, desc, eq, exists, gt, inArray, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { AIProviderSettings, type SearchServiceOptions } from "./ai-search-provider";
 import type { AuthzService } from "./authz";
@@ -17,16 +17,17 @@ type Engine = SearchResult["engine"];
 type DegradedReason = SearchResult["degradedReason"];
 type Job = typeof backgroundJobs.$inferSelect;
 type ScoredId = { id: string; score: number };
-const candidateLimit = 200;
+type SearchCapabilities = { bm25: boolean; vectorSchema: string | null };
+type HybridIndex = { configId: string; model: string; vector: number[] };
 const rerankLimit = 24;
-const cosineBatchSize = 256;
 const cursorSchema = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("lexical"), query: z.string(), engine: searchResultSchema.shape.engine,
     score: z.number(), at: z.iso.datetime(), id: z.string(),
     reason: searchResultSchema.shape.degradedReason,
   }),
-  z.object({ mode: z.literal("hybrid"), query: z.string(), model: z.string(), ranking: z.string(), id: z.string() }),
+  z.object({ mode: z.literal("hybrid"), query: z.string(), model: z.string(), head: z.string().nullable(),
+    id: z.string(), score: z.number() }),
 ]);
 type SearchCursor = z.infer<typeof cursorSchema>;
 type LexicalCursor = Extract<SearchCursor, { mode: "lexical" }>;
@@ -67,36 +68,6 @@ function capabilityError(error: unknown): boolean {
   return "cause" in error && error.cause !== error && capabilityError(error.cause);
 }
 
-/** Reciprocal-rank fusion makes lexical and vector ranks comparable without mixing their raw scores. */
-export function reciprocalRankFusion(...rankedLists: readonly ScoredId[][]): ScoredId[] {
-  const fused = new Map<string, number>();
-  for (const list of rankedLists) {
-    const seen = new Set<string>();
-    for (const [index, { id }] of list.entries()) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      fused.set(id, (fused.get(id) ?? 0) + 1 / (60 + index + 1));
-    }
-  }
-  return [...fused].map(([id, score]) => ({ id, score })).sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1));
-}
-
-export function cosineSimilarity(a: number[], b: number[]): number | null {
-  if (a.length !== b.length) return null;
-  let cross = 0;
-  let magnitudeA = 0;
-  let magnitudeB = 0;
-  for (let index = 0; index < a.length; index++) {
-    const x = a[index]!;
-    const y = b[index]!;
-    cross += x * y;
-    magnitudeA += x * x;
-    magnitudeB += y * y;
-  }
-  const score = cross / Math.sqrt(magnitudeA * magnitudeB);
-  return Number.isFinite(score) ? Math.max(-1, Math.min(1, score)) : null;
-}
-
 function snippet(query: string, length: number) {
   const firstWord = query.match(/[\p{L}\p{N}]+/u)?.[0];
   if (!firstWord) return sql<string>`left(${messageSearchDocuments.documentText}, ${length})`;
@@ -104,9 +75,20 @@ function snippet(query: string, length: number) {
     greatest(position(lower(${firstWord}) in lower(${messageSearchDocuments.documentText})) - 72, 1), ${length})`;
 }
 
+function lexicalRanking(input: string, bm25: boolean) {
+  const query = sql`websearch_to_tsquery('simple', ${input})`;
+  return bm25 ? {
+    score: sql`pdb.score(${messageSearchDocuments.messageId})`,
+    matches: sql`${messageSearchDocuments.messageId} @@@ pdb.parse(${input}, lenient => true)`,
+  } : {
+    score: sql`ts_rank_cd(${messageSearchDocuments.searchVector}, ${query})`,
+    matches: sql`${messageSearchDocuments.searchVector} @@ ${query}`,
+  };
+}
+
 export class SearchService {
   private readonly ai: AIProviderSettings;
-  private capabilities?: Promise<{ bm25: boolean; vectorSchema: string | null }>;
+  private capabilities?: Promise<SearchCapabilities>;
 
   constructor(private readonly db: Db, private readonly authz: AuthzService, options: SearchServiceOptions = {}) {
     this.ai = new AIProviderSettings(db, authz, options);
@@ -143,7 +125,8 @@ export class SearchService {
           .innerJoin(messages, eq(messages.id, messageSearchDocuments.messageId))
           .innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.organizationId, messages.organizationId)))
           .where(and(this.scope(actor, data), eq(messageEmbeddings.aiProviderConfigId, active.id),
-            eq(messageEmbeddings.model, active.indexModel), eq(messageEmbeddings.chunkIndex, 0))).limit(1);
+            eq(messageEmbeddings.model, active.indexModel), eq(messageEmbeddings.chunkIndex, 0),
+            sql`cardinality(${messageEmbeddings.embedding}) = ${active.model.dimensions}`)).limit(1);
         if (available) [vector] = await this.ai.embed(active.model, [data.query]);
         else unavailable = "index_not_ready";
       }
@@ -156,56 +139,63 @@ export class SearchService {
     }
     const modelIdentity = `${active.id}:${active.indexModel}`;
     if (cursor && cursor.model !== modelIdentity) throw new ValidationError("Search results changed; start a new search");
-    const [lexical, semantic] = await Promise.all([
-      this.lexical(actor, data, candidateLimit, capability.bm25),
-      this.nearest(actor, data, active.id, active.indexModel, vector, capability.vectorSchema),
-    ]);
-    if (!semantic.rows.length) {
-      if (cursor) throw new ValidationError("Search results changed; start a new search");
-      return this.lexicalPage(actor, data, fingerprint, capability.bm25, "index_not_ready", true);
-    }
-    let ranked = reciprocalRankFusion(lexical.rows, semantic.rows);
-    let rerankerApplied = false;
+    const index = { configId: active.id, model: active.indexModel, vector };
+    let rankingCapability = capability;
+    const lookup = async (limit: number, after?: ScoredId) => {
+      const variants = [rankingCapability];
+      if (rankingCapability.bm25) variants.push({ ...rankingCapability, bm25: false });
+      if (rankingCapability.vectorSchema) variants.push({ ...rankingCapability, vectorSchema: null });
+      variants.push({ bm25: false, vectorSchema: null });
+      for (const current of variants) {
+        try {
+          const rows = await this.hybridLookup(actor, data, index, current, limit, after);
+          rankingCapability = current;
+          return rows;
+        } catch (error) {
+          if (!capabilityError(error) || (!current.bm25 && !current.vectorSchema)) throw error;
+        }
+      }
+      throw new Error("Search ranking unavailable");
+    };
+    let head: SearchHit[] = [];
+    let headBoundary: ScoredId | undefined;
     let degradedReason: DegradedReason = null;
     try {
       const reranker = await this.ai.active("reranker");
-      if (reranker && ranked.length > 1) {
-        const top = ranked.slice(0, rerankLimit);
+      const top = reranker ? await lookup(rerankLimit) : [];
+      if (reranker && top.length > 1) {
         const documents = await this.db.select({ id: messages.id, text: snippet(data.query, 4200) })
           .from(messageSearchDocuments).innerJoin(messages, eq(messages.id, messageSearchDocuments.messageId))
           .innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.organizationId, messages.organizationId)))
           .where(and(this.scope(actor, data), inArray(messages.id, top.map(({ id }) => id))));
         const documentById = new Map(documents.map(({ id, text }) => [id, text]));
-        const visible = top.filter(({ id }) => documentById.has(id));
-        if (visible.length > 1) {
-          const results = await this.ai.rerank(reranker.model, data.query, visible.map(({ id }) => documentById.get(id)!));
-          const reordered = results.map(({ index }) => visible[index]!);
+        if (top.every(({ id }) => documentById.has(id))) {
+          const results = await this.ai.rerank(reranker.model, data.query, top.map(({ id }) => documentById.get(id)!));
+          const reordered = results.map(({ index }) => top[index]!);
           const rerankedIds = new Set(reordered.map(({ id }) => id));
-          ranked = [...reordered, ...ranked.filter(({ id }) => !rerankedIds.has(id))];
-          rerankerApplied = true;
+          head = [...reordered, ...top.filter(({ id }) => !rerankedIds.has(id))];
+          headBoundary = top.at(-1);
         }
       }
     } catch {
       degradedReason = "reranker_unavailable";
     }
-    const ranking = createHash("sha256").update(JSON.stringify(ranked.map(({ id }) => id))).digest("base64url");
-    const previous = cursor ? ranked.findIndex(({ id }) => id === cursor.id) : -1;
-    if (cursor && (previous < 0 || cursor.ranking !== ranking)) throw new ValidationError("Search results changed; start a new search");
-    const selected = ranked.slice(previous + 1, previous + 1 + data.limit);
-    const display = await this.db.select({ ...summary, snippet: snippet(data.query, 320) })
-      .from(messageSearchDocuments).innerJoin(messages, eq(messages.id, messageSearchDocuments.messageId))
-      .innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.organizationId, messages.organizationId)))
-      .where(and(this.scope(actor, data), inArray(messages.id, selected.map(({ id }) => id))));
-    const byId = new Map(display.map((hit) => [hit.id, hit]));
-    const items = selected.flatMap(({ id, score }) => {
-      const row = byId.get(id);
-      return row ? [dto({ ...row, score })] : [];
-    });
-    const tail = selected.at(-1);
-    const nextCursor = tail && previous + 1 + selected.length < ranked.length
-      ? encodeCursor({ mode: "hybrid", query: fingerprint, model: modelIdentity, ranking, id: tail.id }) : null;
-    return { items, nextCursor, mode: "hybrid", engine: lexical.engine, vectorEngine: semantic.engine,
-      rerankerApplied, degradedReason, enhancedSearchAvailable: true };
+    const headHash = head.length
+      ? createHash("sha256").update(JSON.stringify(head.map(({ id, score }) => [id, score]))).digest("base64url")
+      : null;
+    if (cursor && cursor.head !== headHash) throw new ValidationError("Search results changed; start a new search");
+    const headPosition = cursor ? head.findIndex(({ id }) => id === cursor.id) : -1;
+    const items = cursor && headPosition < 0 ? [] : head.slice(headPosition + 1, headPosition + 2 + data.limit);
+    if (items.length <= data.limit) {
+      items.push(...await lookup(data.limit + 1 - items.length, cursor && headPosition < 0 ? cursor : headBoundary));
+    }
+    const tail = items[data.limit - 1];
+    const nextCursor = tail && items.length > data.limit
+      ? encodeCursor({ mode: "hybrid", query: fingerprint, model: modelIdentity, head: headHash, id: tail.id, score: tail.score })
+      : null;
+    return { items: items.slice(0, data.limit), nextCursor, mode: "hybrid",
+      engine: rankingCapability.bm25 ? "bm25" : "postgres", vectorEngine: rankingCapability.vectorSchema ? "pgvector" : "cosine",
+      rerankerApplied: !!headHash, degradedReason, enhancedSearchAvailable: true };
   }
 
   listAIProviders(actor: ActorContext) {
@@ -311,18 +301,11 @@ export class SearchService {
   }
 
   private async lexicalLookup(actor: ActorContext, input: Query, limit: number, engine: Engine, cursor?: LexicalCursor) {
-    const query = sql`websearch_to_tsquery('simple', ${input.query})`;
-    const bm25 = engine === "bm25";
-    const rank = bm25
-      ? sql`pdb.score(${messageSearchDocuments.messageId})`
-      : sql`ts_rank_cd(${messageSearchDocuments.searchVector}, ${query})`;
-    const matches = bm25
-      ? sql`${messageSearchDocuments.messageId} @@@ pdb.parse(${input.query}, lenient => true)`
-      : sql`${messageSearchDocuments.searchVector} @@ ${query}`;
+    const { score, matches } = lexicalRanking(input.query, engine === "bm25");
     const ranked = this.db.$with("ranked_search").as(this.db.select({
       ...summary, snippet: snippet(input.query, 320).as("snippet"),
       cursorAt: sql`date_trunc('milliseconds', ${messages.messageAt})`.as("cursor_at"),
-      score: sql<number>`${rank}::double precision`.mapWith(Number).as("score"),
+      score: sql<number>`${score}::double precision`.mapWith(Number).as("score"),
     }).from(messageSearchDocuments).innerJoin(messages, eq(messages.id, messageSearchDocuments.messageId))
       .innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.organizationId, messages.organizationId)))
       .where(and(this.scope(actor, input), matches)));
@@ -333,64 +316,51 @@ export class SearchService {
     return rows.map(({ cursorAt: _cursorAt, ...row }) => dto(row));
   }
 
-  private async nearest(
-    actor: ActorContext, query: Query, configId: string, indexModel: string, vector: number[], vectorSchema: string | null,
-  ): Promise<{ engine: "pgvector" | "cosine"; rows: ScoredId[] }> {
-    if (vectorSchema) {
-      try {
-        const schema = sql.identifier(vectorSchema);
-        const distance = sql`search_embedding OPERATOR(${schema}.<=>) ${JSON.stringify(vector)}::${schema}.vector`;
-        const score = sql<number>`max(1 - (${distance}))`.mapWith(Number);
-        const rows = await this.db.select({ id: messages.id, score }).from(messageEmbeddings)
-          .innerJoin(messageSearchDocuments, and(eq(messageSearchDocuments.messageId, messageEmbeddings.messageId),
-            eq(messageSearchDocuments.revision, messageEmbeddings.sourceRevision)))
-          .innerJoin(messages, eq(messages.id, messageSearchDocuments.messageId))
-          .innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.organizationId, messages.organizationId)))
-          .where(and(this.scope(actor, query), eq(messageEmbeddings.aiProviderConfigId, configId), eq(messageEmbeddings.model, indexModel),
-            sql`cardinality(${messageEmbeddings.embedding}) = ${vector.length}`))
-          .groupBy(messages.id).orderBy(desc(score), messages.id).limit(candidateLimit);
-        return { engine: "pgvector", rows };
-      } catch (error) {
-        if (!capabilityError(error)) throw error;
-      }
-    }
-    return { engine: "cosine", rows: await this.cosineNearest(actor, query, configId, indexModel, vector) };
-  }
+  private async hybridLookup(
+    actor: ActorContext, input: Query, index: HybridIndex, capability: SearchCapabilities, limit: number, after?: ScoredId,
+  ) {
+    const scope = this.scope(actor, input);
+    const fromDocuments = eq(messages.id, messageSearchDocuments.messageId);
+    const inInbox = and(eq(inboxes.id, messages.inboxId), eq(inboxes.organizationId, messages.organizationId));
+    const keyword = lexicalRanking(input.query, capability.bm25);
+    const lexical = this.db.$with("hybrid_lexical").as(this.db.select({
+      id: messages.id,
+      rank: sql`row_number() over (order by ${keyword.score} desc, ${messages.messageAt} desc, ${messages.id} desc)`.as("rank"),
+    }).from(messageSearchDocuments).innerJoin(messages, fromDocuments).innerJoin(inboxes, inInbox)
+      .where(and(scope, keyword.matches)));
 
-  private async cosineNearest(actor: ActorContext, query: Query, configId: string, indexModel: string, vector: number[]) {
-    let cursor: { id: string; chunk: number } | undefined;
-    let current: ScoredId | undefined;
-    const ranked: ScoredId[] = [];
-    const add = (entry: ScoredId) => {
-      const insertion = ranked.findIndex((row) => row.score < entry.score || (row.score === entry.score && row.id > entry.id));
-      if (insertion >= 0) ranked.splice(insertion, 0, entry);
-      else if (ranked.length < candidateLimit) ranked.push(entry);
-      if (ranked.length > candidateLimit) ranked.pop();
-    };
-    for (;;) {
-      const rows: Array<{ id: string; chunk: number; vector: number[] }> = await this.db.select({
-        id: messageEmbeddings.messageId, chunk: messageEmbeddings.chunkIndex, vector: messageEmbeddings.embedding,
-      }).from(messageEmbeddings).innerJoin(messageSearchDocuments, and(
-        eq(messageSearchDocuments.messageId, messageEmbeddings.messageId), eq(messageSearchDocuments.revision, messageEmbeddings.sourceRevision),
-      )).innerJoin(messages, eq(messages.id, messageSearchDocuments.messageId))
-        .innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.organizationId, messages.organizationId)))
-        .where(and(this.scope(actor, query), eq(messageEmbeddings.aiProviderConfigId, configId), eq(messageEmbeddings.model, indexModel),
-          cursor ? or(gt(messageEmbeddings.messageId, cursor.id), and(eq(messageEmbeddings.messageId, cursor.id),
-            gt(messageEmbeddings.chunkIndex, cursor.chunk))) : undefined,
-        )).orderBy(asc(messageEmbeddings.messageId), asc(messageEmbeddings.chunkIndex)).limit(cosineBatchSize);
-      for (const row of rows) {
-        if (current && current.id !== row.id) {
-          add(current);
-          current = undefined;
-        }
-        const score = cosineSimilarity(vector, row.vector);
-        if (score !== null && (!current || score > current.score)) current = { id: row.id, score };
-      }
-      if (rows.length < cosineBatchSize) break;
-      cursor = rows.at(-1);
-    }
-    if (current) add(current);
-    return ranked;
+    const schema = capability.vectorSchema ? sql.identifier(capability.vectorSchema) : null;
+    const vector = index.vector;
+    const similarity = schema
+      ? sql`1 - (${messageEmbeddings}."search_embedding" OPERATOR(${schema}.<=>) ${JSON.stringify(vector)}::${schema}.vector)`
+      : sql`(select sum(v.x::double precision * v.y) / nullif(sqrt(sum(v.x::double precision * v.x) *
+          sum(v.y::double precision * v.y)), 0)
+        from unnest(${messageEmbeddings.embedding}, ${`{${vector.join(",")}}`}::real[]) as v(x, y))`;
+    const bestChunk = sql`max(${similarity})`;
+    const semantic = this.db.$with("hybrid_semantic").as(this.db.select({
+      id: messages.id,
+      rank: sql`row_number() over (order by ${bestChunk} desc, ${messages.id} asc)`.as("rank"),
+    }).from(messageEmbeddings).innerJoin(messageSearchDocuments, and(
+      eq(messageSearchDocuments.messageId, messageEmbeddings.messageId),
+      eq(messageSearchDocuments.revision, messageEmbeddings.sourceRevision),
+    )).innerJoin(messages, fromDocuments).innerJoin(inboxes, inInbox)
+      .where(and(scope, eq(messageEmbeddings.aiProviderConfigId, index.configId),
+        eq(messageEmbeddings.model, index.model), sql`cardinality(${messageEmbeddings.embedding}) = ${vector.length}`))
+      .groupBy(messages.id).having(sql`${bestChunk} is not null`));
+
+    // Fuse the full rankings in Postgres and read only the page of hits into the server.
+    const fused = this.db.$with("hybrid_scores").as(this.db.select({
+      id: sql<string>`candidate.id`.as("ranked_message_id"),
+      score: sql<number>`sum(1::double precision / (60 + candidate.rank))`.mapWith(Number).as("score"),
+    }).from(sql`(select * from ${lexical} union all select * from ${semantic}) candidate`).groupBy(sql`candidate.id`));
+    const rows = await this.db.with(lexical, semantic, fused)
+      .select({ ...summary, snippet: snippet(input.query, 320), score: fused.score }).from(fused)
+      .innerJoin(messages, eq(messages.id, fused.id)).innerJoin(messageSearchDocuments, fromDocuments)
+      .innerJoin(inboxes, inInbox).where(and(scope, after
+        ? sql`(${fused.score} < ${after.score} or (${fused.score} = ${after.score} and ${messages.id} > ${after.id}))`
+        : undefined))
+      .orderBy(desc(fused.score), asc(messages.id)).limit(limit);
+    return rows.map(dto);
   }
 
   private scope(actor: ActorContext, query: Query) {

@@ -10,6 +10,7 @@ import { aiProviderInputSchema, parseSearchInput, type AIProviderInput } from ".
 
 type ProviderRow = typeof aiProviderConfigs.$inferSelect;
 type ProviderReader = Pick<Db, "select">;
+type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type AIModel = z.output<typeof aiProviderInputSchema>;
 type EmbeddingModel = Extract<AIModel, { kind: "embedding" }>;
 type RerankingModel = Extract<AIModel, { kind: "reranker" }>;
@@ -56,6 +57,19 @@ function normalizeVector(values: number[]): number[] {
   return scaled.map((value) => Math.fround(value / norm));
 }
 
+function modelEndpoint(base: string, kind: AIModel["kind"], driver: string) {
+  const endpoint = new URL(base);
+  const suffix = kind === "embedding" ? "/embeddings" : "/rerank";
+  const path = endpoint.pathname.replace(/\/+$/, "");
+  const version = driver === "cohere" ? "/v2" : "/v1";
+  endpoint.pathname = path.endsWith(suffix) ? path : `${path || version}${suffix}`;
+  return endpoint.href;
+}
+
+function setupDriver(kind: AIModel["kind"], driver: string) {
+  return kind === "reranker" && driver === "cohere-compatible" ? "cohere" : driver;
+}
+
 export class AIProviderSettings {
   private readonly request: typeof pinnedHttpRequest;
 
@@ -86,23 +100,52 @@ export class AIProviderSettings {
       await tx.execute(sql`select pg_advisory_xact_lock(481283506, 3)`);
       await this.authz.requirePlatformAdmin(actor, tx);
       const existing = await this.slot(tx, data.kind);
-      const { model, enabled } = this.resolveModel(this.preserveLockedFields(data, existing), existing);
-      const effective = this.effectiveModel(model);
-      const dimensions = model.kind === "embedding" ? model.dimensions : null;
-      const sameModel = existing && existing.driver === model.driver && existing.endpoint === model.endpoint
-        && existing.model === model.model && existing.dimensions === dimensions;
-      const id = sameModel ? existing.id : crypto.randomUUID();
-      const rowValues = {
-        kind: model.kind, driver: model.driver, endpoint: model.endpoint, model: model.model, enabled, dimensions,
-        encryptedConfig: { encrypted: encryptSecret(JSON.stringify({ configId: id, model }), this.options.env?.APP_ENCRYPTION_KEY) },
-        updatedAt: new Date(),
-      };
-      const [row] = sameModel
-        ? await tx.update(aiProviderConfigs).set(rowValues).where(eq(aiProviderConfigs.id, id)).returning()
-        : await this.replaceSlot(tx, id, rowValues);
-      if (!row) throw new Error("AI configuration could not be saved");
-      return publicProvider(row, effective.model, effective.lockedFields);
+      return this.writeSlot(tx, this.preserveLockedFields(data, existing), existing);
     });
+  }
+
+  async setupModel(kind: AIModel["kind"], driver: string, fields: Record<string, string>): Promise<AIModel> {
+    const normalizedDriver = setupDriver(kind, driver);
+    const model = {
+      kind, driver: normalizedDriver, endpoint: modelEndpoint(fields.baseUrl!, kind, normalizedDriver),
+      model: fields.model, apiKey: fields.apiKey,
+    };
+    if (kind === "reranker") return parseSearchInput(aiProviderInputSchema, model);
+    if (fields.dimensions) return parseSearchInput(aiProviderInputSchema, { ...model, dimensions: Number(fields.dimensions) });
+    const probe = parseSearchInput(aiProviderInputSchema, { ...model, dimensions: 1 });
+    if (probe.apiKey && !probe.endpoint.startsWith("https:")) throw new ValidationError("AI credentials require HTTPS");
+    const response = embeddingResponse.parse(await this.post(probe, { model: probe.model, input: ["OpenAgentInbox model connection test"] }));
+    const [result] = response.data;
+    if (response.data.length !== 1 || result?.index !== 0) throw new ValidationError("Embedding dimensions could not be detected");
+    return parseSearchInput(aiProviderInputSchema, { ...model, dimensions: result.embedding.length });
+  }
+
+  /** The caller holds the setup transaction and has already authorized the settings change. */
+  async saveSetup(tx: Transaction, model: AIModel, onlyIfMissing: boolean) {
+    await tx.execute(sql`select pg_advisory_xact_lock(481283506, 3)`);
+    const existing = await this.slot(tx, model.kind);
+    if (onlyIfMissing && existing) return;
+    const effective = this.effectiveModel(model).model;
+    await assertSafeExternalUrl(effective.endpoint, this.options.resolveHostname);
+    await this.writeSlot(tx, { ...model, apiKey: model.apiKey ?? null, enabled: true }, existing);
+  }
+
+  async testSetup(model: AIModel): Promise<void> {
+    if (model.apiKey && !model.endpoint.startsWith("https:")) throw new ValidationError("AI credentials require HTTPS");
+    if (model.kind === "embedding") await this.embed(model, ["OpenAgentInbox model connection test"]);
+    else await this.rerank(model, "connection test", ["connection test", "unrelated"]);
+  }
+
+  async isSetupActive(kind: AIModel["kind"], driver: string, fields: Record<string, string>, db: ProviderReader): Promise<boolean> {
+    try {
+      const active = await this.active(kind, db);
+      const normalizedDriver = setupDriver(kind, driver);
+      return !!active && active.model.driver === normalizedDriver && active.model.model === fields.model
+        && active.model.endpoint === modelEndpoint(fields.baseUrl!, kind, normalizedDriver)
+        && (active.model.kind !== "embedding" || !fields.dimensions || active.model.dimensions === Number(fields.dimensions));
+    } catch {
+      return false;
+    }
   }
 
   async test(actor: ActorContext, input: AIProviderInput): Promise<{ status: "passed" | "failed"; dimensions?: number }> {
@@ -169,7 +212,7 @@ export class AIProviderSettings {
     return entries.slice().sort((a, b) => b.relevance_score - a.relevance_score || a.index - b.index);
   }
 
-  private async post(model: AIModel, data: object, signal?: AbortSignal) {
+  private async post(model: { endpoint: string; apiKey?: string | null }, data: object, signal?: AbortSignal) {
     const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json" };
     if (model.apiKey) headers.Authorization = `Bearer ${model.apiKey}`;
     const response = await this.request(model.endpoint, {
@@ -184,6 +227,25 @@ export class AIProviderSettings {
     const [row] = await db.select().from(aiProviderConfigs).where(eq(aiProviderConfigs.kind, kind))
       .orderBy(desc(aiProviderConfigs.enabled), desc(aiProviderConfigs.updatedAt), desc(aiProviderConfigs.id)).limit(1);
     return row;
+  }
+
+  private async writeSlot(tx: Transaction, data: AIModel, existing?: ProviderRow) {
+    const { model, enabled } = this.resolveModel(data, existing);
+    const effective = this.effectiveModel(model);
+    const dimensions = model.kind === "embedding" ? model.dimensions : null;
+    const sameModel = existing && existing.driver === model.driver && existing.endpoint === model.endpoint
+      && existing.model === model.model && existing.dimensions === dimensions;
+    const id = sameModel ? existing.id : crypto.randomUUID();
+    const rowValues = {
+      kind: model.kind, driver: model.driver, endpoint: model.endpoint, model: model.model, enabled, dimensions,
+      encryptedConfig: { encrypted: encryptSecret(JSON.stringify({ configId: id, model }), this.options.env?.APP_ENCRYPTION_KEY) },
+      updatedAt: new Date(),
+    };
+    const [row] = sameModel
+      ? await tx.update(aiProviderConfigs).set(rowValues).where(eq(aiProviderConfigs.id, id)).returning()
+      : await this.replaceSlot(tx, id, rowValues);
+    if (!row) throw new Error("AI configuration could not be saved");
+    return publicProvider(row, effective.model, effective.lockedFields);
   }
 
   private async replaceSlot(
@@ -218,12 +280,7 @@ export class AIProviderSettings {
     if (dims) overrides.dimensions = /^\d+$/.test(dims) ? Number(dims) : NaN;
     if (base) {
       try {
-        const endpoint = new URL(base);
-        const suffix = kind === "embedding" ? "/embeddings" : "/rerank";
-        const path = endpoint.pathname.replace(/\/+$/, "");
-        const version = (driver ?? storedDriver) === "cohere" ? "/v2" : "/v1";
-        endpoint.pathname = path.endsWith(suffix) ? path : `${path || version}${suffix}`;
-        overrides.endpoint = endpoint.href;
+        overrides.endpoint = modelEndpoint(base, kind, driver ?? storedDriver);
       } catch {
         overrides.endpoint = base;
       }

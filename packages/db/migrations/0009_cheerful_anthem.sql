@@ -1,0 +1,1 @@
+ALTER TABLE "outbound_attempts" ADD COLUMN "recipient_addresses" text[];

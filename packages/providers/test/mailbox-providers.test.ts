@@ -111,6 +111,35 @@ test("POP3 refuses a STARTTLS downgrade before sending credentials", async () =>
   }
 });
 
+test("POP3 skips an oversized message and retrieves the next UID on a fresh session", async () => {
+  const commands: string[] = [];
+  const server = tlsServer({ key, cert }, (socket) => {
+    socket.write("+OK ready\r\n");
+    readLines(socket, (line) => {
+      commands.push(line);
+      if (line === "UIDL") socket.write("+OK mailbox listing\r\n1 oversized\r\n2 valid\r\n.\r\n");
+      else if (line === "RETR 1") socket.write(`+OK message follows\r\n${"x".repeat(64 * 1024 + 1)}`);
+      else if (line === "RETR 2") socket.write("+OK message follows\r\nSubject: Valid\r\n\r\nBody\r\n.\r\n");
+      else if (line === "QUIT") socket.end("+OK bye\r\n");
+      else socket.write("+OK\r\n");
+    });
+  });
+  try {
+    const port = await listening(server);
+    const provider = createInboundProvider("pop3", {
+      host: "mail.example.com", port, tls: "implicit", username: "fixture", password: "testing",
+    }, testNetwork);
+    const skipped = await provider.poll!({});
+    expect(skipped).toEqual({ messages: [], cursor: { uidls: ["oversized"] }, skippedCount: 1 });
+    const next = await provider.poll!(skipped.cursor);
+    expect(next.cursor).toEqual({ uidls: ["oversized", "valid"] });
+    expect(next.messages.map(({ key }) => key)).toEqual(["pop3:valid"]);
+    expect(commands.filter((command) => command.startsWith("RETR"))).toEqual(["RETR 1", "RETR 2"]);
+  } finally {
+    server.close();
+  }
+});
+
 test("SMTP sends a readable MIME stream, preserves envelope BCC and distinguishes partial rejection", async () => {
   const commands: string[] = [];
   const content: string[] = [];
@@ -127,6 +156,7 @@ test("SMTP sends a readable MIME stream, preserves envelope BCC and distinguishe
       if (/^EHLO/i.test(line)) socket.write("250-smtp.fixture\r\n250 SIZE 1000000\r\n");
       else if (/^DATA$/i.test(line)) { data = true; socket.write("354 start mail\r\n"); }
       else if (/^RCPT TO:<reject@example.com>/i.test(line)) socket.write("550 5.1.1 unknown mailbox\r\n");
+      else if (/^RCPT TO:<defer@example.com>/i.test(line)) socket.write("451 4.3.0 try later\r\n");
       else if (/^QUIT$/i.test(line)) socket.end("221 bye\r\n");
       else socket.write("250 OK\r\n");
     });
@@ -135,7 +165,7 @@ test("SMTP sends a readable MIME stream, preserves envelope BCC and distinguishe
     const port = await listening(server);
     const provider = createOutboundProvider("smtp", { host: "mail.example.com", port, tls: "implicit" }, testNetwork);
     const result = await provider.send({
-      from: "sender@example.com", to: ["box@example.com"], cc: ["reject@example.com"], bcc: ["hidden@example.com"],
+      from: "sender@example.com", to: ["box@example.com"], cc: ["reject@example.com", "defer@example.com"], bcc: ["hidden@example.com"],
       raw: Readable.from([
         "Message-ID: <local@example.com>\r\nFrom: sender@example.com\r\nTo: box@example.com\r\n",
         "Subject: SMTP\r\n\r\nBody\r\n",
@@ -143,11 +173,21 @@ test("SMTP sends a readable MIME stream, preserves envelope BCC and distinguishe
       idempotencyKey: "smtp-test", subject: "SMTP", text: "Body",
     });
     expect(result.accepted).toEqual(["box@example.com", "hidden@example.com"]);
-    expect(result.rejected).toEqual(["reject@example.com"]);
+    expect(result.rejected).toEqual(["reject@example.com", "defer@example.com"]);
+    expect(result.recipientRejections).toEqual([
+      { recipient: "reject@example.com", responseCode: 550 },
+      { recipient: "defer@example.com", responseCode: 451 },
+    ]);
     expect(commands).toContain("RCPT TO:<hidden@example.com>");
     expect(content.join("\n")).toContain("Subject: SMTP\n\nBody");
     expect(content.some((line) => /^bcc:/i.test(line))).toBe(false);
     expect(provider.capabilities.supportsDeliveryEvents).toBe(false);
+    const allRejected = await provider.send({
+      from: "sender@example.com", to: ["reject@example.com", "defer@example.com"],
+      raw: Readable.from(["Subject: SMTP\r\n\r\nBody\r\n"]), idempotencyKey: "smtp-all-rejected", subject: "SMTP",
+    });
+    expect(allRejected.accepted).toEqual([]);
+    expect(allRejected.recipientRejections).toEqual(result.recipientRejections);
   } finally {
     server.close();
   }
@@ -176,7 +216,7 @@ test("SMTP STARTTLS refuses unencrypted submission when negotiation is unavailab
   }
 });
 
-test("IMAP polls bounded raw source by UID, resets cursor on UIDVALIDITY change and listens with IDLE", async () => {
+test("IMAP skips oversized messages, polls bounded raw source by UID, resets the cursor and listens with IDLE", async () => {
   const commands: string[] = [];
   let uidValidity = 8;
   const server = tlsServer({ key, cert }, (socket) => {
@@ -193,7 +233,8 @@ test("IMAP polls bounded raw source by UID, resets cursor on UIDVALIDITY change 
       else if (command.startsWith("LOGIN")) socket.write(`${tag} OK authenticated\r\n`);
       else if (command.startsWith("LIST")) socket.write(`* LIST (\\HasNoChildren) "/" "INBOX"\r\n${tag} OK list\r\n`);
       else if (/^(EXAMINE|SELECT)/.test(command)) socket.write(`* 1 EXISTS\r\n* OK [UIDVALIDITY ${uidValidity}]\r\n* OK [UIDNEXT 5]\r\n${tag} OK [READ-ONLY] selected\r\n`);
-      else if (command.startsWith("UID SEARCH")) socket.write(`* SEARCH 4\r\n${tag} OK search\r\n`);
+      else if (command.startsWith("UID SEARCH")) socket.write(`* SEARCH 3 4\r\n${tag} OK search\r\n`);
+      else if (command.startsWith("UID FETCH 3")) socket.write(`* 1 FETCH (UID 3 RFC822.SIZE 50000000)\r\n${tag} OK fetch\r\n`);
       else if (command.startsWith("UID FETCH")) {
         socket.write(`* 1 FETCH (UID 4 RFC822.SIZE ${mail.length} BODY[]<0> {${mail.length}}\r\n`);
         socket.write(mail);
@@ -209,6 +250,9 @@ test("IMAP polls bounded raw source by UID, resets cursor on UIDVALIDITY change 
     }, testNetwork);
     const first = await provider.poll!({});
     expect(first.cursor).toEqual({ uidValidity: "8", lastUid: 4 });
+    expect(first.skippedCount).toBe(1);
+    expect(commands.filter((command) => command.includes("UID FETCH 3"))).toHaveLength(1);
+    expect(commands.filter((command) => command.includes("UID FETCH 3"))[0]).not.toContain("BODY");
     expect(Buffer.from(first.messages[0]!.raw as Uint8Array)).toEqual(mail);
     expect((await provider.poll!(first.cursor)).messages).toHaveLength(0);
     uidValidity = 9;

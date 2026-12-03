@@ -94,7 +94,7 @@ export class AttachmentService {
     });
   }
 
-  async processExtraction(job: MailJob): Promise<void> {
+  async processExtraction(job: MailJob, signal?: AbortSignal): Promise<void> {
     if (job.jobType !== ATTACHMENT_EXTRACT_JOB || typeof job.payload.attachmentId !== "string" || !job.organizationId) return;
     const [attachment] = await this.db.select({
       key: attachments.storageKey, mimeType: attachments.mimeType, filename: attachments.filename, size: attachments.size,
@@ -103,7 +103,8 @@ export class AttachmentService {
       eq(attachments.extractionStatus, "pending"),
     ));
     if (!attachment) return;
-    const result = await extractAttachmentText(await this.storage.download(attachment.key), attachment);
+    const result = await extractAttachmentText(await this.storage.download(attachment.key, { signal }), attachment);
+    signal?.throwIfAborted();
     await this.db.update(attachments)
       .set({ extractionStatus: result.status, extractedText: result.text, updatedAt: new Date() })
       .where(eq(attachments.id, job.payload.attachmentId));

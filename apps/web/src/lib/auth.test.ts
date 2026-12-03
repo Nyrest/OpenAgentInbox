@@ -2,8 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
 import { authenticateMachine, transportErrorResponse } from '@openagentinbox/api-mcp/auth'
-import { AuthzService } from '@openagentinbox/core'
-import { apikey, createDbClient, inboxes, oauthClient, oauthClientResource, oauthConsent, runMigrations, user } from '@openagentinbox/db'
+import { AuthzService, OrganizationService, organizationInvitationToken } from '@openagentinbox/core'
+import { apikey, createDbClient, inboxes, invitation, oauthAccessToken, oauthClient, oauthClientResource, oauthConsent, oauthRefreshToken, runMigrations, user, verification } from '@openagentinbox/db'
 import { ForbiddenError, NotFoundError, UnauthorizedError } from '@openagentinbox/shared'
 import { eq } from 'drizzle-orm'
 import { issueOrganizationApiKey } from './api-keys.server'
@@ -85,6 +85,45 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
       name: 'Blocked', email: 'blocked@example.test', password,
     })
     expect(response.status).toBeGreaterThanOrEqual(400)
+  })
+
+  test('lets invited users register or verify their matching account with a one-use recipient link', async () => {
+    const owner = await createIdentity('invite-owner')
+    const invitee = await createIdentity('invite-existing')
+    const authz = new AuthzService(connection.db, createCredentialVerifier(auth))
+    const service = new OrganizationService(connection.db, authz)
+    const ownerActor = await authz.requireSession(owner.headers)
+    const existingActor = await authz.requireSession(invitee.headers)
+    const workspace = await service.create(ownerActor, { name: 'Invitations', slug: 'invitation-test' })
+    const secret = environment.BETTER_AUTH_SECRET
+    const existing = await service.createInvitation(ownerActor, workspace.id, { email: 'invite-existing@example.test', role: 'viewer' })
+    const existingToken = organizationInvitationToken(existing.id, secret)
+    await expect(service.invitationPreview(existing.id, secret)).rejects.toBeInstanceOf(NotFoundError)
+    await expect(service.acceptSignedInvitation(ownerActor, existingToken, secret)).rejects.toBeInstanceOf(NotFoundError)
+    await expect(service.acceptInvitation(existingActor, existing.id)).rejects.toBeInstanceOf(ForbiddenError)
+    await expect(service.acceptSignedInvitation(existingActor, existingToken, secret)).resolves.toMatchObject({ role: 'viewer' })
+    const [verified] = await connection.db.select().from(user).where(eq(user.id, invitee.userId))
+    expect(verified?.emailVerified).toBe(true)
+    await expect(service.acceptSignedInvitation(existingActor, existingToken, secret)).rejects.toBeInstanceOf(NotFoundError)
+
+    const newEmail = 'invite-new@example.test'
+    const newInvite = await service.createInvitation(ownerActor, workspace.id, { email: newEmail, role: 'member' })
+    const newToken = organizationInvitationToken(newInvite.id, secret)
+    const closedAuth = createAuth(connection.db, { ...environment, AUTH_ALLOW_SIGNUP: 'false' })
+    const { password: passwords } = await closedAuth.$context
+    const credentials = { name: 'Newly invited', passwordHash: await passwords.hash(password) }
+    await expect(service.registerInvitedUser(newToken, secret, credentials)).resolves.toMatchObject({ role: 'member' })
+    expect((await authPost(closedAuth, 'sign-in/email', { email: newEmail, password })).status).toBe(200)
+    await expect(service.registerInvitedUser(newToken, secret, credentials)).rejects.toBeInstanceOf(NotFoundError)
+
+    const revoked = await service.createInvitation(ownerActor, workspace.id, { email: 'invite-revoked@example.test', role: 'member' })
+    await service.revokeInvitation(ownerActor, workspace.id, revoked.id)
+    await expect(service.registerInvitedUser(organizationInvitationToken(revoked.id, secret), secret, credentials))
+      .rejects.toBeInstanceOf(NotFoundError)
+    const expired = await service.createInvitation(ownerActor, workspace.id, { email: 'invite-expired@example.test', role: 'member' })
+    await connection.db.update(invitation).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(invitation.id, expired.id))
+    await expect(service.registerInvitedUser(organizationInvitationToken(expired.id, secret), secret, credentials))
+      .rejects.toBeInstanceOf(NotFoundError)
   })
 
   test('hashes organization keys, enforces ownership, verifies scopes and tracks usage', async () => {
@@ -220,13 +259,14 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     const code = callback.searchParams.get('code')
     if (!code) throw new Error('OAuth consent did not authorize the client')
 
-    const tokenResponse = await auth.handler(new Request(`${origin}/api/auth/oauth2/token`, {
+    const exchange = (code: string) => auth.handler(new Request(`${origin}/api/auth/oauth2/token`, {
       method: 'POST',
       body: new URLSearchParams({
         grant_type: 'authorization_code', client_id: clientId, redirect_uri: redirectUri,
         code, code_verifier: verifier, resource,
       }),
     }))
+    const tokenResponse = await exchange(code)
     expect(tokenResponse.status).toBe(200)
     const { access_token: token } = await tokenResponse.json() as { access_token: string }
     const credentials = createCredentialVerifier(auth)
@@ -249,8 +289,59 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     const stranger = await createIdentity('oauth-stranger')
     await expect(revokeAccountOAuthGrant(connection.db, authz, await authz.requireSession(stranger.headers), grant.id))
       .rejects.toBeInstanceOf(NotFoundError)
-    expect(await revokeAccountOAuthGrant(connection.db, authz, await authz.requireSession(identity.headers), grant.id))
+    query.set('scope', 'messages:read')
+    const pendingAuthorization = await authorize()
+    const pendingCode = new URL(pendingAuthorization.headers.get('location') ?? '', origin).searchParams.get('code')
+    if (!pendingCode) throw new Error('Existing OAuth consent did not authorize the client')
+    const actor = await authz.requireSession(identity.headers)
+    expect(await revokeAccountOAuthGrant(connection.db, authz, actor, grant.id))
       .toEqual({ revoked: true })
+    const pendingCodes = await connection.db.select().from(verification)
+    expect(pendingCodes.some((row) => row.value.includes('"type":"authorization_code"'))).toBe(false)
+    const rejected = await exchange(pendingCode)
+    expect(rejected.status).toBe(400)
+    expect(await rejected.json()).toMatchObject({ error: 'invalid_grant' })
     await expect(authenticateMachine(request, authz, undefined, { resourceUrl: resource })).rejects.toBeInstanceOf(UnauthorizedError)
+
+    const next = await authorize()
+    const nextConsent = new URL(next.headers.get('location') ?? '', origin)
+    const reauthorized = await auth.api.oauth2Consent({
+      headers: identity.headers, body: { accept: true, oauth_query: nextConsent.search.slice(1) },
+    })
+    const racingCode = new URL(reauthorized.url).searchParams.get('code')
+    if (!racingCode) throw new Error('OAuth reauthorization did not produce a code')
+    const [renewed] = await connection.db.select().from(oauthConsent).where(eq(oauthConsent.clientId, clientId))
+    if (!renewed) throw new Error('OAuth consent was not renewed')
+    const [raceResult] = await Promise.all([exchange(racingCode), revokeAccountOAuthGrant(connection.db, authz, actor, renewed.id)])
+    if (raceResult.ok) {
+      const { access_token } = await raceResult.json() as { access_token: string }
+      expect(await credentials.verifyOAuthToken(access_token)).toBeNull()
+    } else {
+      expect(raceResult.status).toBe(400)
+      expect(await raceResult.json()).toMatchObject({ error: 'invalid_grant' })
+    }
+
+    // The issuance guard also blocks a code that remains stored after an out-of-band consent deletion.
+    await connection.db.update(oauthClient).set({
+      scopes: ['messages:read', 'offline_access'], grantTypes: ['authorization_code', 'refresh_token'],
+    }).where(eq(oauthClient.clientId, clientId))
+    query.set('scope', 'messages:read offline_access')
+    const newAuthorization = await authorize()
+    const newConsent = new URL(newAuthorization.headers.get('location') ?? '', origin)
+    const newGrant = await auth.api.oauth2Consent({
+      headers: identity.headers, body: { accept: true, oauth_query: newConsent.search.slice(1) },
+    })
+    const orphanedCode = new URL(newGrant.url).searchParams.get('code')
+    if (!orphanedCode) throw new Error('OAuth reauthorization did not produce a code')
+    const listTokens = async () => Promise.all([
+      connection.db.select({ id: oauthAccessToken.id }).from(oauthAccessToken).where(eq(oauthAccessToken.clientId, clientId)),
+      connection.db.select({ id: oauthRefreshToken.id }).from(oauthRefreshToken).where(eq(oauthRefreshToken.clientId, clientId)),
+    ])
+    const tokensBefore = await listTokens()
+    await connection.db.delete(oauthConsent).where(eq(oauthConsent.clientId, clientId))
+    const orphaned = await exchange(orphanedCode)
+    expect(orphaned.status).toBe(400)
+    expect(await orphaned.json()).toMatchObject({ error: 'invalid_grant' })
+    expect(await listTokens()).toEqual(tokensBefore)
   })
 })

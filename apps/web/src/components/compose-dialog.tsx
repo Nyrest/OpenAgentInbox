@@ -103,6 +103,10 @@ export function ComposeDialog({
   const [attachments, setAttachments] = useState<DraftAttachment[]>([])
   const [busy, setBusy] = useState(false)
   const sendKeys = useRef(new Map<string, string>())
+  const scheduleAttempt = useRef<{
+    fingerprint: string
+    data: Parameters<typeof scheduleDraft>[0]['data']
+  } | null>(null)
   const firstInboxId = inboxes[0]?.id
 
   const form = useForm({
@@ -120,6 +124,7 @@ export function ComposeDialog({
     setAttachments(mode.kind === 'draft' ? mode.attachments : [])
     setDraftState(mode.kind === 'draft' ? { id: mode.draftId, revision: mode.revision } : null)
     sendKeys.current.clear()
+    scheduleAttempt.current = null
     form.reset(composeValues(mode))
   }, [open, mode, form])
 
@@ -236,19 +241,26 @@ export function ComposeDialog({
   }
 
   async function handleSchedule() {
-    if (!scheduledAt) return
+    if (!scheduledAt || busy) return
     setBusy(true)
     try {
-      const saved = await ensureDraft(form.state.values)
-      await scheduleDraft({
-        data: {
-          inboxId: form.state.values.inboxId,
-          draftId: saved.id,
-          revision: saved.revision,
-          idempotencyKey: crypto.randomUUID(),
-          scheduledAt: new Date(scheduledAt).toISOString(),
-        },
-      })
+      const values = form.state.values
+      const dueAt = new Date(scheduledAt).toISOString()
+      const fingerprint = JSON.stringify({ values, dueAt, attachments: attachments.map(({ id }) => id) })
+      if (scheduleAttempt.current?.fingerprint !== fingerprint) {
+        const saved = await ensureDraft(values)
+        scheduleAttempt.current = {
+          fingerprint,
+          data: {
+            inboxId: values.inboxId,
+            draftId: saved.id,
+            revision: saved.revision,
+            idempotencyKey: crypto.randomUUID(),
+            scheduledAt: dueAt,
+          },
+        }
+      }
+      await scheduleDraft({ data: scheduleAttempt.current.data })
       notify(t('inbox.scheduledToast'), 'success')
       onSuccess()
       onOpenChange(false)

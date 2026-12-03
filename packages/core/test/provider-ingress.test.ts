@@ -22,7 +22,10 @@ beforeAll(async () => {
   await db.insert(organization).values([
     { id: "a", name: "Tenant A", slug: "tenant-a" }, { id: "b", name: "Tenant B", slug: "tenant-b" },
   ]);
-  await db.insert(member).values({ id: "member-a", organizationId: "a", userId: "owner", role: "owner" });
+  await db.insert(member).values([
+    { id: "member-a", organizationId: "a", userId: "owner", role: "owner" },
+    { id: "member-b", organizationId: "b", userId: "owner", role: "owner" },
+  ]);
 });
 afterAll(close);
 
@@ -30,11 +33,20 @@ test("verified ingress routes envelope aliases, preserves MIME bytes, and dedupl
   const connection = await providers.create(actor, "a", {
     direction: "inbound", driver: "cloudflare", name: "Worker", fields: { webhookSecret: secret },
   });
+  const other = await providers.create(actor, "b", {
+    direction: "inbound", driver: "cloudflare", name: "Worker", fields: { webhookSecret: secret },
+  });
   await db.insert(inboxes).values([
     { id: "authorized", organizationId: "a", email: "box@example.com", inboundProviderId: connection.id },
-    { id: "unrelated", organizationId: "b", email: "decoy@example.com" },
+    { id: "unrelated", organizationId: "b", email: "decoy@example.com", inboundProviderId: other.id },
   ]);
-  await db.insert(inboxAliases).values({ id: "alias", inboxId: "authorized", email: "alias@example.com" });
+  await db.insert(inboxAliases).values([
+    { id: "alias", organizationId: "a", inboxId: "authorized", email: "alias@example.com" },
+    { id: "decoy-alias", organizationId: "b", inboxId: "unrelated", email: "alias@example.com" },
+  ]);
+  await expect(db.insert(inboxAliases).values({
+    organizationId: "b", inboxId: "authorized", email: "invalid@example.com",
+  }).execute()).rejects.toThrow();
   const pathname = `/webhooks/inbound/cloudflare/${connection.id}`;
   const raw = "From: sender@example.com\r\nTo: decoy@example.com\r\nSubject: Original\r\nMessage-ID: <test@example.com>\r\n\r\nMime body\r\n";
   const stamp = String(Math.floor(Date.now() / 1000));

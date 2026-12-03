@@ -1,4 +1,4 @@
-import { Readable } from "node:stream";
+import type { Readable } from "node:stream";
 import { attachments, messages, type Db } from "@openagentinbox/db";
 import { nodeReadable } from "@openagentinbox/mail-engine";
 import type { AttachmentStorage } from "@openagentinbox/storage";
@@ -27,9 +27,42 @@ export function storagePath(organizationId: string, inboxId: string, name: strin
 }
 
 export function readStoredObject(storage: AttachmentStorage, key: string): Readable {
-  return Readable.from((async function* () {
-    yield* nodeReadable(await storage.download(key));
-  })(), { objectMode: false });
+  const lifetime = new AbortController();
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  return nodeReadable(new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (!reader) {
+        const body = await storage.download(key, { signal: lifetime.signal });
+        if (lifetime.signal.aborted) {
+          await body.cancel(lifetime.signal.reason);
+          return;
+        }
+        reader = body.getReader();
+      }
+      try {
+        const chunk = await reader.read();
+        if (lifetime.signal.aborted) return;
+        if (chunk.done) {
+          reader.releaseLock();
+          controller.close();
+        } else {
+          controller.enqueue(chunk.value);
+        }
+      } catch (error) {
+        if (!lifetime.signal.aborted) {
+          reader.releaseLock();
+          controller.error(error);
+        }
+      }
+    },
+    cancel(reason) {
+      lifetime.abort(reason);
+      if (reader) {
+        void reader.cancel(reason).catch(() => undefined);
+        reader.releaseLock();
+      }
+    },
+  }, { highWaterMark: 0 }));
 }
 
 export async function discardUnreferenced(context: Pick<MailContext, "db" | "storage">, keys: readonly string[]) {

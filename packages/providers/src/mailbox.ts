@@ -24,6 +24,13 @@ export const smtpCapabilities: OutboundProviderCapabilities = {
   supportsIdempotency: false, supportsTags: false, deliveryTrackingMode: "acceptance_only",
 };
 
+type SmtpRecipientError = { recipient?: string; responseCode?: number };
+
+function smtpRejections(errors: SmtpRecipientError[] | undefined) {
+  return errors?.flatMap(({ recipient, responseCode }) =>
+    recipient && responseCode !== undefined ? [{ recipient, responseCode }] : []);
+}
+
 export function createSmtpProvider(fields: ProviderFields, options: ProviderOptions = {}): OutboundProvider {
   const username = fields.username;
   const password = fields.password;
@@ -67,9 +74,17 @@ export function createSmtpProvider(fields: ProviderFields, options: ProviderOpti
           messageId: result.messageId,
           accepted: result.accepted.map((recipient) => String(recipient)),
           rejected: result.rejected.map((recipient) => String(recipient)),
+          recipientRejections: smtpRejections(result.rejectedErrors),
         };
       } catch (error) {
-        const details = error as { responseCode?: number; code?: string; command?: string };
+        const details = error as {
+          responseCode?: number; code?: string; command?: string;
+          rejected?: string[]; rejectedErrors?: SmtpRecipientError[];
+        };
+        if (details.command === "RCPT TO" && details.rejected?.length) {
+          return { messageId: "", accepted: [], rejected: details.rejected,
+            recipientRejections: smtpRejections(details.rejectedErrors) };
+        }
         const responseCode = details.responseCode;
         const outcome = responseCode && responseCode >= 500 ? "permanent"
           : details.code === "EAUTH" ? "permanent"
@@ -131,21 +146,33 @@ export function createImapProvider(fields: ProviderFields, options: ProviderOpti
         const selected = (matches || []).filter((uid) => uid > previous).sort((a, b) => a - b).slice(0, 20);
         const messages: InboundMessage[] = [];
         let lastUid = previous;
+        let skippedCount = 0;
         let total = 0;
         for (const uid of selected) {
           signal?.throwIfAborted();
+          const metadata = await client.fetchOne(String(uid), { size: true }, { uid: true });
+          if (!metadata) { lastUid = uid; continue; }
+          if ((metadata.size ?? 0) > maxMessageBytes) {
+            lastUid = uid;
+            skippedCount++;
+            continue;
+          }
           const message = await client.fetchOne(String(uid), { source: { maxLength: maxMessageBytes + 1 }, size: true }, { uid: true });
           if (!message) { lastUid = uid; continue; }
-          if (!message.source || (message.size !== undefined && message.size !== message.source.length)
-            || message.source.length > maxMessageBytes) {
-            throw new ValidationError("IMAP message exceeds the byte limit or has no complete source");
+          if ((message.size ?? 0) > maxMessageBytes || (message.source?.length ?? 0) > maxMessageBytes) {
+            lastUid = uid;
+            skippedCount++;
+            continue;
+          }
+          if (!message.source || (message.size ?? metadata.size ?? message.source.length) !== message.source.length) {
+            throw new ProviderError("IMAP did not return the full message source", "temporary");
           }
           if (total + message.source.length > maxMessageBytes) break;
           total += message.source.length;
           messages.push({ key: `imap:${mailbox}:${uidValidity}:${uid}`, raw: message.source, originalRaw: true });
           lastUid = uid;
         }
-        return { messages, cursor: { uidValidity, lastUid } };
+        return { messages, cursor: { uidValidity, lastUid }, skippedCount };
       }, signal);
     },
     async waitForChanges(signal) {

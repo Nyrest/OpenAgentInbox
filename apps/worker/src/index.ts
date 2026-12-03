@@ -1,5 +1,5 @@
 import {
-  ATTACHMENT_EXTRACT_JOB, AttachmentService, AuthzService, MAIL_AUTOMATION_JOB, MAIL_SEND_JOB,
+  ATTACHMENT_EXTRACT_JOB, AttachmentService, AuthzService, ConfigService, MAIL_AUTOMATION_JOB, MAIL_SEND_JOB,
   MessageService, MetricsService, ProviderService, SearchService, SEARCH_BACKFILL_JOB, SEARCH_INDEX_JOB, STORAGE_DELETE_JOB,
   WEBHOOK_DELIVERY_JOB, WebhookDeliveryService,
 } from "@openagentinbox/core";
@@ -8,7 +8,7 @@ import { createOutboundProvider, type ProviderOptions } from "@openagentinbox/pr
 import { createAttachmentStorage } from "@openagentinbox/storage";
 import { createAuth } from "@openagentinbox/web/auth";
 import { createMailboxHandlers, ensureMailboxJobs } from "./mailbox-jobs";
-import { ensurePlatformJobs, WEBHOOK_DISPATCH_JOB } from "./platform-jobs";
+import { createMaintenanceHandlers, ensurePlatformJobs, WEBHOOK_DISPATCH_JOB } from "./platform-jobs";
 import { runJobs, wait, type JobHandler } from "./runner";
 
 const noExternalCredentials = {
@@ -31,11 +31,12 @@ export async function runWorker({ signal: shutdown, dbClient, outboundMailConnec
   try {
     const { db } = client;
     await runMigrations(db);
-    await bootstrapInitialAdmin(db, createAuth(db));
+    const { organizationId } = await bootstrapInitialAdmin(db, createAuth(db));
     const storage = createAttachmentStorage();
     await storage.checkReady();
     const authz = new AuthzService(db, noExternalCredentials);
-    const providers = new ProviderService(db, authz);
+    await new ConfigService(db, authz, { initialOrganizationId: organizationId }).initialize();
+    const providers = new ProviderService(db, authz, { setupOrganizationId: organizationId });
     const messages = new MessageService(db, authz, storage);
     const attachments = new AttachmentService(db, authz, storage);
     const metrics = new MetricsService(db, authz);
@@ -49,7 +50,7 @@ export async function runWorker({ signal: shutdown, dbClient, outboundMailConnec
           settings.driver === "smtp" ? { mailConnection: outboundMailConnection } : undefined);
       }, signal),
       [MAIL_AUTOMATION_JOB]: (job) => messages.processAutomation(job),
-      [ATTACHMENT_EXTRACT_JOB]: (job) => attachments.processExtraction(job),
+      [ATTACHMENT_EXTRACT_JOB]: (job, signal) => attachments.processExtraction(job, signal),
       [STORAGE_DELETE_JOB]: (job) => attachments.processStorageDelete(job),
       "storage.delete": async (job) => {
         if (typeof job.payload.key !== "string") throw new Error("Invalid storage cleanup job");
@@ -96,6 +97,7 @@ export async function runWorker({ signal: shutdown, dbClient, outboundMailConnec
       runJobs(db, workerId, general, shutdown),
       runJobs(db, workerId, createMailboxHandlers(db, providers, messages), shutdown),
       runJobs(db, workerId, background, shutdown),
+      runJobs(db, workerId, createMaintenanceHandlers(db, storage), shutdown),
     ]);
     console.log(JSON.stringify({ event: "worker.stopped" }));
   } finally {

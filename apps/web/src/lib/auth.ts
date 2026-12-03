@@ -2,20 +2,40 @@ import { apiKey } from '@better-auth/api-key'
 import { i18n } from '@better-auth/i18n'
 import { getOAuthProviderApi, oauthProvider, type OAuthOptions } from '@better-auth/oauth-provider'
 import { passkey } from '@better-auth/passkey'
-import { schema, type Db } from '@openagentinbox/db'
+import { oauthClient, oauthConsent, schema, type Db } from '@openagentinbox/db'
 import { LOCALE_COOKIE_NAME } from '@openagentinbox/i18n'
 import { API_KEY_PREFIX, scopeSchema } from '@openagentinbox/shared'
 import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
-import { createAuthEndpoint, isAPIError } from 'better-auth/api'
+import { APIError, createAuthEndpoint, isAPIError } from 'better-auth/api'
 import { admin, lastLoginMethod, organization, twoFactor } from 'better-auth/plugins'
+import { and, eq, isNull } from 'drizzle-orm'
 import { z } from 'zod'
 import { API_KEY_CONFIG_ID, CLIENT_IP_HEADER } from './auth-constants'
+import { useOAuthGrantTransaction, withOAuthGrantLock } from './oauth-grant-transaction.server'
 
 function isOAuthOperator(user?: Record<string, unknown>) {
   if (!user) return false
   const banned = user.banned === true && (!(user.banExpires instanceof Date) || user.banExpires > new Date())
   return !banned && typeof user.role === 'string' && user.role.split(',').includes('admin')
+}
+
+function serializeOAuthGrantEndpoint<Endpoint extends (...args: never[]) => unknown>(db: Db, endpoint: Endpoint): Endpoint {
+  return new Proxy(endpoint, {
+    async apply(target, thisArg, args) {
+      const result = await withOAuthGrantLock(db, async () => {
+        try {
+          return { value: await Reflect.apply(target, thisArg, args) }
+        } catch (error) {
+          // Replay rejection can also revoke previously issued tokens. Keep those writes when returning the OAuth error.
+          if (isAPIError(error)) return { error }
+          throw error
+        }
+      })
+      if ('error' in result) throw result.error
+      return result.value
+    },
+  })
 }
 
 export function createAuth(db: Db, env = process.env) {
@@ -28,6 +48,7 @@ export function createAuth(db: Db, env = process.env) {
     throw new Error('BETTER_AUTH_URL must be an HTTP(S) origin')
   }
   const resource = baseURL.origin
+  const authDb = useOAuthGrantTransaction(db)
   const oauthOptions = {
     loginPage: '/login',
     consentPage: '/oauth/consent',
@@ -39,11 +60,44 @@ export function createAuth(db: Db, env = process.env) {
     allowDynamicClientRegistration: false,
     clientPrivileges: ({ user }) => isOAuthOperator(user),
     resourcePrivileges: ({ user }) => isOAuthOperator(user),
+    async customTokenResponseFields({ grantType, user, verificationValue }) {
+      if (grantType === 'authorization_code' && user && verificationValue) {
+        const clientId = verificationValue.query.client_id
+        const [client] = typeof clientId === 'string'
+          ? await authDb.select({ skipConsent: oauthClient.skipConsent }).from(oauthClient).where(eq(oauthClient.clientId, clientId))
+          : []
+        if (!client?.skipConsent) {
+          const reference = verificationValue.referenceId === undefined
+            ? isNull(oauthConsent.referenceId) : eq(oauthConsent.referenceId, verificationValue.referenceId)
+          const [grant] = typeof clientId === 'string' ? await authDb.select({
+            scopes: oauthConsent.scopes, resources: oauthConsent.resources,
+          }).from(oauthConsent).where(and(eq(oauthConsent.clientId, clientId), eq(oauthConsent.userId, user.id), reference)) : []
+          const scopes = verificationValue.query.scope?.split(' ') ?? []
+          const resources = verificationValue.resource ?? verificationValue.query.resource ?? []
+          if (!grant || !scopes.every((scope) => grant.scopes.includes(scope)) ||
+              ![resources].flat().every((resource) => grant.resources?.includes(resource))) {
+            throw new APIError('BAD_REQUEST', { error: 'invalid_grant', error_description: 'OAuth consent is no longer active' })
+          }
+        }
+      }
+      return {}
+    },
   } satisfies OAuthOptions<readonly string[]>
 
   const organizationPlugin = organization()
   const adminPlugin = admin()
-  const oauthPlugin = oauthProvider(oauthOptions)
+  const oauthProviderPlugin = oauthProvider(oauthOptions)
+  const oauthEndpoints = oauthProviderPlugin.endpoints
+  const oauthPlugin = {
+    ...oauthProviderPlugin,
+    endpoints: {
+      ...oauthEndpoints,
+      oauth2Authorize: serializeOAuthGrantEndpoint(db, oauthEndpoints.oauth2Authorize),
+      oauth2Consent: serializeOAuthGrantEndpoint(db, oauthEndpoints.oauth2Consent),
+      oauth2Continue: serializeOAuthGrantEndpoint(db, oauthEndpoints.oauth2Continue),
+      oauth2Token: serializeOAuthGrantEndpoint(db, oauthEndpoints.oauth2Token),
+    },
+  }
   // Organization commands enter through the core service and its transaction locks.
   const organizationWritePaths = Object.values(organizationPlugin.endpoints)
     .filter((endpoint) => endpoint.options.method !== 'GET')
@@ -67,8 +121,8 @@ export function createAuth(db: Db, env = process.env) {
         log(JSON.stringify({ event: 'better_auth', level }))
       },
     },
-    database: drizzleAdapter(db, { provider: 'pg', schema, transaction: true }),
-    disabledPaths: [...organizationWritePaths, ...adminPaths],
+    database: drizzleAdapter(authDb, { provider: 'pg', schema, transaction: true }),
+    disabledPaths: [...organizationWritePaths, ...adminPaths, oauthPlugin.endpoints.deleteOAuthConsent.path],
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 12,

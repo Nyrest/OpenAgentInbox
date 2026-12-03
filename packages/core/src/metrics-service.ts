@@ -234,11 +234,13 @@ export class MetricsService {
           a.can_report_complaints, a.id as attempt_id,
           coalesce(bool_or(e.status = 'accepted'), false) as accepted,
           coalesce(bool_or(e.status = 'complained'), false) as complained,
+          (a.recipient_addresses is not null or count(e.id) <> 0) as has_recipient_evidence,
           max(e.created_at) as source_updated_at
         from grouped_attempts a inner join recipients r on r.message_id = a.message_id
+          and (a.recipient_addresses is null or r.address = any(a.recipient_addresses))
         left join delivery_events e on e.outbound_attempt_id = a.id and lower(e.recipient_address) = r.address
         group by a.kind, a.key, a.message_id, r.address, a.attempt_number,
-          a.status, a.can_report_complaints, a.id
+          a.status, a.can_report_complaints, a.id, a.recipient_addresses
       ),
       recipient_states as (
         select distinct on (r.kind, r.key, r.message_id, r.address)
@@ -252,10 +254,12 @@ export class MetricsService {
         left join lateral (
           select e.status from delivery_events e
           where e.outbound_attempt_id = r.attempt_id and lower(e.recipient_address) = r.address and e.status <> 'complained'
-          order by (e.status in ('delivered', 'bounced')) desc, e.occurred_at desc, e.created_at desc, e.id desc
+          order by (e.status in ('delivered', 'bounced')) desc, e.occurred_at desc,
+            (e.status <> 'unknown') desc, (e.provider_event_type is not distinct from 'local.retry-abandoned') desc,
+            e.created_at desc, e.id desc
           limit 1
         ) e on true
-        order by r.kind, r.key, r.message_id, r.address, r.attempt_number desc
+        order by r.kind, r.key, r.message_id, r.address, r.has_recipient_evidence desc, r.attempt_number desc
       ),
       recipient_counts as (
         select kind, key, count(*)::int as recipients,

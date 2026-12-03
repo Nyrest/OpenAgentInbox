@@ -1,4 +1,4 @@
-import { asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import type { Db } from "./client";
 import { account, member, organization, user } from "./schema/auth";
 
@@ -61,7 +61,8 @@ export async function bootstrapInitialAdmin(
     const [existingOrganization] = await tx.select({ id: organization.id }).from(organization).limit(1);
     if (existingOrganization) {
       const [membership] = await tx.select({ organizationId: member.organizationId }).from(member)
-        .where(eq(member.userId, userId)).orderBy(asc(member.createdAt)).limit(1);
+        .where(and(eq(member.userId, userId), eq(member.role, "owner")))
+        .orderBy(asc(member.createdAt), asc(member.id)).limit(1);
       return { userId, organizationId: membership?.organizationId ?? null, created: !admin };
     }
 

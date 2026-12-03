@@ -1,11 +1,24 @@
 import type { MessageService, ProviderService } from "@openagentinbox/core";
 import { backgroundJobs, inboxes, providerConnections, syncCursors, type Db } from "@openagentinbox/db";
 import { createInboundProvider } from "@openagentinbox/providers";
-import { and, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import type { JobHandler } from "./runner";
 
 const metricJob = "metrics_reconcile";
 const pollJob = { imap: "imap_idle_manager", pop3: "pop3_poll" } as const;
+const exclusiveAssignment = sql`not exists (
+  select 1 from ${inboxes} as other_inbox
+  where other_inbox.organization_id = ${inboxes.organizationId}
+    and other_inbox.inbound_provider_id = ${inboxes.inboundProviderId}
+    and other_inbox.active and other_inbox.id <> ${inboxes.id}
+)`;
+const recurringJobReset = {
+  status: "pending" as const, attempts: 0, lastError: null, runAt: sql`now()`, updatedAt: sql`now()`,
+};
+const readyToRestart = or(eq(backgroundJobs.status, "completed"), and(
+  eq(backgroundJobs.status, "failed"), lte(backgroundJobs.runAt, sql`now()`),
+  lte(backgroundJobs.updatedAt, sql`now() - interval '1 minute'`),
+));
 
 export async function ensureMailboxJobs(db: Db): Promise<void> {
   const assignments = await db.select({
@@ -18,7 +31,7 @@ export async function ensureMailboxJobs(db: Db): Promise<void> {
     eq(providerConnections.organizationId, inboxes.organizationId),
   )).where(and(
     eq(inboxes.active, true), eq(providerConnections.direction, "inbound"),
-    eq(providerConnections.enabled, true), inArray(providerConnections.driver, ["imap", "pop3"]),
+    eq(providerConnections.enabled, true), inArray(providerConnections.driver, ["imap", "pop3"]), exclusiveAssignment,
   ));
   if (assignments.length) {
     await db.insert(backgroundJobs).values(assignments.map(({ inboxId, organizationId, providerId, driver }) => ({
@@ -28,13 +41,18 @@ export async function ensureMailboxJobs(db: Db): Promise<void> {
       payload: { inboxId, providerId },
     }))).onConflictDoUpdate({
       target: [backgroundJobs.organizationId, backgroundJobs.jobType, backgroundJobs.idempotencyKey],
-      set: { status: "pending", attempts: 0, runAt: sql`now()`, updatedAt: sql`now()` },
-      setWhere: eq(backgroundJobs.status, "completed"),
+      set: recurringJobReset,
+      setWhere: readyToRestart,
     });
   }
   await db.insert(backgroundJobs).values({
     jobType: metricJob, payload: {}, idempotencyKey: "delivery-correlation",
-  }).onConflictDoNothing();
+  }).onConflictDoUpdate({
+    target: [backgroundJobs.jobType, backgroundJobs.idempotencyKey],
+    targetWhere: isNull(backgroundJobs.organizationId),
+    set: recurringJobReset,
+    setWhere: readyToRestart,
+  });
 }
 
 export function createMailboxHandlers(db: Db, providers: ProviderService, messages: MessageService) {
@@ -47,7 +65,7 @@ export function createMailboxHandlers(db: Db, providers: ProviderService, messag
       .where(and(
         eq(inboxes.id, inboxId), eq(inboxes.organizationId, org), eq(inboxes.active, true),
         eq(providerConnections.id, providerId), eq(providerConnections.direction, "inbound"),
-        eq(providerConnections.enabled, true),
+        eq(providerConnections.enabled, true), exclusiveAssignment,
       ));
     if (!assignment) return;
 
@@ -81,6 +99,10 @@ export function createMailboxHandlers(db: Db, providers: ProviderService, messag
         set: { cursor: result.cursor, updatedAt: new Date() },
       });
     });
+    if (result.skippedCount) {
+      console.warn(JSON.stringify({ event: "mailbox.message_limit_exceeded", inboxId, providerId, count: result.skippedCount }));
+      return { repeatAt: new Date(Date.now() + 2000) };
+    }
 
     if (job.jobType === pollJob.imap && adapter.capabilities.supportsIdle && adapter.waitForChanges) {
       const timeout = AbortSignal.timeout(20_000);

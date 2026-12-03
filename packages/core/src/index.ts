@@ -1,6 +1,7 @@
 export * from "./authz";
 export * from "./config";
 export * from "./organizations";
+export * from "./organization-invitation-mail";
 export * from "./preferences";
 export type { ConnectionVerifier, ProviderTarget, ResolvedProviderSettings } from "./provider-settings";
 export * from "./attachment-service";
@@ -21,3 +22,4 @@ export * from "./webhook-delivery";
 export * from "./search-service";
 export * from "./search-input";
 export { SEARCH_INDEX_JOB, SEARCH_BACKFILL_JOB } from "./search-index";
+export { pruneWorkflowHistory } from "./workflow-retention";

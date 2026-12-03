@@ -1,6 +1,6 @@
 import { Readable } from "node:stream";
 import {
-  CreateBucketCommand, DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand,
+  CreateBucketCommand, DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command,
   S3Client, S3ServiceException, type BucketLocationConstraint,
 } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
@@ -8,6 +8,7 @@ import { NotFoundError } from "@openagentinbox/shared";
 import { infrastructureEnvSchema } from "@openagentinbox/shared/infrastructure";
 
 export type AttachmentBody = Readable | ReadableStream<Uint8Array>;
+export const INBOUND_STAGING_PREFIX = "incoming/";
 
 export interface StorageMetadata {
   key: string;
@@ -19,7 +20,7 @@ export interface StorageMetadata {
 
 export interface AttachmentStorage {
   upload(key: string, body: AttachmentBody, options?: { contentType?: string }): Promise<StorageMetadata>;
-  download(key: string): Promise<ReadableStream<Uint8Array>>;
+  download(key: string, options?: { signal?: AbortSignal }): Promise<ReadableStream<Uint8Array>>;
   delete(key: string): Promise<void>;
   headObject(key: string): Promise<StorageMetadata | null>;
   checkReady(): Promise<void>;
@@ -58,7 +59,7 @@ export class S3AttachmentStorage implements AttachmentStorage {
   readonly #bucket: string;
   readonly #region: string;
 
-  constructor(env: NodeJS.ProcessEnv = process.env) {
+  constructor(env: NodeJS.ProcessEnv = process.env, private readonly downloadIdleMs = 30_000) {
     const parsed = storageEnvSchema.safeParse(env);
     if (!parsed.success) {
       const fields = parsed.error.issues.map(({ path }) => path.join("."));
@@ -101,15 +102,81 @@ export class S3AttachmentStorage implements AttachmentStorage {
     }
   }
 
-  async download(key: string): Promise<ReadableStream<Uint8Array>> {
+  async download(key: string, options: { signal?: AbortSignal } = {}): Promise<ReadableStream<Uint8Array>> {
+    const timeout = new AbortController();
+    const signal = options.signal ? AbortSignal.any([timeout.signal, options.signal]) : timeout.signal;
+    const idleError = new DOMException("Object storage download timed out", "TimeoutError");
+    const timer = setTimeout(() => timeout.abort(idleError), this.downloadIdleMs);
+    timer.unref();
     try {
-      const { Body } = await this.#client.send(new GetObjectCommand({ Bucket: this.#bucket, Key: key }));
+      signal.throwIfAborted();
+      const { Body } = await this.#client.send(new GetObjectCommand({ Bucket: this.#bucket, Key: key }), { abortSignal: signal });
       if (!Body) throw new Error("Object storage returned a missing response body");
-      return Body.transformToWebStream();
+      const reader = Body.transformToWebStream().getReader();
+      let finished = false;
+      let onAbort: () => void;
+      const finish = (cancel: boolean, reason?: unknown) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        if (cancel) {
+          void reader.cancel(reason).catch(() => undefined);
+          if (Body instanceof Readable) Body.destroy();
+        }
+        reader.releaseLock();
+      };
+      return new ReadableStream<Uint8Array>({
+        start(controller) {
+          onAbort = () => {
+            controller.error(signal.reason);
+            finish(true, signal.reason);
+          };
+          if (signal.aborted) onAbort();
+          else signal.addEventListener("abort", onAbort, { once: true });
+        },
+        async pull(controller) {
+          try {
+            const result = await reader.read();
+            if (finished) return;
+            if (result.done) {
+              finish(false);
+              controller.close();
+            } else {
+              timer.refresh();
+              controller.enqueue(result.value);
+            }
+          } catch (error) {
+            if (finished) return;
+            finish(true, error);
+            controller.error(error);
+          }
+        },
+        cancel(reason) { finish(true, reason); },
+      });
     } catch (error) {
+      clearTimeout(timer);
+      signal.throwIfAborted();
       if (isMissingObject(error)) throw new NotFoundError("Object unavailable");
       throw error;
     }
+  }
+
+  async deleteExpiredInboundStaging(cutoff: Date, startAfter?: string, signal?: AbortSignal): Promise<{ next?: string; failures: number }> {
+    const page = await this.#client.send(new ListObjectsV2Command({
+      Bucket: this.#bucket, Prefix: INBOUND_STAGING_PREFIX, MaxKeys: 100, StartAfter: startAfter,
+    }), { abortSignal: signal });
+    const expired = (page.Contents ?? []).flatMap(({ Key, LastModified }) =>
+      Key?.startsWith(INBOUND_STAGING_PREFIX) && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.eml$/.test(Key.slice(INBOUND_STAGING_PREFIX.length))
+        && LastModified && LastModified < cutoff ? [{ Key }] : []);
+    const deleted = expired.length
+      ? await this.#client.send(new DeleteObjectsCommand({
+        Bucket: this.#bucket, Delete: { Objects: expired, Quiet: true },
+      }), { abortSignal: signal })
+      : undefined;
+    const next = page.IsTruncated ? page.Contents?.at(-1)?.Key : undefined;
+    if (page.IsTruncated && (!next || next === startAfter)) throw new Error("Object storage returned an invalid page");
+    return { next, failures: deleted?.Errors?.length ?? 0 };
   }
 
   async delete(key: string): Promise<void> {

@@ -17,8 +17,10 @@ export const inboxes = pgTable("inboxes", {
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, (table) => [
-  uniqueIndex("inbox_email_unique").on(sql`lower(${table.email})`),
+  uniqueIndex("inbox_org_email_unique").on(table.organizationId, sql`lower(${table.email})`),
   unique("inbox_org_id_unique").on(table.organizationId, table.id),
+  index("inbox_active_inbound_provider_idx").on(table.organizationId, table.inboundProviderId)
+    .where(sql`${table.active} and ${table.inboundProviderId} is not null`),
   foreignKey({
     name: "inbox_org_domain_fk",
     columns: [table.organizationId, table.domainId],
@@ -51,12 +53,18 @@ export const inboxMembers = pgTable("inbox_members", {
 
 export const inboxAliases = pgTable("inbox_aliases", {
   id: entityId(),
-  inboxId: text("inbox_id").notNull().references(() => inboxes.id, { onDelete: "cascade" }),
+  organizationId: text("organization_id").notNull(),
+  inboxId: text("inbox_id").notNull(),
   email: text("email").notNull(),
   active: boolean("active").notNull().default(true),
   createdAt: createdAt(),
 }, (table) => [
-  uniqueIndex("inbox_alias_email_unique").on(sql`lower(${table.email})`),
+  foreignKey({
+    name: "inbox_alias_org_inbox_fk",
+    columns: [table.organizationId, table.inboxId],
+    foreignColumns: [inboxes.organizationId, inboxes.id],
+  }).onDelete("cascade"),
+  uniqueIndex("inbox_alias_org_email_unique").on(table.organizationId, sql`lower(${table.email})`),
   index("inbox_alias_inbox_idx").on(table.inboxId),
 ]);
 

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  attachments, backgroundJobs, deliveryEvents, drafts, inboxAccessRules, inboxes, messageRecipients, messages, outboundAttempts,
+  attachments, backgroundJobs, deliveryEvents, drafts, inboxAccessRules, inboxes, messageRecipients, messages, outboundAttempts, outboundSendReceipts,
   outboxEvents, providerConnections, scheduledMessages, threads,
 } from "@openagentinbox/db";
 import { composeMime, limitMimeSource, normalizeSubject, sanitizeEmailHtml, type MailAddress } from "@openagentinbox/mail-engine";
@@ -49,24 +49,29 @@ function jobKey(inboxId: string, idempotencyKey: string) {
   return `${inboxId.length}:${inboxId}:${idempotencyKey}`;
 }
 
-function priorReceipt(job: MailJob, fingerprint: string): QueueReceipt {
-  if (job.payload.fingerprint !== fingerprint || typeof job.payload.messageId !== "string") {
+function priorReceipt(jobId: string, receipt: { fingerprint?: unknown; messageId?: unknown; scheduledId?: unknown }, fingerprint: string): QueueReceipt {
+  if (receipt.fingerprint !== fingerprint || typeof receipt.messageId !== "string") {
     throw new ConflictError("Idempotency key already belongs to a different message request");
   }
   return {
-    messageId: job.payload.messageId, jobId: job.id,
-    scheduledId: typeof job.payload.scheduledId === "string" ? job.payload.scheduledId : null, duplicate: true,
+    messageId: receipt.messageId, jobId,
+    scheduledId: typeof receipt.scheduledId === "string" ? receipt.scheduledId : null, duplicate: true,
   };
 }
 
 export async function findQueueReceipt(
   db: Pick<MailTransaction, "select">, organizationId: string, inboxId: string, idempotencyKey: string, fingerprint: string,
 ): Promise<QueueReceipt | null> {
+  const key = jobKey(inboxId, idempotencyKey);
   const [job] = await db.select().from(backgroundJobs).where(and(
     eq(backgroundJobs.organizationId, organizationId), eq(backgroundJobs.jobType, MAIL_SEND_JOB),
-    eq(backgroundJobs.idempotencyKey, jobKey(inboxId, idempotencyKey)),
+    eq(backgroundJobs.idempotencyKey, key),
   ));
-  return job ? priorReceipt(job, fingerprint) : null;
+  if (job) return priorReceipt(job.id, job.payload, fingerprint);
+  const [receipt] = await db.select().from(outboundSendReceipts).where(and(
+    eq(outboundSendReceipts.organizationId, organizationId), eq(outboundSendReceipts.idempotencyKey, key),
+  ));
+  return receipt ? priorReceipt(receipt.jobId, receipt, fingerprint) : null;
 }
 
 function recipientRows(mail: OutgoingMail): Recipient[] {
@@ -111,10 +116,8 @@ export async function queueOutbound(
   const [inbox] = await db.select().from(inboxes).where(eq(inboxes.id, mail.inboxId));
   if (!inbox || (!actor && expectedOrganizationId !== inbox.organizationId)) throw new NotFoundError();
   const key = jobKey(mail.inboxId, mail.idempotencyKey);
-  const jobScope = and(eq(backgroundJobs.organizationId, inbox.organizationId), eq(backgroundJobs.jobType, MAIL_SEND_JOB),
-    eq(backgroundJobs.idempotencyKey, key));
-  const [previous] = await db.select().from(backgroundJobs).where(jobScope);
-  if (previous) return priorReceipt(previous, mail.fingerprint);
+  const previous = await findQueueReceipt(db, inbox.organizationId, inbox.id, mail.idempotencyKey, mail.fingerprint);
+  if (previous) return previous;
   if (!inbox.active || !inbox.outboundProviderId) throw new ConflictError("The inbox has no active outbound provider");
   const recipients = recipientRows(mail);
   await requireAllowedRecipients(db, mail.inboxId, mail.mode, recipients);
@@ -168,8 +171,8 @@ export async function queueOutbound(
       const [current] = await tx.select().from(inboxes).where(eq(inboxes.id, inbox.id)).for("update");
       if (!current || current.organizationId !== inbox.organizationId) throw new NotFoundError();
       if (actor) await authz.requireInbox(actor, inbox.id, "send", "messages:send", tx);
-      const [existing] = await tx.select().from(backgroundJobs).where(jobScope);
-      if (existing) return priorReceipt(existing, mail.fingerprint);
+      const existing = await findQueueReceipt(tx, inbox.organizationId, inbox.id, mail.idempotencyKey, mail.fingerprint);
+      if (existing) return existing;
       if (!current.active || !current.outboundProviderId || current.outboundProviderId !== inbox.outboundProviderId) {
         throw new ConflictError("The inbox outbound provider changed");
       }
@@ -275,19 +278,39 @@ type SubmissionOutcome = {
   status: "accepted" | "deferred" | "failed" | "unknown";
   providerMessageId?: string;
   responseCode?: string;
-  events: Array<{ email: string; status: DeliveryStatus }>;
+  events: Array<{ email: string; status: DeliveryStatus; responseCode?: number }>;
   providerEvents?: DeliveryEvent[];
 };
 
 function normalizeSubmission(result: OutboundSubmission, recipients: string[]): SubmissionOutcome {
   const accepted = new Set(result.accepted?.map((email) => email.toLowerCase()));
   const rejected = new Set(result.rejected?.map((email) => email.toLowerCase()));
-  const events = recipients.map((email): { email: string; status: DeliveryStatus } => ({
-    email, status: accepted.has(email.toLowerCase()) ? "accepted" : rejected.has(email.toLowerCase()) ? "failed" : "unknown",
-  }));
-  const hasAcceptance = events.some(({ status }) => status === "accepted");
-  const status = hasAcceptance ? "accepted" : events.every((event) => event.status === "failed") ? "failed" : "unknown";
+  const codes = new Map(result.recipientRejections?.map(({ recipient, responseCode }) => [recipient.toLowerCase(), responseCode]));
+  const events = recipients.map((email): SubmissionOutcome["events"][number] => {
+    const address = email.toLowerCase();
+    const responseCode = codes.get(address);
+    const status = accepted.has(address) ? "accepted" : responseCode && responseCode >= 400 && responseCode < 500 ? "deferred"
+      : rejected.has(address) || (responseCode !== undefined && responseCode >= 500) ? "failed" : "unknown";
+    return { email, status, responseCode };
+  });
+  const status = events.some((event) => event.status === "accepted") ? "accepted"
+    : events.some((event) => event.status === "deferred") ? "deferred"
+    : events.some((event) => event.status === "unknown") ? "unknown" : "failed";
   return { status, providerMessageId: result.messageId || undefined, events, providerEvents: result.events };
+}
+
+async function deferredRecipients(tx: MailTransaction, attemptId: string) {
+  const rows = await tx.select({ email: deliveryEvents.recipientAddress }).from(deliveryEvents).where(and(
+    eq(deliveryEvents.outboundAttemptId, attemptId), eq(deliveryEvents.providerEventType, "local.submission"),
+    eq(deliveryEvents.status, "deferred"),
+  ));
+  return new Set(rows.flatMap(({ email }) => email ? [email.toLowerCase()] : []));
+}
+
+async function previouslyAccepted(tx: MailTransaction, messageId: string) {
+  const [accepted] = await tx.select({ id: outboundAttempts.id }).from(outboundAttempts)
+    .where(and(eq(outboundAttempts.messageId, messageId), eq(outboundAttempts.status, "accepted"))).limit(1);
+  return !!accepted;
 }
 
 function transportAddress(email: string, name: string | null): string {
@@ -300,6 +323,7 @@ async function completeSubmission(
   const now = new Date();
   const [active] = await tx.select({ id: messages.id }).from(messages).where(eq(messages.id, message.id)).for("update");
   if (!active) return;
+  const alreadyAccepted = await previouslyAccepted(tx, message.id);
   if (outcome.providerMessageId) await lockProviderMessage(tx, attempt.providerConnectionId, outcome.providerMessageId);
   const [updated] = await tx.update(outboundAttempts).set({
     status: outcome.status, providerMessageId: outcome.providerMessageId,
@@ -308,8 +332,10 @@ async function completeSubmission(
   }).where(and(eq(outboundAttempts.id, attempt.id), inArray(outboundAttempts.status, ["pending", "unknown"]))).returning();
   if (!updated) return;
   if (outcome.events.length) {
-    await tx.insert(deliveryEvents).values(outcome.events.map(({ email, status }) => submissionEvent(updated, email, status, now)))
-      .onConflictDoNothing();
+    await tx.insert(deliveryEvents).values(outcome.events.map(({ email, status, responseCode }) => ({
+      ...submissionEvent(updated, email, status, now),
+      ...(responseCode !== undefined ? { payload: { responseCode } } : {}),
+    }))).onConflictDoNothing();
   }
   if (updated.providerMessageId) {
     const matches = await tx.select({ id: outboundAttempts.id }).from(outboundAttempts).where(and(
@@ -326,28 +352,38 @@ async function completeSubmission(
       metadata: { messageId: message.id, deliveryEventIds: [event.id] },
     })));
   }
-  const messageStatus = outcome.status === "accepted" ? "sent" : retry ? "queued" : outcome.status === "unknown" ? "unknown" : "failed";
+  const messageStatus = retry ? "queued" : alreadyAccepted || outcome.status === "accepted" ? "sent"
+    : outcome.status === "unknown" ? "unknown" : "failed";
   await tx.update(messages).set({ status: messageStatus, updatedAt: now }).where(eq(messages.id, message.id));
   if (scheduledId) {
     const status = messageStatus === "sent" ? "sent" : retry ? "queued" : "failed";
     await tx.update(scheduledMessages).set({ status, updatedAt: now })
       .where(and(eq(scheduledMessages.id, scheduledId), eq(scheduledMessages.messageId, message.id)));
   }
-  await tx.insert(outboxEvents).values({
-    organizationId: message.organizationId, inboxId: message.inboxId,
-    eventType: outcome.status === "accepted" ? "message.sent" : `submission.${outcome.status}`,
-    metadata: { messageId: message.id, attemptId: attempt.id, status: outcome.status },
-  });
+  if (outcome.status !== "accepted" || !alreadyAccepted) {
+    await tx.insert(outboxEvents).values({
+      organizationId: message.organizationId, inboxId: message.inboxId,
+      eventType: outcome.status === "accepted" ? "message.sent" : `submission.${outcome.status}`,
+      metadata: { messageId: message.id, attemptId: attempt.id, status: outcome.status },
+    });
+  }
 }
 
-async function failUnsubmitted(tx: MailTransaction, message: Message, scheduledId: string | null, status: "failed" | "unknown") {
+async function failUnsubmitted(tx: MailTransaction, message: Message, scheduledId: string | null, priorAttempt?: OutboundAttempt) {
   const updatedAt = new Date();
-  await tx.update(messages).set({ status, updatedAt }).where(eq(messages.id, message.id));
-  if (scheduledId) await tx.update(scheduledMessages).set({ status: "failed", updatedAt })
+  const accepted = await previouslyAccepted(tx, message.id);
+  if (priorAttempt) {
+    const deferred = await deferredRecipients(tx, priorAttempt.id);
+    if (deferred.size) await tx.insert(deliveryEvents).values(Array.from(deferred, (email) => ({
+      ...submissionEvent(priorAttempt, email, "failed", updatedAt), providerEventType: "local.retry-abandoned",
+    }))).onConflictDoNothing();
+  }
+  await tx.update(messages).set({ status: accepted ? "sent" : "failed", updatedAt }).where(eq(messages.id, message.id));
+  if (scheduledId) await tx.update(scheduledMessages).set({ status: accepted ? "sent" : "failed", updatedAt })
     .where(and(eq(scheduledMessages.id, scheduledId), eq(scheduledMessages.messageId, message.id)));
   await tx.insert(outboxEvents).values({
-    organizationId: message.organizationId, inboxId: message.inboxId, eventType: `submission.${status}`,
-    metadata: { messageId: message.id, status },
+    organizationId: message.organizationId, inboxId: message.inboxId, eventType: "submission.failed",
+    metadata: { messageId: message.id, status: "failed" },
   });
 }
 
@@ -369,10 +405,14 @@ export async function processOutboundJob(
     const [message] = await tx.select().from(messages).where(and(eq(messages.id, messageId),
       eq(messages.organizationId, job.organizationId!), eq(messages.direction, "outbound"))).for("update");
     if (!message || (message.status !== "queued" && message.status !== "sending")) return null;
-    const rows = await tx.select().from(messageRecipients).where(eq(messageRecipients.messageId, message.id))
+    const allRecipients = await tx.select().from(messageRecipients).where(eq(messageRecipients.messageId, message.id))
       .orderBy(messageRecipients.position);
-    const [previous] = await tx.select().from(outboundAttempts).where(eq(outboundAttempts.messageId, message.id))
-      .orderBy(desc(outboundAttempts.attemptNumber)).limit(1);
+    const [previous, beforePending] = await tx.select().from(outboundAttempts).where(eq(outboundAttempts.messageId, message.id))
+      .orderBy(desc(outboundAttempts.attemptNumber)).limit(2);
+    const preceding = previous?.status === "pending" ? beforePending : previous;
+    const attempted = previous?.status === "pending" ? previous.recipientAddresses : null;
+    const scope = attempted ? new Set(attempted) : preceding ? await deferredRecipients(tx, preceding.id) : null;
+    const rows = scope ? allRecipients.filter(({ email }) => scope.has(email.toLowerCase())) : allRecipients;
     if (previous?.status === "pending") {
       await completeSubmission(tx, previous, message, scheduledId, {
         status: "unknown", events: rows.map(({ email }) => ({ email, status: "unknown" })),
@@ -390,12 +430,13 @@ export async function processOutboundJob(
       await requireAllowedRecipients(tx, message.inboxId, mode, rows);
     } catch (error) {
       if (!(error instanceof ForbiddenError)) throw error;
-      await failUnsubmitted(tx, message, scheduledId, "failed");
+      await failUnsubmitted(tx, message, scheduledId, previous);
       return null;
     }
     const [attempt] = await tx.insert(outboundAttempts).values({
       organizationId: message.organizationId, inboxId: message.inboxId, messageId, providerConnectionId,
       attemptNumber: (previous?.attemptNumber ?? 0) + 1, idempotencyKey: job.idempotencyKey ?? job.id,
+      recipientAddresses: rows.map(({ email }) => email.toLowerCase()),
     }).returning();
     if (!attempt || !provider) throw new Error("Outbound attempt could not be recorded");
     await tx.update(messages).set({ status: "sending", updatedAt: new Date() }).where(eq(messages.id, message.id));
@@ -449,8 +490,20 @@ export async function processOutboundJob(
   } finally {
     for (const source of opened) source.destroy();
   }
-  const retry = outcome.status === "deferred" && job.attempts < job.maxAttempts;
-  await db.transaction((tx) => completeSubmission(tx, attempt, message, scheduledId, outcome, retry));
+  const retry = await db.transaction(async (tx) => {
+    // Preserve late provider evidence while allowing only the current lease to requeue recipients.
+    const [owned] = await tx.select({ id: backgroundJobs.id }).from(backgroundJobs).where(and(
+      eq(backgroundJobs.id, job.id), eq(backgroundJobs.lockToken, job.lockToken!),
+      eq(backgroundJobs.status, "running"), gt(backgroundJobs.leaseExpiresAt, sql`now()`),
+    )).for("update");
+    const retry = !!owned && job.attempts < job.maxAttempts && outcome.events.some(({ status }) => status === "deferred");
+    if (!retry) {
+      outcome.events = outcome.events.map((event) => event.status === "deferred" ? { ...event, status: "failed" } : event);
+      if (outcome.status === "deferred") outcome.status = outcome.events.some(({ status }) => status === "unknown") ? "unknown" : "failed";
+    }
+    await completeSubmission(tx, attempt, message, scheduledId, outcome, retry);
+    return retry;
+  });
   if (outcome.providerEvents?.length) await recordDeliveryEvents(context, provider.id, outcome.providerEvents);
   return retry ? { retryAt: new Date(Date.now() + 30_000 * 2 ** Math.min(job.attempts - 1, 8)) } : {};
 }
@@ -466,15 +519,18 @@ export async function reconcileFailedOutboundJobs(context: MailContext): Promise
       const [locked] = await tx.select().from(messages).where(and(eq(messages.id, message.id),
         inArray(messages.status, ["sending", "queued"]))).for("update");
       if (!locked) return;
-      const [attempt] = await tx.select().from(outboundAttempts).where(and(eq(outboundAttempts.messageId, message.id),
-        eq(outboundAttempts.status, "pending"))).limit(1);
+      const [attempt, preceding] = await tx.select().from(outboundAttempts).where(eq(outboundAttempts.messageId, message.id))
+        .orderBy(desc(outboundAttempts.attemptNumber)).limit(2);
       const scheduledId = typeof job.payload.scheduledId === "string" ? job.payload.scheduledId : null;
-      if (!attempt) {
-        await failUnsubmitted(tx, locked, scheduledId, "failed");
+      if (attempt?.status !== "pending") {
+        await failUnsubmitted(tx, locked, scheduledId, attempt);
         return;
       }
-      const rows = await tx.select({ email: messageRecipients.email }).from(messageRecipients)
+      const scope = attempt.recipientAddresses ? new Set(attempt.recipientAddresses)
+        : preceding ? await deferredRecipients(tx, preceding.id) : null;
+      const allRecipients = await tx.select({ email: messageRecipients.email }).from(messageRecipients)
         .where(eq(messageRecipients.messageId, message.id));
+      const rows = scope ? allRecipients.filter(({ email }) => scope.has(email.toLowerCase())) : allRecipients;
       await completeSubmission(tx, attempt, locked, scheduledId, {
         status: "unknown", events: rows.map(({ email }) => ({ email, status: "unknown" })),
       });
