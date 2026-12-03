@@ -1,0 +1,80 @@
+# Self-hosting OpenAgentInbox
+
+Phase 1 starts the web and worker processes, applies the PostgreSQL migrations, bootstraps the initial administrator, and checks object storage. The web app exposes Better Auth at `/api/auth/*` and readiness at `/api/health`. Provider settings and setup progress can be stored through authenticated Server Functions. Mail adapter execution and the finished setup UI arrive in later phases.
+
+## Run the included stack
+
+Use Docker Engine with the Compose plugin and an environment capable of building Linux containers. Copy `.env.example` to `.env` in the repository root. Replace the sample values before starting the stack.
+
+- Set `POSTGRES_PASSWORD` to a random password and put the same password in `DATABASE_URL`. Generate a hex password to avoid URL escaping. If you choose another format, percent-encode characters that have a special meaning in URLs.
+- Set `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` to credentials unique to this deployment. Compose passes them to RustFS and uses them to create `S3_BUCKET`.
+- Generate independent random values for `APP_ENCRYPTION_KEY` and `BETTER_AUTH_SECRET`. Run the command below twice and use a different result for each variable.
+- Set `ADMIN_EMAIL`, `ADMIN_NAME`, and a strong unique `ADMIN_PASSWORD` for the first startup.
+- Set `BETTER_AUTH_URL` to the public origin. The example uses `http://localhost:3000`. Use the HTTPS origin when deploying behind a TLS reverse proxy.
+
+```sh
+bun -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+Store `APP_ENCRYPTION_KEY` with your deployment secrets and keep a secure backup. It protects WebUI-managed settings stored in the database and must remain the same across web and worker instances and database restores. Preserve the Better Auth secret across web instances. Keep `.env` out of version control.
+
+```sh
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps
+curl -fsS http://localhost:3000/api/health
+```
+
+The web app binds to loopback by default, as do the RustFS S3 and console ports at `9000` and `9001`. Keep the storage console on a private interface. Publish the web app through a TLS reverse proxy or set `WEB_BIND_ADDRESS` and `WEB_PORT` for your deployment. Compose keeps ParadeDB and RustFS data in separate named volumes.
+
+## PostgreSQL
+
+The bundled database uses ParadeDB. Inside Compose its connection hostname is `db`. Web and worker read the connection string exclusively from `DATABASE_URL`.
+
+```dotenv
+DATABASE_URL=postgresql://openagentinbox:<encoded-password>@db:5432/openagentinbox
+```
+
+For a managed PostgreSQL service, set the same variable to the managed endpoint and apply the service's TLS settings. Supply a database role with permission to create the application's tables and indexes. Migrations attempt to enable `pg_search` and `vector` when available and retain PostgreSQL `tsvector` support if they are unavailable. For additional operations guidance, see [ParadeDB's official image](https://hub.docker.com/r/paradedb/paradedb/).
+
+To apply migrations from a Bun checkout, set `DATABASE_URL` to an endpoint the host can reach, then run `bun run db:migrate`. The default Compose database listens on its internal network. To run the migration command against the bundled database, use `docker compose exec web bun run db:migrate`. Back up PostgreSQL before upgrades and retain the encryption key for restores.
+
+## S3-compatible object storage
+
+The default RustFS configuration uses the following server environment. Compose creates the bucket before web and worker start.
+
+```dotenv
+S3_ENDPOINT=http://rustfs:9000
+S3_REGION=us-east-1
+S3_BUCKET=openagentinbox-attachments
+S3_ACCESS_KEY_ID=<access-key>
+S3_SECRET_ACCESS_KEY=<secret-key>
+S3_FORCE_PATH_STYLE=true
+```
+
+With an external storage service, provision the bucket and configure the web and worker environment directly. Set `S3_ENDPOINT` to the service URL for an S3-compatible endpoint. Omit it for AWS S3 and set `S3_REGION` to the bucket region. Set `S3_FORCE_PATH_STYLE` according to how the endpoint addresses buckets. Grant bucket-readiness access and object upload, download, delete, and multipart upload permissions for the application bucket. Retain the storage bucket alongside PostgreSQL when backing up the instance. See the [RustFS Docker deployment guide](https://docs.rustfs.com/en/installation/container/docker).
+
+To check storage readiness, use `/api/health` on the web app. If it returns `503`, check the database and storage containers, confirm the bucket initialization completed, and confirm that the credentials can access the bucket.
+
+## Administrator and provider setup
+
+Web and worker both run migrations and the administrator bootstrap during startup. On a fresh database, bootstrap creates the platform administrator and an initial organization. Subsequent starts preserve the existing account and organization. To change the account password after bootstrap, use the account flow. Changing `ADMIN_PASSWORD` in the environment alone leaves the existing credentials in place.
+
+Self-service email signup defaults to disabled. Set `AUTH_ALLOW_SIGNUP=true` if you want to permit it. Use `AUTH_ENABLE_TWO_FACTOR=true` or `AUTH_ENABLE_PASSKEY=true` to expose the corresponding Better Auth endpoints. Passkeys on a public deployment require an HTTPS origin.
+
+Optional provider settings supplied in the environment take precedence over stored settings and lock matching fields. Use `INBOUND_PROVIDER`, `OUTBOUND_PROVIDER`, `EMBEDDING_PROVIDER`, and `RERANKER_PROVIDER` to select an explicit driver when more than one driver is configured. The [environment example](../.env.example) includes SMTP, IMAP, embedding, and reranker inputs. Fully configured environment steps are marked complete. Connection tests require a registered provider verification hook.
+
+Organization invitations can be created and redeemed by a session with a verified matching email address. Invitation delivery and an email-verification sender will be connected to the mail engine in a later stage. The OAuth provider can issue and verify PKCE access tokens for provisioned clients. The login and consent routes are scaffolds for the later browser experience.
+
+## Development checks
+
+```sh
+bun install --frozen-lockfile
+bun run typecheck
+bun test
+bun run i18n:check
+bun run build
+docker compose --env-file .env.example config --no-env-resolution --quiet
+```
+
+The automated integration suite uses PGlite and in-memory attachment storage. For local development with real services, set `DATABASE_URL` and `S3_ENDPOINT` to addresses reachable from the host and run `bun run dev`.

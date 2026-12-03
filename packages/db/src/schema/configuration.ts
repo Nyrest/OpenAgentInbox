@@ -1,0 +1,81 @@
+import { sql } from "drizzle-orm";
+import { boolean, check, index, jsonb, pgEnum, pgTable, text, unique, uniqueIndex } from "drizzle-orm/pg-core";
+import { organization } from "./auth";
+import { createdAt, entityId, time, updatedAt, type JsonObject } from "./common";
+
+export const platformSettings = pgTable("platform_settings", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").$type<{ encrypted: string }>().notNull(),
+  updatedAt: updatedAt(),
+}, (table) => [
+  check("platform_settings_allowed_key", sql`upper(${table.key}) <> 'DATABASE_URL' and left(upper(${table.key}), 3) <> 'S3_'`),
+]);
+
+export const setupState = pgTable("setup_state", {
+  id: text("id").primaryKey(),
+  steps: jsonb("steps").$type<Record<string, "completed" | "skipped">>().default({}).notNull(),
+  updatedAt: updatedAt(),
+});
+
+export const providerDirection = pgEnum("provider_direction", ["inbound", "outbound"]);
+export const providerHealth = pgEnum("provider_health", ["unknown", "healthy", "unhealthy"]);
+
+export const providerConnections = pgTable("provider_connections", {
+  id: entityId(),
+  organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+  direction: providerDirection("direction").notNull(),
+  driver: text("driver").notNull(),
+  name: text("name").notNull(),
+  encryptedConfig: jsonb("encrypted_config").$type<{ encrypted: string }>().notNull(),
+  capabilities: jsonb("capabilities").$type<JsonObject>().default({}).notNull(),
+  enabled: boolean("enabled").default(true).notNull(),
+  health: providerHealth("health").default("unknown").notNull(),
+  lastHealthCheckAt: time("last_health_check_at"),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (table) => [
+  unique("provider_org_id_unique").on(table.organizationId, table.id),
+  unique("provider_org_direction_name_unique").on(table.organizationId, table.direction, table.name),
+]);
+
+export const domainStatus = pgEnum("domain_status", ["pending", "verified", "failed"]);
+
+export const domains = pgTable("domains", {
+  id: entityId(),
+  organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  status: domainStatus("status").notNull().default("pending"),
+  cloudflareZoneId: text("cloudflare_zone_id"),
+  lastVerifiedAt: time("last_verified_at"),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (table) => [
+  uniqueIndex("domains_name_unique").on(sql`lower(${table.name})`),
+  unique("domains_org_id_unique").on(table.organizationId, table.id),
+]);
+
+export const domainDnsRecords = pgTable("domain_dns_records", {
+  id: entityId(),
+  domainId: text("domain_id").notNull().references(() => domains.id, { onDelete: "cascade" }),
+  type: text("type").notNull(),
+  name: text("name").notNull(),
+  value: text("value").notNull(),
+  status: domainStatus("status").notNull().default("pending"),
+  details: jsonb("details").$type<JsonObject>().default({}).notNull(),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (table) => [unique("domain_dns_record_unique").on(table.domainId, table.type, table.name, table.value)]);
+
+export const aiProviderKind = pgEnum("ai_provider_kind", ["embedding", "reranker"]);
+
+export const aiProviderConfigs = pgTable("ai_provider_configs", {
+  id: entityId(),
+  kind: aiProviderKind("kind").notNull(),
+  driver: text("driver").notNull(),
+  model: text("model").notNull(),
+  endpoint: text("endpoint").notNull(),
+  encryptedConfig: jsonb("encrypted_config").$type<{ encrypted: string }>().notNull(),
+  enabled: boolean("enabled").default(false).notNull(),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (table) => [uniqueIndex("ai_provider_enabled_kind_unique").on(table.kind).where(sql`${table.enabled}`)]);

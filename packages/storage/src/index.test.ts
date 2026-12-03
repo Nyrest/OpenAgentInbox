@@ -1,0 +1,103 @@
+import { expect, test } from "bun:test";
+import { Readable } from "node:stream";
+import { NotFoundError } from "@openagentinbox/shared";
+import { createAttachmentStorage, MemoryStreamingStorage } from "./index";
+
+test("streams chunks independently, returns metadata and supports idempotent deletion", async () => {
+  const storage = new MemoryStreamingStorage();
+  const pieces = [Uint8Array.of(1, 2), Uint8Array.of(3), Uint8Array.of(4, 5, 6)];
+  let next = 0;
+  const upload = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      const chunk = pieces[next++];
+      if (chunk) controller.enqueue(chunk);
+      else controller.close();
+    },
+  });
+  await expect(storage.checkReady()).resolves.toBeUndefined();
+  const metadata = await storage.upload("test", upload, { contentType: "application/octet-stream" });
+  expect(metadata).toMatchObject({ key: "test", sizeBytes: 6, contentType: "application/octet-stream" });
+  expect(await storage.headObject("test")).toEqual(metadata);
+  const download = (await storage.download("test")).getReader();
+  for (const chunk of pieces) expect((await download.read()).value).toEqual(chunk);
+  expect((await download.read()).done).toBe(true);
+  await storage.delete("test");
+  await storage.delete("test");
+  expect(await storage.headObject("test")).toBeNull();
+  await expect(storage.download("test")).rejects.toBeInstanceOf(NotFoundError);
+});
+
+test("accepts Node streams and retains the previous value on a failed upload", async () => {
+  const storage = new MemoryStreamingStorage();
+  await storage.upload("test", Readable.from([Buffer.from("old")]));
+  const upload = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(Uint8Array.of(1));
+      controller.error(new Error("Source failed"));
+    },
+  });
+  await expect(storage.upload("test", upload)).rejects.toThrow("Source failed");
+  expect(await new Response(await storage.download("test")).text()).toBe("old");
+});
+
+test("initializes the bucket idempotently and starts multipart upload before consuming the full stream", async () => {
+  const mib = 1024 * 1024;
+  const total = 33;
+  let produced = 0;
+  let producedAtFirstPart = total;
+  let bucketCreates = 0;
+  const parts: number[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const { pathname, searchParams } = new URL(request.url);
+      if (pathname === "/attachments/") {
+        if (request.method === "HEAD") return new Response(null, { status: bucketCreates ? 200 : 404 });
+        if (request.method === "PUT") {
+          bucketCreates++;
+          return new Response(null, { status: 200 });
+        }
+      }
+      if (pathname === "/attachments/large") {
+        if (searchParams.has("uploads")) {
+          return new Response("<InitiateMultipartUploadResult><UploadId>stream-test</UploadId></InitiateMultipartUploadResult>");
+        }
+        if (request.method === "PUT" && searchParams.has("partNumber")) {
+          producedAtFirstPart = Math.min(producedAtFirstPart, produced);
+          parts.push((await request.arrayBuffer()).byteLength / mib);
+          return new Response(null, { headers: { etag: '"part-etag"' } });
+        }
+        if (request.method === "POST" && searchParams.has("uploadId")) {
+          return new Response('<CompleteMultipartUploadResult><ETag>"uploaded"</ETag></CompleteMultipartUploadResult>');
+        }
+      }
+      return new Response(null, { status: 400 });
+    },
+  });
+  try {
+    const storage = createAttachmentStorage({
+      S3_ENDPOINT: server.url.origin, S3_REGION: "us-east-1", S3_BUCKET: "attachments",
+      S3_ACCESS_KEY_ID: "test-access", S3_SECRET_ACCESS_KEY: "test-secret", S3_FORCE_PATH_STYLE: "true",
+    });
+    await storage.ensureBucket();
+    await storage.ensureBucket();
+    expect(bucketCreates).toBe(1);
+
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (produced === total) controller.close();
+        else {
+          produced++;
+          controller.enqueue(new Uint8Array(mib));
+        }
+      },
+    });
+    const metadata = await storage.upload("large", stream);
+    expect(metadata.sizeBytes).toBe(total * mib);
+    expect(parts.sort((a, b) => a - b)).toEqual([1, 8, 8, 8, 8]);
+    expect(producedAtFirstPart).toBeLessThan(total);
+  } finally {
+    await server.stop(true);
+  }
+}, 15000);

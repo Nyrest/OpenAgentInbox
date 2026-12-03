@@ -1,0 +1,11 @@
+.git
+**/node_modules
+**/dist
+**/.tanstack
+**/.vite
+**/.output
+**/.env
+**/.env.*
+**/*.log
+coverage
+tmp

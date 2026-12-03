@@ -1,0 +1,17 @@
+{
+  "name": "@openagentinbox/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@openagentinbox/db": "workspace:*",
+    "@openagentinbox/storage": "workspace:*",
+    "@openagentinbox/web": "workspace:*",
+    "drizzle-orm": "0.45.4"
+  }
+}

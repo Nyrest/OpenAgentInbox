@@ -1,0 +1,28 @@
+{
+  "name": "@openagentinbox/db",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema/index.ts",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "db:generate": "drizzle-kit generate --config=drizzle.config.ts",
+    "db:migrate": "bun src/migrate-cli.ts"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "0.6.1",
+    "drizzle-orm": "0.45.4",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@better-auth/api-key": "1.7.29",
+    "@better-auth/oauth-provider": "1.7.29",
+    "@better-auth/passkey": "1.7.29",
+    "@types/pg": "8.23.1",
+    "better-auth": "1.7.29",
+    "drizzle-kit": "0.31.11"
+  }
+}

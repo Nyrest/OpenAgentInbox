@@ -1,0 +1,33 @@
+import { providerSettingsInputSchema, setupStepSchema } from '@openagentinbox/shared'
+import { createServerFn } from '@tanstack/react-start'
+import { z } from 'zod'
+import { requireWebSession } from './session.server'
+
+const setupStepInput = z.strictObject({ step: setupStepSchema })
+const configInput = setupStepInput.extend({ settings: providerSettingsInputSchema })
+
+export const getSetupState = createServerFn().handler(async () => {
+  const { actor, config } = await requireWebSession()
+  return config.getSetup(actor)
+})
+
+export const saveSetupStep = createServerFn({ method: 'POST' })
+  .validator(configInput)
+  .handler(async ({ data }) => {
+    const { actor, config } = await requireWebSession()
+    return config.saveStep(actor, data.step, data.settings)
+  })
+
+export const skipSetupStep = createServerFn({ method: 'POST' })
+  .validator(setupStepInput)
+  .handler(async ({ data }) => {
+    const { actor, config } = await requireWebSession()
+    return config.skipStep(actor, data.step)
+  })
+
+export const testSetupConnection = createServerFn({ method: 'POST' })
+  .validator(configInput)
+  .handler(async ({ data }) => {
+    const { actor, config } = await requireWebSession()
+    return config.testConnection(actor, data.step, data.settings)
+  })
