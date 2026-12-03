@@ -268,7 +268,7 @@ function DashboardPage() {
                 <Link
                   key={step.to}
                   to={step.to}
-                  className="card-interactive flex items-center gap-3 rounded-lg border bg-card px-3 py-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex items-center gap-3 rounded-xl border border-border/75 bg-muted/25 px-3.5 py-2.5 transition-colors hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   <TintedIcon icon={step.icon} tone={step.done ? 'success' : step.tone} size="sm" />
                   <span className="text-xs font-medium text-foreground flex-1 leading-snug">
@@ -327,7 +327,7 @@ function DashboardPage() {
                       key={msg.id}
                       to="/inbox"
                       search={{ inboxId: msg.inboxId, messageId: msg.id }}
-                      className="flex items-center gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="flex items-center gap-3 rounded-xl px-3 py-2.5 transition-colors hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                     >
                       <EmailAvatar email={msg.fromAddress} text={msg.fromName || msg.fromAddress} size="sm" />
                       <div className="min-w-0 flex-1">
@@ -398,7 +398,7 @@ function DashboardPage() {
                   {providers.map((provider) => (
                     <div
                       key={provider.id}
-                      className="flex items-center justify-between gap-2.5 rounded-lg border px-3 py-2.5"
+                      className="flex items-center justify-between gap-2.5 rounded-xl border border-border/75 bg-muted/20 px-3.5 py-2.5"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <ProviderBrandIcon driver={provider.driver} size="sm" />

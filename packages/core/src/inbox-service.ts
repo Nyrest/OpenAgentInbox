@@ -3,7 +3,7 @@ import {
   inboxMembers, inboxes, labels, member, organization, providerConnections, user, type Db,
 } from "@openagentinbox/db";
 import {
-  ConflictError, ForbiddenError, inboxPermissionSchema, NotFoundError, ValidationError, type ActorContext,
+  ConflictError, ForbiddenError, inboxPermissionSchema, NotFoundError, ValidationError, type ActorContext, type InboxPermission,
 } from "@openagentinbox/shared";
 import { and, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -86,7 +86,7 @@ export function isInboxAddressAllowed(
 }
 
 /** Use with inboxes in scope and a caller-checked resource scope. */
-export function visibleInboxPredicate(actor: ActorContext, organizationId?: string, permission: "read" | "manage" = "read"): SQL {
+export function visibleInboxPredicate(actor: ActorContext, organizationId?: string, permission: InboxPermission = "read"): SQL {
   if ((organizationId && actor.organizationId && organizationId !== actor.organizationId)
     || (actor.credential === "apiKey" && !actor.organizationId)
     || (!actor.userId && actor.credential !== "apiKey")
@@ -101,7 +101,8 @@ export function visibleInboxPredicate(actor: ActorContext, organizationId?: stri
         (${member.role} = 'member' or (${member.role} = 'viewer' and ${permission} = 'read')) and exists (
           select 1 from ${inboxMembers} where ${inboxMembers.inboxId} = ${inboxes.id}
             and ${inboxMembers.userId} = ${actor.userId}
-            and (${permission} = 'read' or ${inboxMembers.permission} = 'manage')
+            and (${permission} = 'read' or ${inboxMembers.permission} = 'manage'
+              or (${permission} = 'send' and ${inboxMembers.permission} = 'send'))
         )
       ))
   )` : sql`true`;

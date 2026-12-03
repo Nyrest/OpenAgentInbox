@@ -157,9 +157,9 @@ function MetricsPage() {
       />
 
       {/* Elevated Filter Bar */}
-      <div className="rounded-xl border bg-card p-2.5 flex flex-wrap items-center justify-between gap-2.5">
+      <div className="rounded-2xl border border-border/80 bg-card card-elevated p-3 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex flex-wrap rounded-lg bg-muted p-1 gap-0.5">
+          <div className="inline-flex flex-wrap rounded-xl border border-border/60 bg-muted/80 p-1 gap-0.5">
             {(['24h', '7d', '30d', '90d', 'custom'] as PeriodRange[]).map((range) => {
               const active = period === range
               return (
@@ -169,9 +169,9 @@ function MetricsPage() {
                   aria-pressed={active}
                   onClick={() => setPeriod(range)}
                   className={cn(
-                    'h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    'h-7 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
                     active
-                      ? 'bg-card text-foreground shadow-xs'
+                      ? 'bg-card text-foreground ring-1 ring-border/75 font-semibold'
                       : 'text-muted-foreground hover:text-foreground',
                   )}
                 >

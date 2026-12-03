@@ -23,23 +23,34 @@ import { cn } from '@/lib/utils'
 export type IconTone = 'primary' | 'neutral' | 'info' | 'success' | 'warning' | 'danger'
 
 const TONE_CLASSES: Record<IconTone, string> = {
-  primary: 'bg-accent text-accent-foreground',
+  primary: 'bg-accent text-accent-foreground ring-1 ring-inset ring-primary/15',
   neutral: 'bg-muted text-muted-foreground ring-1 ring-inset ring-border',
-  info: 'bg-info-soft text-info-soft-foreground',
-  success: 'bg-success-soft text-success-soft-foreground',
-  warning: 'bg-warning-soft text-warning-soft-foreground',
-  danger: 'bg-destructive-soft text-destructive-soft-foreground',
+  info: 'bg-info-soft text-info-soft-foreground ring-1 ring-inset ring-info-border/70',
+  success: 'bg-success-soft text-success-soft-foreground ring-1 ring-inset ring-success-border/70',
+  warning: 'bg-warning-soft text-warning-soft-foreground ring-1 ring-inset ring-warning-border/70',
+  danger: 'bg-destructive-soft text-destructive-soft-foreground ring-1 ring-inset ring-destructive-border/70',
 }
 
 export function BrandLogo({ size = 'md' }: { size?: 'sm' | 'md' | 'lg' }) {
-  const dims = size === 'sm' ? 'size-7 rounded-lg' : size === 'lg' ? 'size-11 rounded-xl' : 'size-8 rounded-lg'
+  const dims = size === 'sm' ? 'size-7 rounded-xl' : size === 'lg' ? 'size-12 rounded-2xl' : 'size-8.5 rounded-xl'
   const svgSize = size === 'sm' ? 'size-4' : size === 'lg' ? 'size-6' : 'size-4.5'
 
   return (
-    <div className={cn('relative flex items-center justify-center shrink-0 bg-primary text-primary-foreground', dims)}>
+    <div
+      className={cn(
+        'relative flex items-center justify-center shrink-0 bg-primary text-primary-foreground',
+        dims,
+      )}
+    >
       <svg viewBox="0 0 24 24" fill="none" className={svgSize} aria-hidden="true">
         <rect x="2.75" y="4.75" width="18.5" height="14.5" rx="3.25" stroke="currentColor" strokeWidth="1.9" />
-        <path d="M4.5 7.5L11.2 12.2a1.4 1.4 0 0 0 1.6 0l6.7-4.7" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+        <path
+          d="M4.5 7.5L11.2 12.2a1.4 1.4 0 0 0 1.6 0l6.7-4.7"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
         <circle cx="18.25" cy="6.25" r="2.25" fill="currentColor" />
       </svg>
     </div>
@@ -57,7 +68,7 @@ export function TintedIcon({
   size?: 'sm' | 'md' | 'lg'
   className?: string
 }) {
-  const box = size === 'sm' ? 'size-7 rounded-md' : size === 'lg' ? 'size-10 rounded-lg' : 'size-8 rounded-md'
+  const box = size === 'sm' ? 'size-7 rounded-lg' : size === 'lg' ? 'size-11 rounded-2xl' : 'size-9 rounded-xl'
   const iconCls = size === 'sm' ? 'size-3.5' : size === 'lg' ? 'size-5' : 'size-4'
   return (
     <div className={cn('inline-flex items-center justify-center shrink-0', box, TONE_CLASSES[tone], className)}>
@@ -107,11 +118,14 @@ export function ProviderBrandIcon({
   driver: string
   size?: 'sm' | 'md' | 'lg'
 }) {
-  const box = size === 'sm' ? 'size-7 rounded-md' : size === 'lg' ? 'size-10 rounded-lg' : 'size-8 rounded-md'
-  const glyph = size === 'sm' ? 'size-3.5' : size === 'lg' ? 'size-5' : 'size-4'
+  const box = size === 'sm' ? 'size-7 rounded-lg' : size === 'lg' ? 'size-11 rounded-2xl' : 'size-9 rounded-xl'
+  const glyph = size === 'sm' ? 'size-3.5' : size === 'lg' ? 'size-5' : 'size-4.5'
   const mark = renderProviderMark(driver, glyph)
-  // Vendor marks keep their own brand colors; generic protocols share one quiet neutral tile.
-  const tile = cn('inline-flex shrink-0 items-center justify-center bg-card text-foreground ring-1 ring-inset ring-border', box)
+  // Vendor marks keep their own brand colors on crisp flat tiles.
+  const tile = cn(
+    'inline-flex shrink-0 items-center justify-center bg-card text-foreground ring-1 ring-inset ring-border',
+    box,
+  )
 
   if (mark) return <div className={tile}>{mark}</div>
 
@@ -143,7 +157,7 @@ export function StatusPulse({
   }[tone]
 
   return (
-    <span className={cn('inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-2xs font-medium whitespace-nowrap', styles.pill)}>
+    <span className={cn('inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-medium whitespace-nowrap', styles.pill)}>
       <span className="relative flex size-1.5 shrink-0" aria-hidden="true">
         {styles.ping && (
           <span className={cn('absolute inline-flex h-full w-full animate-ping rounded-full opacity-50', styles.ping)} />
@@ -173,7 +187,11 @@ export function LetterAvatar({ text, size = 'sm', imageSrc }: { text: string; si
   return (
     <div
       aria-hidden="true"
-      className={cn('relative inline-flex items-center justify-center overflow-hidden rounded-full font-semibold shrink-0', tone, dims)}
+      className={cn(
+        'relative inline-flex items-center justify-center overflow-hidden rounded-full font-semibold shrink-0 ring-1 ring-inset ring-black/5 dark:ring-white/10',
+        tone,
+        dims,
+      )}
     >
       {letter}
       {imageSrc && <AvatarImage key={imageSrc} src={imageSrc} />}

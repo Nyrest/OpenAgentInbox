@@ -4,12 +4,21 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { useTranslation } from 'react-i18next'
 import { updateUserPreferences } from '../server/auth.functions'
 
+export const ACCENT_PRESETS = ['indigo', 'blue', 'violet', 'emerald', 'rose', 'amber'] as const
+export type AccentColor = (typeof ACCENT_PRESETS)[number]
+
+export function isAccentColor(value: string | undefined): value is AccentColor {
+  return Boolean(value && (ACCENT_PRESETS as readonly string[]).includes(value))
+}
+
 type PreferencesContextValue = {
   locale: Locale
   theme: Theme
+  accent: AccentColor
   timezone: string
   setLocale: (next: Locale, persistToProfile?: boolean) => void
   setTheme: (next: Theme, persistToProfile?: boolean) => void
+  setAccent: (next: AccentColor) => void
   setTimezone: (next: string, persistToProfile?: boolean) => void
 }
 
@@ -24,17 +33,20 @@ function writeClientCookie(name: string, value: string) {
 export function PreferencesProvider({
   initialLocale,
   initialTheme,
+  initialAccent = 'indigo',
   initialTimezone,
   children,
 }: {
   initialLocale: Locale
   initialTheme: Theme
+  initialAccent?: AccentColor
   initialTimezone: string
   children: ReactNode
 }) {
   const { i18n } = useTranslation()
   const [locale, setLocaleState] = useState<Locale>(initialLocale)
   const [theme, setThemeState] = useState<Theme>(initialTheme)
+  const [accent, setAccentState] = useState<AccentColor>(initialAccent)
   const [timezone, setTimezoneState] = useState<string>(initialTimezone)
 
   useEffect(() => {
@@ -51,6 +63,17 @@ export function PreferencesProvider({
     media.addEventListener('change', syncAppearance)
     return () => media.removeEventListener('change', syncAppearance)
   }, [theme])
+
+  useEffect(() => {
+    const saved = typeof window !== 'undefined' ? window.localStorage.getItem('oai_accent') ?? undefined : undefined
+    if (isAccentColor(saved) && saved !== accent && initialAccent === 'indigo') {
+      setAccentState(saved)
+    }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    document.documentElement.dataset.accent = accent
+  }, [accent])
 
   const setLocale = useCallback(
     (next: Locale, persistToProfile = true) => {
@@ -83,6 +106,17 @@ export function PreferencesProvider({
     }
   }, [])
 
+  const setAccent = useCallback((next: AccentColor) => {
+    setAccentState(next)
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.accent = next
+      writeClientCookie('oai_accent', next)
+    }
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('oai_accent', next)
+    }
+  }, [])
+
   const setTimezone = useCallback((next: string, persistToProfile = true) => {
     setTimezoneState(next)
     if (persistToProfile) {
@@ -91,8 +125,8 @@ export function PreferencesProvider({
   }, [])
 
   const value = useMemo(
-    () => ({ locale, theme, timezone, setLocale, setTheme, setTimezone }),
-    [locale, theme, timezone, setLocale, setTheme, setTimezone],
+    () => ({ locale, theme, accent, timezone, setLocale, setTheme, setAccent, setTimezone }),
+    [locale, theme, accent, timezone, setLocale, setTheme, setAccent, setTimezone],
   )
 
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>

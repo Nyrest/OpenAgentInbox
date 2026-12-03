@@ -71,6 +71,13 @@
       "when": 1796298258287,
       "tag": "0009_cheerful_anthem",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796303767758,
+      "tag": "0010_saved_inbox_filters",
+      "breakpoints": true
     }
   ]
 }

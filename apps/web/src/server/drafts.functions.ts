@@ -1,5 +1,5 @@
 import {
-  createDraftSchema, draftListSchema, draftLocatorSchema, rescheduleDraftSchema, scheduleDraftSchema,
+  createDraftSchema, draftListSchema, draftLocatorSchema, inboxDraftListSchema, rescheduleDraftSchema, scheduleDraftSchema,
   scheduleLocatorSchema, sendDraftSchema, updateDraftSchema,
 } from '@openagentinbox/core'
 import { createServerFn } from '@tanstack/react-start'
@@ -8,6 +8,11 @@ import { requireWebSession } from './session.server'
 export const listDrafts = createServerFn().validator(draftListSchema).handler(async ({ data }) => {
   const { actor, drafts } = await requireWebSession()
   return drafts.list(actor, data)
+})
+
+export const listInboxDrafts = createServerFn().validator(inboxDraftListSchema).handler(async ({ data }) => {
+  const { actor, drafts } = await requireWebSession()
+  return drafts.listInboxDrafts(actor, data)
 })
 
 export const getDraft = createServerFn().validator(draftLocatorSchema).handler(async ({ data }) => {
@@ -44,6 +49,11 @@ export const scheduleDraft = createServerFn({ method: 'POST' }).validator(schedu
 export const listScheduledMessages = createServerFn().validator(draftListSchema).handler(async ({ data }) => {
   const { actor, drafts } = await requireWebSession()
   return drafts.listScheduled(actor, data)
+})
+
+export const listInboxScheduledMessages = createServerFn().validator(inboxDraftListSchema).handler(async ({ data }) => {
+  const { actor, drafts } = await requireWebSession()
+  return drafts.listInboxScheduledMessages(actor, data)
 })
 
 export const rescheduleMessage = createServerFn({ method: 'POST' }).validator(rescheduleDraftSchema).handler(async ({ data }) => {

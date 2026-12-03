@@ -1,12 +1,22 @@
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sql } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import type { Db } from "./client";
 
+function resolveMigrationsFolder(): string {
+  try {
+    return fileURLToPath(new URL("./migrations/", import.meta.resolve("@openagentinbox/db/package.json")));
+  } catch {
+    const require = createRequire(import.meta.url);
+    return join(dirname(require.resolve("@openagentinbox/db/package.json")), "migrations");
+  }
+}
+
 export async function runMigrations(db: Db): Promise<void> {
-  const packageUrl = import.meta.resolve("@openagentinbox/db/package.json");
-  const migrationsFolder = fileURLToPath(new URL("./migrations/", packageUrl));
+  const migrationsFolder = resolveMigrationsFolder();
   const migrations = readMigrationFiles({ migrationsFolder }).map((migration) => ({
     ...migration,
     // Preserve migration identity across Windows and Unix checkouts.

@@ -1,5 +1,5 @@
 import {
-  attachmentLocatorSchema, draftAttachmentSchema, forwardMessageSchema, inboxLabelInputSchema, mailIdSchema,
+  attachmentLocatorSchema, draftAttachmentSchema, forwardMessageSchema, inboxLabelInputSchema, inboxMessageListSchema, mailIdSchema,
   messageLabelSchema, messageListSchema, messageLocatorSchema, messageStateSchema, replyMessageSchema,
   sendMessageSchema, threadListSchema, threadLocatorSchema,
 } from '@openagentinbox/core'
@@ -13,6 +13,11 @@ const inbox = z.strictObject({ inboxId: mailIdSchema })
 export const listMessages = createServerFn().validator(messageListSchema).handler(async ({ data }) => {
   const { actor, messages } = await requireWebSession()
   return messages.listMessages(actor, data)
+})
+
+export const listInboxMessages = createServerFn().validator(inboxMessageListSchema).handler(async ({ data }) => {
+  const { actor, messages } = await requireWebSession()
+  return messages.listInboxMessages(actor, data)
 })
 
 export const listThreads = createServerFn().validator(threadListSchema).handler(async ({ data }) => {

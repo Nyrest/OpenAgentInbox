@@ -184,6 +184,9 @@ test("backfills once, runs hybrid fallback and reranks only authorized candidate
   expect(vectorOnly.mode).toBe("hybrid");
   expect(vectorOnly.vectorEngine).toBe("cosine");
   expect(vectorOnly.items.map(({ id }) => id)).not.toContain("message-private");
+  const filtered = await search.searchInboxMessages(owner, { folder: "inbox", query: "concept query", criteria: { hasAttachments: true } });
+  expect(filtered.mode).toBe("hybrid");
+  expect(filtered.items.map(({ id }) => id)).toEqual(["message-one"]);
   const apiKey: ActorContext = {
     credential: "apiKey", userId: null, organizationId: "search-org", inboxIds: [], scopes: ["messages:read"],
   };

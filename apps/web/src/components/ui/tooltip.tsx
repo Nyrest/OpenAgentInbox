@@ -19,7 +19,7 @@ export function TooltipContent({
       <TooltipPrimitive.Content
         sideOffset={sideOffset}
         className={cn(
-          'z-50 max-w-64 rounded-md bg-inverse px-2.5 py-1.5 text-xs text-inverse-foreground shadow-md',
+          'z-50 max-w-64 rounded-xl bg-inverse px-3 py-1.5 text-xs font-medium text-inverse-foreground popover-elevated',
           className,
         )}
         {...props}

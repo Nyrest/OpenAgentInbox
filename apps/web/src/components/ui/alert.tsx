@@ -3,11 +3,11 @@ import type * as React from 'react'
 import { cn } from '@/lib/utils'
 
 const alertVariants = cva(
-  'relative w-full rounded-lg border px-4 py-3 text-sm grid has-[>svg]:grid-cols-[1rem_1fr] grid-cols-[0_1fr] has-[>svg]:gap-x-3 gap-y-1 items-start [&>svg]:size-4 [&>svg]:translate-y-0.5',
+  'relative w-full rounded-2xl border px-4 py-3.5 text-sm grid has-[>svg]:grid-cols-[1rem_1fr] grid-cols-[0_1fr] has-[>svg]:gap-x-3 gap-y-1 items-start [&>svg]:size-4 [&>svg]:translate-y-0.5',
   {
     variants: {
       variant: {
-        default: 'bg-card text-card-foreground border-border [&>svg]:text-muted-foreground',
+        default: 'bg-card text-card-foreground border-border/80 [&>svg]:text-muted-foreground',
         info: 'border-info-border bg-info-soft text-info-soft-foreground [&>svg]:text-info',
         success: 'border-success-border bg-success-soft text-success-soft-foreground [&>svg]:text-success',
         warning: 'border-warning-border bg-warning-soft text-warning-soft-foreground [&>svg]:text-warning',
@@ -25,7 +25,7 @@ export function Alert({ className, variant, ...props }: React.ComponentProps<'di
 }
 
 export function AlertTitle({ className, ...props }: React.ComponentProps<'div'>) {
-  return <div data-slot="alert-title" className={cn('col-start-2 font-medium leading-snug', className)} {...props} />
+  return <div data-slot="alert-title" className={cn('col-start-2 font-semibold leading-snug', className)} {...props} />
 }
 
 export function AlertDescription({ className, ...props }: React.ComponentProps<'div'>) {

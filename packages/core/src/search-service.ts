@@ -7,11 +7,13 @@ import { and, asc, desc, eq, exists, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { AIProviderSettings, type SearchServiceOptions } from "./ai-search-provider";
 import type { AuthzService } from "./authz";
+import { inboxMessageSearchSchema, type InboxFilterCriteria, type InboxFolder } from "./inbox-filter-input";
+import { inboxMessagePredicate, outboundRecipientPreview, withRecipientPreview } from "./inbox-message-scope";
 import { visibleInboxPredicate } from "./inbox-service";
 import { enqueueSearchBackfill, processSearchIndex, SEARCH_INDEX_JOB } from "./search-index";
 import { parseSearchInput, searchQuerySchema, searchResultSchema, type AIProviderInput, type SearchInput, type SearchResult } from "./search-input";
 
-type Query = z.output<typeof searchQuerySchema>;
+type Query = z.output<typeof searchQuerySchema> & { folder?: InboxFolder; criteria?: InboxFilterCriteria };
 type SearchHit = SearchResult["items"][number];
 type Engine = SearchResult["engine"];
 type DegradedReason = SearchResult["degradedReason"];
@@ -96,7 +98,27 @@ export class SearchService {
 
   async search(actor: ActorContext, input: SearchInput): Promise<SearchResult> {
     this.authz.requireScope(actor, "messages:read");
-    const data = parseSearchInput(searchQuerySchema, input);
+    return this.searchPage(actor, parseSearchInput(searchQuerySchema, input));
+  }
+
+  async searchInboxMessages(actor: ActorContext, input: z.input<typeof inboxMessageSearchSchema>) {
+    this.authz.requireScope(actor, "messages:read");
+    const data = { ...parseSearchInput(inboxMessageSearchSchema, input), enhanced_search: true };
+    const page = await this.searchPage(actor, data);
+    if (!page.items.length) return { ...page, items: [] };
+    const states = await this.db.select({
+      id: messages.id, status: messages.status, readAt: messages.readAt, archivedAt: messages.archivedAt,
+      starred: messages.starred, recipientPreview: outboundRecipientPreview,
+    }).from(messages).innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.organizationId, messages.organizationId)))
+      .where(and(this.scope(actor, data), inArray(messages.id, page.items.map(({ id }) => id))));
+    const byId = new Map(states.map((state) => [state.id, withRecipientPreview(state)]));
+    return { ...page, items: page.items.flatMap((hit) => {
+      const state = byId.get(hit.id);
+      return state ? [{ ...hit, ...state }] : [];
+    }) };
+  }
+
+  private async searchPage(actor: ActorContext, data: Query): Promise<SearchResult> {
     if (data.inboxId) {
       const inbox = await this.authz.requireInbox(actor, data.inboxId, "read", "messages:read");
       if (data.organizationId && inbox.organizationId !== data.organizationId) throw new ValidationError("Inbox does not match organization");
@@ -365,6 +387,7 @@ export class SearchService {
 
   private scope(actor: ActorContext, query: Query) {
     return and(visibleInboxPredicate(actor, query.organizationId), query.inboxId ? eq(messages.inboxId, query.inboxId) : undefined,
+      query.folder ? inboxMessagePredicate(this.db, query.folder, query.criteria) : undefined,
       query.direction ? eq(messages.direction, query.direction) : undefined,
       query.labelId ? exists(this.db.select({ id: messageLabels.labelId }).from(messageLabels)
         .where(and(eq(messageLabels.messageId, messages.id), eq(messageLabels.labelId, query.labelId)))) : undefined);

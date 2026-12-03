@@ -21,7 +21,7 @@ export const Route = createRootRoute({
       { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossOrigin: 'anonymous' },
       {
         rel: 'stylesheet',
-        href: 'https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&family=JetBrains+Mono:wght@400;500&display=swap',
+        href: 'https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Inter:opsz,wght@14..32,400..700&family=JetBrains+Mono:wght@400;500&display=swap',
       },
       { rel: 'stylesheet', href: appCss },
     ],
@@ -33,17 +33,23 @@ function RootDocument({ children }: { children: ReactNode }) {
   const preferences = Route.useLoaderData()
   const locale = preferences?.locale ?? 'en'
   const theme = preferences?.theme ?? 'system'
+  const accent = preferences?.accent ?? 'indigo'
   const timezone = preferences?.timezone ?? 'UTC'
   const i18n = useMemo(() => createI18n(locale), [locale])
 
   return (
-    <html lang={locale} data-theme={theme} className={theme === 'dark' ? 'dark' : undefined}>
+    <html lang={locale} data-theme={theme} data-accent={accent} className={theme === 'dark' ? 'dark' : undefined}>
       <head>
         <HeadContent />
       </head>
       <body className="min-h-screen bg-background text-foreground antialiased">
         <I18nextProvider i18n={i18n}>
-          <PreferencesProvider initialLocale={locale} initialTheme={theme} initialTimezone={timezone}>
+          <PreferencesProvider
+            initialLocale={locale}
+            initialTheme={theme}
+            initialAccent={accent}
+            initialTimezone={timezone}
+          >
             <TooltipProvider>
               <ToastProvider>{children}</ToastProvider>
             </TooltipProvider>

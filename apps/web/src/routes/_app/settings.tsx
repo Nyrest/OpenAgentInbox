@@ -1,7 +1,7 @@
 import { formatNumber, SUPPORTED_LOCALES, type Locale } from '@openagentinbox/i18n'
 import type { Theme } from '@openagentinbox/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute, Link } from '@tanstack/react-router'
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import {
   BookOpen,
   Building2,
@@ -18,29 +18,33 @@ import {
   Palette,
   RefreshCw,
   Settings,
+  Shield,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
+  User,
   UserPlus,
   Users,
 } from 'lucide-react'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { z } from 'zod'
 import { LetterAvatar, ProviderBrandIcon, StatusPulse, TintedIcon } from '@/components/brand-icons'
 import { PageHeader } from '@/components/page-header'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Switch } from '@/components/ui/switch'
 import { useToast } from '@/components/ui/toast'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { authClient } from '@/lib/auth-client'
-import { usePreferences } from '@/lib/preferences'
+import { ACCENT_PRESETS, usePreferences, type AccentColor } from '@/lib/preferences'
 import { systemSettingsQuery } from '@/lib/system-settings'
 import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/lib/workspace'
@@ -65,7 +69,13 @@ import {
 } from '@/server/search.functions'
 import { updateSystemSettings } from '@/server/system-settings.functions'
 
+const settingsTabSchema = z.enum(['preferences', 'security', 'workspace', 'ai', 'system'])
+type SettingsTab = z.infer<typeof settingsTabSchema>
+
 export const Route = createFileRoute('/_app/settings')({
+  validateSearch: z.object({
+    tab: settingsTabSchema.optional(),
+  }),
   loader: () => getAuthCapabilities(),
   component: SettingsPage,
 })
@@ -86,21 +96,65 @@ const COMMON_TIMEZONES = [
   'Australia/Sydney',
 ] as const
 
-const LOCALE_GLYPHS: Record<Locale, string> = {
-  en: 'EN',
-  'zh-CN': '简',
-  'zh-TW': '繁',
-  ja: '日',
-  es: 'ES',
+const ACCENT_SWATCHES: Record<AccentColor, string> = {
+  indigo: 'oklch(0.55 0.22 266)',
+  blue: 'oklch(0.56 0.21 250)',
+  violet: 'oklch(0.56 0.23 292)',
+  emerald: 'oklch(0.56 0.165 160)',
+  rose: 'oklch(0.58 0.22 14)',
+  amber: 'oklch(0.65 0.175 55)',
 }
 
 function SettingsPage() {
   const { t } = useTranslation()
   const { notify } = useToast()
+  const navigate = useNavigate()
   const capabilities = Route.useLoaderData()
-  const { locale, theme, timezone, setLocale, setTheme, setTimezone } = usePreferences()
+  const routeSearch = Route.useSearch()
+  const { locale, theme, accent, timezone, setLocale, setTheme, setAccent, setTimezone } = usePreferences()
   const { organizationId, activeOrganization, refreshOrganizations, isPlatformAdmin, enhancedAvatar } = useWorkspace()
   const queryClient = useQueryClient()
+
+  const canManageWorkspace =
+    isPlatformAdmin || activeOrganization?.role === 'owner' || activeOrganization?.role === 'admin'
+
+  const userNavItems = useMemo(
+    () =>
+      [
+        { id: 'preferences' as const, icon: Palette, label: t('settings.tabs.preferences') },
+        { id: 'security' as const, icon: ShieldCheck, label: t('settings.tabs.security') },
+      ],
+    [t],
+  )
+
+  const adminNavItems = useMemo(() => {
+    const items: { id: SettingsTab; icon: typeof Building2; label: string }[] = []
+    if (canManageWorkspace) {
+      items.push({ id: 'workspace', icon: Building2, label: t('settings.tabs.workspace') })
+    }
+    if (isPlatformAdmin) {
+      items.push({ id: 'ai', icon: Sparkles, label: t('settings.tabs.aiSearch') })
+      items.push({ id: 'system', icon: SlidersHorizontal, label: t('settings.tabs.system') })
+    }
+    return items
+  }, [canManageWorkspace, isPlatformAdmin, t])
+
+  const allowedTabs = useMemo(
+    () => new Set<SettingsTab>([...userNavItems.map((i) => i.id), ...adminNavItems.map((i) => i.id)]),
+    [userNavItems, adminNavItems],
+  )
+
+  const activeTab: SettingsTab =
+    routeSearch.tab && allowedTabs.has(routeSearch.tab) ? routeSearch.tab : 'preferences'
+
+  function selectTab(next: SettingsTab) {
+    void navigate({
+      to: '/settings',
+      search: next === 'preferences' ? {} : { tab: next },
+      replace: true,
+    })
+  }
+
   const setEnhancedAvatar = useMutation({
     mutationFn: (enabled: boolean) => updateSystemSettings({ data: { enhancedAvatar: enabled } }),
     onSuccess: async (settings) => {
@@ -136,15 +190,16 @@ function SettingsPage() {
 
   const membersQuery = useQuery({
     queryKey: ['org-members', organizationId],
-    enabled: Boolean(organizationId),
+    enabled: Boolean(organizationId) && canManageWorkspace,
     queryFn: () => listOrganizationMembers({ data: { organizationId: organizationId! } }),
   })
   const invitationsQuery = useQuery({
     queryKey: ['org-invitations', organizationId],
-    enabled: Boolean(organizationId),
+    enabled: Boolean(organizationId) && canManageWorkspace,
     queryFn: () => listOrganizationInvitations({ data: { organizationId: organizationId! } }),
   })
-  const pendingInvitations = invitationsQuery.data?.filter((inv) => inv.status === 'pending' && inv.expiresAt > new Date()) ?? []
+  const pendingInvitations =
+    invitationsQuery.data?.filter((inv) => inv.status === 'pending' && inv.expiresAt > new Date()) ?? []
   const aiProvidersQuery = useQuery({
     queryKey: ['ai-providers'],
     enabled: isPlatformAdmin,
@@ -281,702 +336,767 @@ function SettingsPage() {
       : 0
 
   return (
-    <div className="workspace-page max-w-5xl animate-page-in" data-route="settings">
+    <div className="workspace-page max-w-6xl animate-page-in" data-route="settings">
       <PageHeader icon={Settings} title={t('settings.title')} description={t('settings.subtitle')} />
 
-      <Tabs defaultValue="preferences">
-        <TabsList>
-          <TabsTrigger value="preferences" className="gap-1.5">
-            <Palette className="size-3.5" />
-            <span>{t('settings.tabs.preferences')}</span>
-          </TabsTrigger>
-          <TabsTrigger value="workspace" className="gap-1.5">
-            <Building2 className="size-3.5" />
-            <span>{t('settings.tabs.workspace')}</span>
-          </TabsTrigger>
-          {isPlatformAdmin && (
-            <TabsTrigger value="ai" className="gap-1.5">
-              <Sparkles className="size-3.5" />
-              <span>{t('settings.tabs.aiSearch')}</span>
-            </TabsTrigger>
-          )}
-          <TabsTrigger value="security" className="gap-1.5">
-            <ShieldCheck className="size-3.5" />
-            <span>{t('settings.tabs.security')}</span>
-          </TabsTrigger>
-          {isPlatformAdmin && (
-            <TabsTrigger value="system" className="gap-1.5">
-              <Settings className="size-3.5" />
-              <span>{t('settings.tabs.system')}</span>
-            </TabsTrigger>
-          )}
-        </TabsList>
+      <div className="grid gap-6 lg:grid-cols-[248px_1fr] items-start">
+        {/* Left Navigation — Clearly separated User Settings vs Admin Settings */}
+        <Card className="p-3 gap-4 lg:sticky lg:top-6">
+          <nav aria-label={t('settings.title')} className="space-y-4">
+            {/* User Settings Group */}
+            <div className="space-y-1.5">
+              <div className="px-2.5 pt-1 space-y-0.5">
+                <div className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  <User className="size-3" />
+                  <span>{t('settings.groups.user')}</span>
+                </div>
+                <p className="text-2xs text-muted-foreground/80 leading-snug">{t('settings.groups.userHint')}</p>
+              </div>
+              <div className="space-y-0.5">
+                {userNavItems.map((item) => {
+                  const Icon = item.icon
+                  const active = activeTab === item.id
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => selectTab(item.id)}
+                      aria-current={active ? 'page' : undefined}
+                      className={cn(
+                        'w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+                        active
+                          ? 'bg-accent text-accent-foreground font-semibold'
+                          : 'text-muted-foreground hover:bg-muted/80 hover:text-foreground',
+                      )}
+                    >
+                      <Icon className="size-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
 
-        {isPlatformAdmin && (
-          <TabsContent value="system">
+            {/* Admin Settings Group */}
+            {adminNavItems.length > 0 && (
+              <>
+                <div className="h-px bg-border/70 mx-2" />
+                <div className="space-y-1.5">
+                  <div className="px-2.5 pt-0.5 space-y-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
+                        <Shield className="size-3 text-primary" />
+                        <span>{t('settings.groups.admin')}</span>
+                      </span>
+                      <Badge variant="default" className="px-2 py-0 text-[10px]">
+                        {t('settings.roles.admin')}
+                      </Badge>
+                    </div>
+                    <p className="text-2xs text-muted-foreground/80 leading-snug">{t('settings.groups.adminHint')}</p>
+                  </div>
+                  <div className="space-y-0.5">
+                    {adminNavItems.map((item) => {
+                      const Icon = item.icon
+                      const active = activeTab === item.id
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => selectTab(item.id)}
+                          aria-current={active ? 'page' : undefined}
+                          className={cn(
+                            'w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+                            active
+                              ? 'bg-accent text-accent-foreground font-semibold'
+                              : 'text-muted-foreground hover:bg-muted/80 hover:text-foreground',
+                          )}
+                        >
+                          <Icon className="size-4 shrink-0" />
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
+          </nav>
+        </Card>
+
+        {/* Right Content Area */}
+        <div className="min-w-0 space-y-5 animate-page-in" key={activeTab}>
+          {/* USER SETTINGS: Appearance, Accent Color, Language & Timezone */}
+          {activeTab === 'preferences' && (
             <Card>
-              <CardContent className="flex items-start gap-3 py-5">
-                <Checkbox
-                  id="enhanced-avatar"
-                  aria-describedby="enhanced-avatar-description"
-                  checked={enhancedAvatar}
-                  disabled={setEnhancedAvatar.isPending}
-                  onCheckedChange={(checked) => setEnhancedAvatar.mutate(checked === true)}
-                  className="mt-0.5"
-                />
-                <div className="space-y-1">
-                  <Label htmlFor="enhanced-avatar">{t('settings.enhancedAvatar')}</Label>
-                  <p id="enhanced-avatar-description" className="text-sm text-muted-foreground">
-                    {t('settings.enhancedAvatarDescription')}
-                  </p>
+              <CardHeader className="pb-4 border-b border-border/70">
+                <div className="flex items-start gap-3">
+                  <TintedIcon icon={Palette} tone="primary" />
+                  <div>
+                    <CardTitle>{t('settings.preferencesTitle')}</CardTitle>
+                    <CardDescription>{t('settings.preferencesSubtitle')}</CardDescription>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="p-0 divide-y divide-border/70">
+                {/* Compact Theme Mode Row */}
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-6 py-4">
+                  <div className="space-y-0.5 min-w-0">
+                    <Label className="text-sm font-medium">{t('settings.themeLabel')}</Label>
+                    <p className="text-xs text-muted-foreground">{t('settings.themeHint')}</p>
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-label={t('settings.themeLabel')}
+                    className="inline-flex items-center rounded-xl border border-border/70 bg-muted/80 p-1 gap-0.5 shrink-0 w-fit"
+                  >
+                    {(['light', 'dark', 'system'] as Theme[]).map((mode) => {
+                      const active = theme === mode
+                      const ModeIcon = mode === 'light' ? Sun : mode === 'dark' ? Moon : Monitor
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => setTheme(mode)}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+                            active
+                              ? 'bg-card text-foreground ring-1 ring-border/75 font-semibold'
+                              : 'text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          <ModeIcon className="size-3.5" />
+                          <span>{t(`theme.${mode}`)}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* Personalized Accent Color Row */}
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-6 py-4">
+                  <div className="space-y-0.5 min-w-0">
+                    <Label className="text-sm font-medium">{t('settings.accentLabel')}</Label>
+                    <p className="text-xs text-muted-foreground">{t('settings.accentHint')}</p>
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-label={t('settings.accentLabel')}
+                    className="flex flex-wrap items-center gap-2.5 shrink-0"
+                  >
+                    {ACCENT_PRESETS.map((preset) => {
+                      const active = accent === preset
+                      const label = t(`settings.accents.${preset}`)
+                      return (
+                        <Tooltip key={preset}>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              aria-label={label}
+                              onClick={() => setAccent(preset)}
+                              style={{ backgroundColor: ACCENT_SWATCHES[preset] }}
+                              className={cn(
+                                'relative inline-flex size-7 items-center justify-center rounded-full transition-transform duration-150 cursor-pointer hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card',
+                                active && 'ring-2 ring-offset-2 ring-offset-card ring-primary scale-105',
+                              )}
+                            >
+                              {active && <Check className="size-3.5 text-white stroke-[2.75]" />}
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent>{label}</TooltipContent>
+                        </Tooltip>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* Compact Language Select Row */}
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-6 py-4">
+                  <div className="space-y-0.5 min-w-0">
+                    <Label htmlFor="pref-language" className="text-sm font-medium inline-flex items-center gap-1.5">
+                      <Languages className="size-3.5 text-muted-foreground" />
+                      <span>{t('settings.languageLabel')}</span>
+                    </Label>
+                    <p className="text-xs text-muted-foreground">{t('settings.languageHint')}</p>
+                  </div>
+                  <Select value={locale} onValueChange={(v) => setLocale(v as Locale)}>
+                    <SelectTrigger id="pref-language" className="w-full sm:w-52 shrink-0">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {SUPPORTED_LOCALES.map((code) => (
+                        <SelectItem key={code} value={code}>
+                          {t(`locales.${code}`)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {/* Compact Timezone Select Row */}
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-6 py-4">
+                  <div className="space-y-0.5 min-w-0">
+                    <Label htmlFor="pref-timezone" className="text-sm font-medium inline-flex items-center gap-1.5">
+                      <Globe className="size-3.5 text-muted-foreground" />
+                      <span>{t('settings.timezoneLabel')}</span>
+                    </Label>
+                    <p className="text-xs text-muted-foreground">{t('settings.timezoneHint')}</p>
+                  </div>
+                  <Select value={timezone} onValueChange={(v) => setTimezone(v)}>
+                    <SelectTrigger id="pref-timezone" className="w-full sm:w-60 shrink-0">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {[...new Set([timezone, ...COMMON_TIMEZONES])].map((tz) => (
+                        <SelectItem key={tz} value={tz}>
+                          {tz}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
               </CardContent>
             </Card>
-          </TabsContent>
-        )}
-
-        {/* Appearance, Language & Timezone */}
-        <TabsContent value="preferences" className="space-y-5">
-          <Card>
-            <CardHeader className="pb-4 border-b">
-              <div className="flex items-start gap-3">
-                <TintedIcon icon={Palette} tone="neutral" />
-                <div>
-                  <CardTitle>{t('settings.preferencesTitle')}</CardTitle>
-                  <CardDescription>{t('settings.preferencesSubtitle')}</CardDescription>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent className="pt-5 space-y-6">
-              {/* Visual Theme Preview Cards */}
-              <div className="space-y-2.5">
-                <Label>{t('settings.themeLabel')}</Label>
-                <div className="grid gap-3 sm:grid-cols-3">
-                  {(['light', 'dark', 'system'] as Theme[]).map((mode) => {
-                    const active = theme === mode
-                    const ModeIcon = mode === 'light' ? Sun : mode === 'dark' ? Moon : Monitor
-                    return (
-                      <button
-                        key={mode}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => setTheme(mode)}
-                        className={cn(
-                          'group relative flex flex-col rounded-lg border p-3 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                          active ? 'border-primary/50 bg-accent/60' : 'bg-card hover:bg-muted',
-                        )}
-                      >
-                        {/* Mini UI Preview */}
-                        <div aria-hidden="true" className="mb-3 h-20 w-full overflow-hidden rounded-lg border">
-                          {mode === 'system' ? (
-                            <div className="grid h-full w-full grid-cols-2">
-                              <ThemePreview scheme="light" />
-                              <ThemePreview scheme="dark" />
-                            </div>
-                          ) : (
-                            <ThemePreview scheme={mode} />
-                          )}
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <ModeIcon className={cn('size-3.5', active ? 'text-primary' : 'text-muted-foreground')} />
-                            <span className="text-xs font-medium">{t(`theme.${mode}`)}</span>
-                          </div>
-                          {active && (
-                            <span className="inline-flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground">
-                              <Check className="size-3" />
-                            </span>
-                          )}
-                        </div>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-
-              {/* Clickable Language Cards */}
-              <div className="space-y-2.5">
-                <div className="flex items-center gap-2">
-                  <Languages className="size-3.5 text-muted-foreground" />
-                  <Label>{t('settings.languageLabel')}</Label>
-                </div>
-                <div className="grid gap-2 sm:grid-cols-3 md:grid-cols-5">
-                  {SUPPORTED_LOCALES.map((code) => {
-                    const active = locale === code
-                    return (
-                      <button
-                        key={code}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => setLocale(code)}
-                        className={cn(
-                          'flex items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                          active
-                            ? 'border-primary/50 bg-accent/60 text-foreground'
-                            : 'bg-card hover:bg-muted text-muted-foreground hover:text-foreground',
-                        )}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className={cn(
-                            'inline-flex size-7 items-center justify-center rounded-md text-2xs font-semibold shrink-0',
-                            active ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground',
-                          )}
-                        >
-                          {LOCALE_GLYPHS[code]}
-                        </span>
-                        <span className="text-xs font-medium leading-tight">{t(`locales.${code}`)}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-                <p className="text-2xs text-muted-foreground">{t('settings.languageHint')}</p>
-              </div>
-
-              {/* Timezone Selector */}
-              <div className="space-y-1.5 max-w-md">
-                <div className="flex items-center gap-2">
-                  <Globe className="size-3.5 text-muted-foreground" />
-                  <Label>{t('settings.timezoneLabel')}</Label>
-                </div>
-                <Select value={timezone} onValueChange={(v) => setTimezone(v)}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {[...new Set([timezone, ...COMMON_TIMEZONES])].map((tz) => (
-                      <SelectItem key={tz} value={tz}>
-                        {tz}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <p className="text-2xs text-muted-foreground">{t('settings.timezoneHint')}</p>
-              </div>
-            </CardContent>
-          </Card>
-
-          {isPlatformAdmin && (
-            <Card>
-              <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0">
-                <div className="flex items-start gap-3">
-                  <TintedIcon icon={BookOpen} tone="primary" />
-                  <div>
-                    <CardTitle>{t('settings.setupWizardCardTitle')}</CardTitle>
-                    <CardDescription>{t('settings.setupWizardCardHint')}</CardDescription>
-                  </div>
-                </div>
-                <Button variant="outline" size="sm" asChild>
-                  <Link to="/setup">
-                    <BookOpen className="size-3.5" />
-                    <span>{t('settings.reopenSetup')}</span>
-                  </Link>
-                </Button>
-              </CardHeader>
-            </Card>
           )}
-        </TabsContent>
 
-        {/* Workspace & Team */}
-        <TabsContent value="workspace" className="space-y-5">
-          <Card>
-            <CardHeader className="pb-4 border-b">
-              <div className="flex items-center gap-3">
-                <TintedIcon icon={Building2} tone="neutral" />
-                <CardTitle>{t('settings.workspaceDetails')}</CardTitle>
-              </div>
-            </CardHeader>
-            <CardContent className="pt-5">
-              <form onSubmit={saveWorkspace} className="space-y-4 max-w-xl">
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ws-name">{t('settings.workspaceName')}</Label>
-                    <Input id="ws-name" value={wsName} onChange={(e) => setWsName(e.target.value)} required />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ws-slug">{t('settings.workspaceSlug')}</Label>
-                    <Input id="ws-slug" value={wsSlug} onChange={(e) => setWsSlug(e.target.value)} required />
+          {/* USER SETTINGS: Account Security */}
+          {activeTab === 'security' && (
+            <Card>
+              <CardHeader className="pb-4 border-b border-border/70">
+                <div className="flex items-start gap-3">
+                  <TintedIcon icon={ShieldCheck} tone="primary" />
+                  <div>
+                    <CardTitle>{t('settings.securityTitle')}</CardTitle>
+                    <CardDescription>{t('settings.securitySubtitle')}</CardDescription>
                   </div>
                 </div>
-                <Button type="submit" size="sm" disabled={busy || !organizationId}>
-                  {busy ? t('common.saving') : t('common.save')}
-                </Button>
-              </form>
-            </CardContent>
-          </Card>
+              </CardHeader>
+              <CardContent className="pt-5 space-y-4">
+                <Alert variant="info">
+                  <ShieldCheck className="size-4" />
+                  <AlertDescription>{t('settings.securityEnvNote')}</AlertDescription>
+                </Alert>
 
-          <Card>
-            <CardHeader className="pb-4 border-b">
-              <div className="flex items-center gap-3">
-                <TintedIcon icon={Users} tone="neutral" />
-                <CardTitle>{t('settings.membersTitle')}</CardTitle>
-              </div>
-            </CardHeader>
-            <CardContent className="pt-5 space-y-4">
-              <form onSubmit={handleInvite} className="flex flex-col sm:flex-row gap-2 rounded-lg border bg-muted/50 p-2.5">
-                <Input
-                  type="email"
-                  value={inviteEmail}
-                  onChange={(e) => setInviteEmail(e.target.value)}
-                  placeholder={t('settings.inviteEmail')}
-                  aria-label={t('settings.inviteEmail')}
-                  className="flex-1"
-                  required
-                />
-                <Select value={inviteRole} onValueChange={(v) => setInviteRole(v as typeof inviteRole)}>
-                  <SelectTrigger className="w-full sm:w-36">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="admin">{t('settings.roles.admin')}</SelectItem>
-                    <SelectItem value="member">{t('settings.roles.member')}</SelectItem>
-                    <SelectItem value="viewer">{t('settings.roles.viewer')}</SelectItem>
-                  </SelectContent>
-                </Select>
-                <Button type="submit" size="sm" disabled={busy} className="shrink-0">
-                  <UserPlus className="size-3.5" />
-                  <span>{t('settings.inviteMember')}</span>
-                </Button>
-              </form>
-
-              <div className="divide-y rounded-lg border overflow-hidden">
-                {(membersQuery.data ?? []).map((m) => (
-                  <div
-                    key={m.id}
-                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <LetterAvatar text={m.name} size="sm" />
-                      <div className="min-w-0">
-                        <p className="font-medium text-sm truncate">{m.name}</p>
-                        <p className="font-mono text-2xs text-muted-foreground truncate">{m.userId}</p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Select
-                        value={m.role}
-                        onValueChange={async (role) => {
-                          if (!organizationId) return
-                          try {
-                            await updateOrganizationMember({
-                              data: {
-                                organizationId,
-                                memberId: m.id,
-                                role: role as 'owner' | 'admin' | 'member' | 'viewer',
-                              },
-                            })
-                            void queryClient.invalidateQueries({ queryKey: ['org-members', organizationId] })
-                            notify(t('common.savedSuccessfully'), 'success')
-                          } catch (err) {
-                            notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
-                          }
-                        }}
-                      >
-                        <SelectTrigger className="h-8 w-28 text-xs">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="owner">{t('settings.roles.owner')}</SelectItem>
-                          <SelectItem value="admin">{t('settings.roles.admin')}</SelectItem>
-                          <SelectItem value="member">{t('settings.roles.member')}</SelectItem>
-                          <SelectItem value="viewer">{t('settings.roles.viewer')}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        className="hover:bg-destructive-soft"
-                        aria-label={t('common.delete')}
-                        onClick={async () => {
-                          if (!organizationId) return
-                          try {
-                            await removeOrganizationMember({ data: { organizationId, memberId: m.id } })
-                            void queryClient.invalidateQueries({ queryKey: ['org-members', organizationId] })
-                          } catch (err) {
-                            notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
-                          }
-                        }}
-                      >
-                        <Trash2 className="size-3.5 text-destructive" />
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {pendingInvitations.length > 0 && (
-                <div className="space-y-2 pt-2">
-                  <p className="eyebrow">{t('settings.pendingInvitations')}</p>
-                  <div className="divide-y rounded-lg border overflow-hidden">
-                    {pendingInvitations.map((inv) => (
-                      <div key={inv.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs">
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <TintedIcon icon={Mail} tone="warning" size="sm" />
-                          <span className="min-w-0 break-all font-medium">{inv.email}</span>
-                          <Badge variant="secondary">
-                            {inv.role === 'admin' || inv.role === 'member' || inv.role === 'viewer'
-                              ? t(`settings.roles.${inv.role}`) : inv.role}
-                          </Badge>
-                        </div>
-                        <div className="flex flex-wrap gap-1">
-                          <Button variant="ghost" size="sm" disabled={busy} onClick={() => void handleInvitationResend(inv.id)}>
-                            {t('invitation.sendEmail')}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="text-destructive hover:text-destructive hover:bg-destructive-soft"
-                            onClick={async () => {
-                              if (!organizationId) return
-                              await revokeOrganizationInvitation({ data: { organizationId, invitationId: inv.id } })
-                              void queryClient.invalidateQueries({ queryKey: ['org-invitations', organizationId] })
-                            }}
-                          >
-                            {t('common.revoke')}
-                          </Button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        {/* AI Search (Admin Only) */}
-        {isPlatformAdmin && (
-          <TabsContent value="ai" className="space-y-5">
-            <Alert variant="info">
-              <Sparkles className="size-4" />
-              <AlertDescription>{t('settings.aiOptionalNote')}</AlertDescription>
-            </Alert>
-
-            {/* Index Status with Progress Bar */}
-            {indexStatusQuery.data && (
-              <Card className="overflow-hidden">
-                <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-3">
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border/80 bg-muted/25 p-4">
                   <div className="flex items-start gap-3">
-                    <TintedIcon icon={Database} tone="neutral" />
+                    <TintedIcon icon={Fingerprint} tone="neutral" />
                     <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <CardTitle>{t('settings.indexStatusTitle')}</CardTitle>
+                      <div className="flex items-center gap-2">
+                        <p className="text-sm font-medium">{t('settings.managePasskeys')}</p>
                         <StatusPulse
-                          tone={indexStatusQuery.data.embeddingConfigured ? 'healthy' : 'neutral'}
-                          label={indexStatusQuery.data.embeddingConfigured ? t('common.active') : t('common.disabled')}
+                          tone={capabilities.passkeyEnabled ? 'healthy' : 'neutral'}
+                          label={capabilities.passkeyEnabled ? t('common.enabled') : t('common.disabled')}
                         />
                       </div>
-                      <CardDescription>
-                        {t('settings.indexedMessages', {
-                          indexed: formatNumber(indexStatusQuery.data.indexed, locale),
-                          total: formatNumber(indexStatusQuery.data.total, locale),
-                        })}
-                      </CardDescription>
+                      <p className="text-xs text-muted-foreground">
+                        {capabilities.passkeyEnabled ? t('common.enabled') : t('settings.passkeyUnavailable')}
+                      </p>
                     </div>
                   </div>
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={busy || !indexStatusQuery.data.embeddingConfigured}
+                    disabled={!capabilities.passkeyEnabled}
                     onClick={async () => {
-                      setBusy(true)
-                      try {
-                        await reindexMail()
-                        notify(t('settings.reindexQueued'), 'success')
-                        void queryClient.invalidateQueries({ queryKey: ['search-index-status'] })
-                      } catch (err) {
-                        notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
-                      } finally {
-                        setBusy(false)
-                      }
+                      const res = await authClient.passkey.addPasskey()
+                      if (res?.error) notify(res.error.message || t('common.unexpectedError'), 'error')
+                      else notify(t('settings.passkeyAdded'), 'success')
                     }}
                   >
-                    <RefreshCw className="size-3.5" />
-                    <span>{t('settings.reindexNow')}</span>
+                    <KeyRound className="size-3.5" />
+                    <span>{t('settings.addPasskey')}</span>
                   </Button>
-                </CardHeader>
-                <CardContent className="pt-0">
-                  <div
-                    role="progressbar"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={Math.round(indexPct)}
-                    aria-label={t('settings.indexStatusTitle')}
-                    className="h-2 w-full rounded-full bg-muted overflow-hidden"
-                  >
-                    <div
-                      className="h-full rounded-full bg-primary transition-[width] duration-500"
-                      style={{ width: `${indexPct}%` }}
-                    />
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* ADMIN SETTINGS: Workspace & Team */}
+          {activeTab === 'workspace' && canManageWorkspace && (
+            <>
+              <Card>
+                <CardHeader className="pb-4 border-b border-border/70">
+                  <div className="flex items-center gap-3">
+                    <TintedIcon icon={Building2} tone="primary" />
+                    <CardTitle>{t('settings.workspaceDetails')}</CardTitle>
                   </div>
+                </CardHeader>
+                <CardContent className="pt-5">
+                  <form onSubmit={saveWorkspace} className="space-y-4 max-w-xl">
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="ws-name">{t('settings.workspaceName')}</Label>
+                        <Input id="ws-name" value={wsName} onChange={(e) => setWsName(e.target.value)} required />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="ws-slug">{t('settings.workspaceSlug')}</Label>
+                        <Input id="ws-slug" value={wsSlug} onChange={(e) => setWsSlug(e.target.value)} required />
+                      </div>
+                    </div>
+                    <Button type="submit" size="sm" disabled={busy || !organizationId}>
+                      {busy ? t('common.saving') : t('common.save')}
+                    </Button>
+                  </form>
                 </CardContent>
               </Card>
-            )}
 
-            {/* Embedding Model */}
-            <Card>
-              <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-4 border-b">
-                <div className="flex items-start gap-3">
-                  <ProviderBrandIcon driver="embedding" />
-                  <div>
-                    <CardTitle>{t('settings.embeddingTitle')}</CardTitle>
-                    <CardDescription>{t('settings.aiSearchSubtitle')}</CardDescription>
+              <Card>
+                <CardHeader className="pb-4 border-b border-border/70">
+                  <div className="flex items-center gap-3">
+                    <TintedIcon icon={Users} tone="neutral" />
+                    <CardTitle>{t('settings.membersTitle')}</CardTitle>
                   </div>
-                </div>
-                {embeddingCfg?.envDetected && (
-                  <Badge variant="secondary" className="gap-1">
-                    <Lock className="size-3" />
-                    <span>{t('common.lockedByEnv')}</span>
-                  </Badge>
-                )}
-              </CardHeader>
-              <CardContent className="pt-5">
-                <form onSubmit={handleSaveEmbedding} className="space-y-3.5 max-w-lg">
-                  <div className="space-y-1.5">
-                    <Label>{t('settings.aiEndpoint')}</Label>
+                </CardHeader>
+                <CardContent className="pt-5 space-y-4">
+                  <form onSubmit={handleInvite} className="flex flex-col sm:flex-row gap-2 rounded-xl border border-border/75 bg-muted/40 p-2.5">
                     <Input
-                      type="url"
-                      value={embEndpoint}
-                      onChange={(e) => setEmbEndpoint(e.target.value)}
-                      disabled={embeddingCfg?.lockedFields.includes('endpoint')}
+                      type="email"
+                      value={inviteEmail}
+                      onChange={(e) => setInviteEmail(e.target.value)}
+                      placeholder={t('settings.inviteEmail')}
+                      aria-label={t('settings.inviteEmail')}
+                      className="flex-1"
                       required
                     />
+                    <Select value={inviteRole} onValueChange={(v) => setInviteRole(v as typeof inviteRole)}>
+                      <SelectTrigger className="w-full sm:w-36">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="admin">{t('settings.roles.admin')}</SelectItem>
+                        <SelectItem value="member">{t('settings.roles.member')}</SelectItem>
+                        <SelectItem value="viewer">{t('settings.roles.viewer')}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Button type="submit" size="sm" disabled={busy} className="h-9 rounded-xl shrink-0">
+                      <UserPlus className="size-3.5" />
+                      <span>{t('settings.inviteMember')}</span>
+                    </Button>
+                  </form>
+
+                  <div className="divide-y divide-border/70 rounded-xl border border-border/80 overflow-hidden">
+                    {(membersQuery.data ?? []).map((m) => (
+                      <div
+                        key={m.id}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <LetterAvatar text={m.name} size="sm" />
+                          <div className="min-w-0">
+                            <p className="font-medium text-sm truncate">{m.name}</p>
+                            <p className="font-mono text-2xs text-muted-foreground truncate">{m.userId}</p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Select
+                            value={m.role}
+                            onValueChange={async (role) => {
+                              if (!organizationId) return
+                              try {
+                                await updateOrganizationMember({
+                                  data: {
+                                    organizationId,
+                                    memberId: m.id,
+                                    role: role as 'owner' | 'admin' | 'member' | 'viewer',
+                                  },
+                                })
+                                void queryClient.invalidateQueries({ queryKey: ['org-members', organizationId] })
+                                notify(t('common.savedSuccessfully'), 'success')
+                              } catch (err) {
+                                notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+                              }
+                            }}
+                          >
+                            <SelectTrigger className="h-8 w-28 text-xs rounded-lg">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="owner">{t('settings.roles.owner')}</SelectItem>
+                              <SelectItem value="admin">{t('settings.roles.admin')}</SelectItem>
+                              <SelectItem value="member">{t('settings.roles.member')}</SelectItem>
+                              <SelectItem value="viewer">{t('settings.roles.viewer')}</SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className="hover:bg-destructive-soft"
+                            aria-label={t('common.delete')}
+                            onClick={async () => {
+                              if (!organizationId) return
+                              try {
+                                await removeOrganizationMember({ data: { organizationId, memberId: m.id } })
+                                void queryClient.invalidateQueries({ queryKey: ['org-members', organizationId] })
+                              } catch (err) {
+                                notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+                              }
+                            }}
+                          >
+                            <Trash2 className="size-3.5 text-destructive" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <Label>{t('settings.aiModel')}</Label>
-                      <Input
-                        value={embModel}
-                        onChange={(e) => setEmbModel(e.target.value)}
-                        disabled={embeddingCfg?.lockedFields.includes('model')}
-                        required
-                      />
+
+                  {pendingInvitations.length > 0 && (
+                    <div className="space-y-2 pt-2">
+                      <p className="eyebrow">{t('settings.pendingInvitations')}</p>
+                      <div className="divide-y divide-border/70 rounded-xl border border-border/80 overflow-hidden">
+                        {pendingInvitations.map((inv) => (
+                          <div key={inv.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs">
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <TintedIcon icon={Mail} tone="warning" size="sm" />
+                              <span className="min-w-0 break-all font-medium">{inv.email}</span>
+                              <Badge variant="secondary">
+                                {inv.role === 'admin' || inv.role === 'member' || inv.role === 'viewer'
+                                  ? t(`settings.roles.${inv.role}`)
+                                  : inv.role}
+                              </Badge>
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              <Button variant="ghost" size="sm" disabled={busy} onClick={() => void handleInvitationResend(inv.id)}>
+                                {t('invitation.sendEmail')}
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="text-destructive hover:text-destructive hover:bg-destructive-soft"
+                                onClick={async () => {
+                                  if (!organizationId) return
+                                  await revokeOrganizationInvitation({ data: { organizationId, invitationId: inv.id } })
+                                  void queryClient.invalidateQueries({ queryKey: ['org-invitations', organizationId] })
+                                }}
+                              >
+                                {t('common.revoke')}
+                              </Button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                    <div className="space-y-1.5">
-                      <Label>{t('settings.aiDimensions')}</Label>
-                      <Input
-                        type="number"
-                        min={1}
-                        max={4096}
-                        value={embDims}
-                        onChange={(e) => setEmbDims(e.target.value)}
-                        disabled={embeddingCfg?.lockedFields.includes('dimensions')}
-                        required
-                      />
+                  )}
+                </CardContent>
+              </Card>
+            </>
+          )}
+
+          {/* ADMIN SETTINGS: AI Search (Platform Admin Only) */}
+          {activeTab === 'ai' && isPlatformAdmin && (
+            <>
+              <Alert variant="info">
+                <Sparkles className="size-4" />
+                <AlertDescription>{t('settings.aiOptionalNote')}</AlertDescription>
+              </Alert>
+
+              {indexStatusQuery.data && (
+                <Card className="overflow-hidden">
+                  <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-3">
+                    <div className="flex items-start gap-3">
+                      <TintedIcon icon={Database} tone="neutral" />
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <CardTitle>{t('settings.indexStatusTitle')}</CardTitle>
+                          <StatusPulse
+                            tone={indexStatusQuery.data.embeddingConfigured ? 'healthy' : 'neutral'}
+                            label={indexStatusQuery.data.embeddingConfigured ? t('common.active') : t('common.disabled')}
+                          />
+                        </div>
+                        <CardDescription>
+                          {t('settings.indexedMessages', {
+                            indexed: formatNumber(indexStatusQuery.data.indexed, locale),
+                            total: formatNumber(indexStatusQuery.data.total, locale),
+                          })}
+                        </CardDescription>
+                      </div>
                     </div>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label>{t('settings.aiApiKey')}</Label>
-                    <Input
-                      type="password"
-                      value={embKey}
-                      onChange={(e) => setEmbKey(e.target.value)}
-                      placeholder={embeddingCfg?.hasApiKey ? t('common.leaveBlankToKeep') : undefined}
-                      disabled={embeddingCfg?.lockedFields.includes('apiKey')}
-                    />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     <Button
-                      type="button"
                       variant="outline"
                       size="sm"
-                      disabled={busy}
+                      disabled={busy || !indexStatusQuery.data.embeddingConfigured}
                       onClick={async () => {
                         setBusy(true)
                         try {
-                          const res = await testAIProvider({
-                            data: {
-                              kind: 'embedding',
-                              driver: 'openai-compatible',
-                              endpoint: embEndpoint.trim(),
-                              model: embModel.trim(),
-                              dimensions: Number(embDims) || 1536,
-                              ...(embKey.trim() ? { apiKey: embKey.trim() } : {}),
-                            },
-                          })
-                          notify(
-                            res.status === 'passed' ? t('providers.testPassed') : t('providers.testFailed'),
-                            res.status === 'passed' ? 'success' : 'error',
-                          )
-                        } catch {
-                          notify(t('providers.testFailed'), 'error')
+                          await reindexMail()
+                          notify(t('settings.reindexQueued'), 'success')
+                          void queryClient.invalidateQueries({ queryKey: ['search-index-status'] })
+                        } catch (err) {
+                          notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
                         } finally {
                           setBusy(false)
                         }
                       }}
                     >
-                      {t('settings.testModel')}
+                      <RefreshCw className="size-3.5" />
+                      <span>{t('settings.reindexNow')}</span>
                     </Button>
-                    <Button type="submit" size="sm" disabled={busy}>
-                      {t('settings.saveModel')}
-                    </Button>
-                    {embeddingCfg && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="text-destructive hover:text-destructive hover:bg-destructive/10"
-                        onClick={async () => {
-                          await removeAIProvider({ data: { configId: embeddingCfg.id } })
-                          void queryClient.invalidateQueries({ queryKey: ['ai-providers'] })
-                          notify(t('common.deletedSuccessfully'), 'success')
-                        }}
-                      >
-                        {t('settings.removeModel')}
-                      </Button>
-                    )}
-                  </div>
-                </form>
-              </CardContent>
-            </Card>
-
-            {/* Reranker Model */}
-            <Card>
-              <CardHeader className="pb-4 border-b">
-                <div className="flex items-center gap-3">
-                  <ProviderBrandIcon driver={rerankDriver} />
-                  <CardTitle>{t('settings.rerankerTitle')}</CardTitle>
-                </div>
-              </CardHeader>
-              <CardContent className="pt-5">
-                <form onSubmit={handleSaveReranker} className="space-y-3.5 max-w-lg">
-                  <div className="space-y-1.5">
-                    <Label>{t('settings.aiDriver')}</Label>
-                    <Select value={rerankDriver} onValueChange={(v) => setRerankDriver(v as typeof rerankDriver)}>
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="cohere">Cohere</SelectItem>
-                        <SelectItem value="jina">Jina</SelectItem>
-                        <SelectItem value="openai-compatible">OpenAI-compatible</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label>{t('settings.aiEndpoint')}</Label>
-                    <Input
-                      type="url"
-                      value={rerankEndpoint}
-                      onChange={(e) => setRerankEndpoint(e.target.value)}
-                      placeholder="https://api.cohere.com/v2/rerank"
-                      required
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label>{t('settings.aiModel')}</Label>
-                    <Input
-                      value={rerankModel}
-                      onChange={(e) => setRerankModel(e.target.value)}
-                      placeholder="rerank-v3.5"
-                      required
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label>{t('settings.aiApiKey')}</Label>
-                    <Input
-                      type="password"
-                      value={rerankKey}
-                      onChange={(e) => setRerankKey(e.target.value)}
-                      placeholder={rerankerCfg?.hasApiKey ? t('common.leaveBlankToKeep') : undefined}
-                    />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <Button type="submit" size="sm" disabled={busy}>
-                      {t('settings.saveModel')}
-                    </Button>
-                    {rerankerCfg && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="text-destructive hover:text-destructive hover:bg-destructive-soft"
-                        onClick={async () => {
-                          await removeAIProvider({ data: { configId: rerankerCfg.id } })
-                          void queryClient.invalidateQueries({ queryKey: ['ai-providers'] })
-                          notify(t('common.deletedSuccessfully'), 'success')
-                        }}
-                      >
-                        {t('settings.removeModel')}
-                      </Button>
-                    )}
-                  </div>
-                </form>
-              </CardContent>
-            </Card>
-          </TabsContent>
-        )}
-
-        {/* Security */}
-        <TabsContent value="security">
-          <Card>
-            <CardHeader className="pb-4 border-b">
-              <div className="flex items-start gap-3">
-                <TintedIcon icon={ShieldCheck} tone="neutral" />
-                <div>
-                  <CardTitle>{t('settings.securityTitle')}</CardTitle>
-                  <CardDescription>{t('settings.securitySubtitle')}</CardDescription>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent className="pt-5 space-y-4">
-              <Alert variant="info">
-                <ShieldCheck className="size-4" />
-                <AlertDescription>{t('settings.securityEnvNote')}</AlertDescription>
-              </Alert>
-
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border p-4">
-                <div className="flex items-start gap-3">
-                  <TintedIcon icon={Fingerprint} tone="neutral" />
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <p className="text-sm font-medium">{t('settings.managePasskeys')}</p>
-                      <StatusPulse
-                        tone={capabilities.passkeyEnabled ? 'healthy' : 'neutral'}
-                        label={capabilities.passkeyEnabled ? t('common.enabled') : t('common.disabled')}
+                  </CardHeader>
+                  <CardContent className="pt-0">
+                    <div
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={Math.round(indexPct)}
+                      aria-label={t('settings.indexStatusTitle')}
+                      className="h-2 w-full rounded-full bg-muted overflow-hidden"
+                    >
+                      <div
+                        className="h-full rounded-full bg-primary transition-[width] duration-500"
+                        style={{ width: `${indexPct}%` }}
                       />
                     </div>
-                    <p className="text-xs text-muted-foreground">
-                      {capabilities.passkeyEnabled ? t('common.enabled') : t('settings.passkeyUnavailable')}
-                    </p>
-                  </div>
-                </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={!capabilities.passkeyEnabled}
-                  onClick={async () => {
-                    const res = await authClient.passkey.addPasskey()
-                    if (res?.error) notify(res.error.message || t('common.unexpectedError'), 'error')
-                    else notify(t('settings.passkeyAdded'), 'success')
-                  }}
-                >
-                  <KeyRound className="size-3.5" />
-                  <span>{t('settings.addPasskey')}</span>
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-      </Tabs>
-    </div>
-  )
-}
+                  </CardContent>
+                </Card>
+              )}
 
-/** Miniature app layout rendered with the real design tokens of the given color scheme. */
-function ThemePreview({ scheme }: { scheme: 'light' | 'dark' }) {
-  return (
-    <div data-theme={scheme} className="flex h-full w-full bg-background">
-      <div className="w-1/4 space-y-1.5 border-r border-sidebar-border bg-sidebar p-1.5">
-        <div className="h-2 w-full rounded-sm bg-primary" />
-        <div className="h-1.5 w-4/5 rounded-sm bg-muted-foreground/40" />
-        <div className="h-1.5 w-3/5 rounded-sm bg-muted-foreground/25" />
-      </div>
-      <div className="flex-1 space-y-1.5 p-2">
-        <div className="h-2 w-1/2 rounded-sm bg-foreground/30" />
-        <div className="grid grid-cols-2 gap-1.5">
-          <div className="h-8 rounded-sm border bg-card" />
-          <div className="h-8 rounded-sm border bg-card" />
+              <Card>
+                <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-4 border-b border-border/70">
+                  <div className="flex items-start gap-3">
+                    <ProviderBrandIcon driver="embedding" />
+                    <div>
+                      <CardTitle>{t('settings.embeddingTitle')}</CardTitle>
+                      <CardDescription>{t('settings.aiSearchSubtitle')}</CardDescription>
+                    </div>
+                  </div>
+                  {embeddingCfg?.envDetected && (
+                    <Badge variant="secondary" className="gap-1">
+                      <Lock className="size-3" />
+                      <span>{t('common.lockedByEnv')}</span>
+                    </Badge>
+                  )}
+                </CardHeader>
+                <CardContent className="pt-5">
+                  <form onSubmit={handleSaveEmbedding} className="space-y-3.5 max-w-lg">
+                    <div className="space-y-1.5">
+                      <Label>{t('settings.aiEndpoint')}</Label>
+                      <Input
+                        type="url"
+                        value={embEndpoint}
+                        onChange={(e) => setEmbEndpoint(e.target.value)}
+                        disabled={embeddingCfg?.lockedFields.includes('endpoint')}
+                        required
+                      />
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <Label>{t('settings.aiModel')}</Label>
+                        <Input
+                          value={embModel}
+                          onChange={(e) => setEmbModel(e.target.value)}
+                          disabled={embeddingCfg?.lockedFields.includes('model')}
+                          required
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label>{t('settings.aiDimensions')}</Label>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={4096}
+                          value={embDims}
+                          onChange={(e) => setEmbDims(e.target.value)}
+                          disabled={embeddingCfg?.lockedFields.includes('dimensions')}
+                          required
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>{t('settings.aiApiKey')}</Label>
+                      <Input
+                        type="password"
+                        value={embKey}
+                        onChange={(e) => setEmbKey(e.target.value)}
+                        placeholder={embeddingCfg?.hasApiKey ? t('common.leaveBlankToKeep') : undefined}
+                        disabled={embeddingCfg?.lockedFields.includes('apiKey')}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true)
+                          try {
+                            const res = await testAIProvider({
+                              data: {
+                                kind: 'embedding',
+                                driver: 'openai-compatible',
+                                endpoint: embEndpoint.trim(),
+                                model: embModel.trim(),
+                                dimensions: Number(embDims) || 1536,
+                                ...(embKey.trim() ? { apiKey: embKey.trim() } : {}),
+                              },
+                            })
+                            notify(
+                              res.status === 'passed' ? t('providers.testPassed') : t('providers.testFailed'),
+                              res.status === 'passed' ? 'success' : 'error',
+                            )
+                          } catch {
+                            notify(t('providers.testFailed'), 'error')
+                          } finally {
+                            setBusy(false)
+                          }
+                        }}
+                      >
+                        {t('settings.testModel')}
+                      </Button>
+                      <Button type="submit" size="sm" disabled={busy}>
+                        {t('settings.saveModel')}
+                      </Button>
+                      {embeddingCfg && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="text-destructive hover:text-destructive hover:bg-destructive-soft"
+                          onClick={async () => {
+                            await removeAIProvider({ data: { configId: embeddingCfg.id } })
+                            void queryClient.invalidateQueries({ queryKey: ['ai-providers'] })
+                            notify(t('common.deletedSuccessfully'), 'success')
+                          }}
+                        >
+                          {t('settings.removeModel')}
+                        </Button>
+                      )}
+                    </div>
+                  </form>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-4 border-b border-border/70">
+                  <div className="flex items-center gap-3">
+                    <ProviderBrandIcon driver={rerankDriver} />
+                    <CardTitle>{t('settings.rerankerTitle')}</CardTitle>
+                  </div>
+                </CardHeader>
+                <CardContent className="pt-5">
+                  <form onSubmit={handleSaveReranker} className="space-y-3.5 max-w-lg">
+                    <div className="space-y-1.5">
+                      <Label>{t('settings.aiDriver')}</Label>
+                      <Select value={rerankDriver} onValueChange={(v) => setRerankDriver(v as typeof rerankDriver)}>
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="cohere">Cohere</SelectItem>
+                          <SelectItem value="jina">Jina</SelectItem>
+                          <SelectItem value="openai-compatible">OpenAI-compatible</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>{t('settings.aiEndpoint')}</Label>
+                      <Input
+                        type="url"
+                        value={rerankEndpoint}
+                        onChange={(e) => setRerankEndpoint(e.target.value)}
+                        placeholder="https://api.cohere.com/v2/rerank"
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>{t('settings.aiModel')}</Label>
+                      <Input
+                        value={rerankModel}
+                        onChange={(e) => setRerankModel(e.target.value)}
+                        placeholder="rerank-v3.5"
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>{t('settings.aiApiKey')}</Label>
+                      <Input
+                        type="password"
+                        value={rerankKey}
+                        onChange={(e) => setRerankKey(e.target.value)}
+                        placeholder={rerankerCfg?.hasApiKey ? t('common.leaveBlankToKeep') : undefined}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Button type="submit" size="sm" disabled={busy}>
+                        {t('settings.saveModel')}
+                      </Button>
+                      {rerankerCfg && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="text-destructive hover:text-destructive hover:bg-destructive-soft"
+                          onClick={async () => {
+                            await removeAIProvider({ data: { configId: rerankerCfg.id } })
+                            void queryClient.invalidateQueries({ queryKey: ['ai-providers'] })
+                            notify(t('common.deletedSuccessfully'), 'success')
+                          }}
+                        >
+                          {t('settings.removeModel')}
+                        </Button>
+                      )}
+                    </div>
+                  </form>
+                </CardContent>
+              </Card>
+            </>
+          )}
+
+          {/* ADMIN SETTINGS: Platform System & Setup Guide (Platform Admin Only) */}
+          {activeTab === 'system' && isPlatformAdmin && (
+            <>
+              <Card>
+                <CardHeader className="pb-4 border-b border-border/70">
+                  <div className="flex items-start gap-3">
+                    <TintedIcon icon={SlidersHorizontal} tone="primary" />
+                    <div>
+                      <CardTitle>{t('settings.tabs.system')}</CardTitle>
+                      <CardDescription>{t('settings.systemSubtitle')}</CardDescription>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="p-0 divide-y divide-border/70">
+                  <div className="flex items-start justify-between gap-4 px-6 py-4">
+                    <div className="min-w-0 space-y-1">
+                      <Label htmlFor="enhanced-avatar" className="text-sm font-medium">
+                        {t('settings.enhancedAvatar')}
+                      </Label>
+                      <p id="enhanced-avatar-description" className="text-xs text-muted-foreground leading-relaxed">
+                        {t('settings.enhancedAvatarDescription')}
+                      </p>
+                    </div>
+                    <Switch
+                      id="enhanced-avatar"
+                      aria-describedby="enhanced-avatar-description"
+                      aria-busy={setEnhancedAvatar.isPending || undefined}
+                      checked={setEnhancedAvatar.isPending ? setEnhancedAvatar.variables ?? enhancedAvatar : enhancedAvatar}
+                      disabled={setEnhancedAvatar.isPending}
+                      onCheckedChange={(checked) => setEnhancedAvatar.mutate(checked)}
+                      className="mt-0.5 shrink-0"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-4">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <TintedIcon icon={BookOpen} tone="neutral" size="sm" className="mt-0.5" />
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-sm font-medium text-foreground">{t('settings.setupWizardCardTitle')}</p>
+                        <p className="text-xs text-muted-foreground leading-relaxed">{t('settings.setupWizardCardHint')}</p>
+                      </div>
+                    </div>
+                    <Button variant="outline" size="sm" asChild className="shrink-0">
+                      <Link to="/setup">
+                        <BookOpen className="size-3.5" />
+                        <span>{t('settings.reopenSetup')}</span>
+                      </Link>
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            </>
+          )}
         </div>
       </div>
     </div>

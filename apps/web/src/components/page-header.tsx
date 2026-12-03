@@ -19,17 +19,17 @@ export function PageHeader({
 }) {
   return (
     <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-      <div className="flex items-start gap-3 min-w-0">
+      <div className="flex items-start gap-3.5 min-w-0">
         {icon && <TintedIcon icon={icon} tone={tone} size="lg" className="hidden sm:inline-flex" />}
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl font-semibold text-foreground sm:text-2xl">{title}</h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-xl font-bold text-foreground sm:text-2xl">{title}</h1>
             {badge}
           </div>
-          {description && <p className="mt-1 max-w-prose text-sm text-muted-foreground">{description}</p>}
+          {description && <p className="mt-1 max-w-prose text-sm text-muted-foreground leading-relaxed">{description}</p>}
         </div>
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2.5 shrink-0">{actions}</div>}
     </div>
   )
 }
@@ -48,10 +48,10 @@ export function EmptyState({
   action?: ReactNode
 }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed bg-card px-6 py-12 text-center">
-      <TintedIcon icon={Icon} tone={tone} size="lg" className="mb-3" />
+    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border/90 bg-card/70 px-6 py-14 text-center">
+      <TintedIcon icon={Icon} tone={tone} size="lg" className="mb-3.5" />
       <p className="text-sm font-semibold text-foreground">{title}</p>
-      {description && <p className="mt-1 max-w-sm text-xs text-muted-foreground leading-relaxed">{description}</p>}
+      {description && <p className="mt-1.5 max-w-sm text-xs text-muted-foreground leading-relaxed">{description}</p>}
       {action && <div className="mt-5">{action}</div>}
     </div>
   )

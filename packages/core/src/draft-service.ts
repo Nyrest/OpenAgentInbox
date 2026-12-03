@@ -1,11 +1,12 @@
-import { attachments, backgroundJobs, drafts, messages, outboxEvents, scheduledMessages, threads, type Db } from "@openagentinbox/db";
-import { ConflictError, NotFoundError, ValidationError, type ActorContext } from "@openagentinbox/shared";
-import { and, desc, eq, getTableColumns, lt, or, sql } from "drizzle-orm";
+import { attachments, backgroundJobs, drafts, inboxes, messages, outboxEvents, scheduledMessages, threads, type Db } from "@openagentinbox/db";
+import { ConflictError, ForbiddenError, NotFoundError, paginationSchema, ValidationError, type ActorContext } from "@openagentinbox/shared";
+import { and, asc, desc, eq, getTableColumns, gt, lt, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { AuthzService } from "./authz";
 import { STORAGE_DELETE_JOB } from "./attachment-service";
+import { visibleInboxPredicate } from "./inbox-service";
 import {
-  createDraftSchema, decodeMailCursor, draftListSchema, draftLocatorSchema, mailPage, parseMailInput, rescheduleDraftSchema,
+  createDraftSchema, decodeMailCursor, draftListSchema, draftLocatorSchema, mailIdSchema, mailPage, parseMailInput, rescheduleDraftSchema,
   scheduleDraftSchema, scheduleLocatorSchema, sendDraftSchema, updateDraftSchema,
 } from "./mail-input";
 import { attachmentMetadata, type MailTransaction } from "./mail-storage";
@@ -14,6 +15,11 @@ import { findQueueReceipt, mailFingerprint, MAIL_SEND_JOB } from "./outbound-mai
 
 type DraftLocator = z.input<typeof draftLocatorSchema>;
 const { headersJson: _headersJson, ...draftFields } = getTableColumns(drafts);
+
+export const inboxDraftListSchema = paginationSchema.extend({
+  organizationId: mailIdSchema.optional(),
+  inboxId: mailIdSchema.optional(),
+});
 
 export class DraftService {
   constructor(private readonly db: Db, private readonly authz: AuthzService, private readonly messages: MessageService) {}
@@ -25,6 +31,20 @@ export class DraftService {
     const rows = await this.db.select(draftFields).from(drafts).where(and(eq(drafts.inboxId, data.inboxId),
       cursor ? or(lt(drafts.updatedAt, cursor[0]), and(eq(drafts.updatedAt, cursor[0]), lt(drafts.id, cursor[1]))) : undefined,
     )).orderBy(desc(drafts.updatedAt), desc(drafts.id)).limit(data.limit + 1);
+    return mailPage(rows, data.limit, (row) => row.updatedAt);
+  }
+
+  async listInboxDrafts(actor: ActorContext, input: z.input<typeof inboxDraftListSchema>) {
+    const data = parseMailInput(inboxDraftListSchema, input);
+    const scope = await this.inboxListScope(actor, data);
+    const cursor = decodeMailCursor(data.cursor);
+    const rows = await this.db.select({
+      id: drafts.id, inboxId: drafts.inboxId, recipients: drafts.recipients, subject: drafts.subject, updatedAt: drafts.updatedAt,
+    }).from(drafts)
+      .innerJoin(inboxes, eq(inboxes.id, drafts.inboxId))
+      .where(and(scope,
+        cursor ? or(lt(drafts.updatedAt, cursor[0]), and(eq(drafts.updatedAt, cursor[0]), lt(drafts.id, cursor[1]))) : undefined,
+      )).orderBy(desc(drafts.updatedAt), desc(drafts.id)).limit(data.limit + 1);
     return mailPage(rows, data.limit, (row) => row.updatedAt);
   }
 
@@ -99,6 +119,30 @@ export class DraftService {
         and(eq(scheduledMessages.scheduledAt, cursor[0]), lt(scheduledMessages.id, cursor[1]))) : undefined,
     )).orderBy(desc(scheduledMessages.scheduledAt), desc(scheduledMessages.id)).limit(data.limit + 1);
     return mailPage(rows, data.limit, (row) => row.scheduledAt);
+  }
+
+  async listInboxScheduledMessages(actor: ActorContext, input: z.input<typeof inboxDraftListSchema>) {
+    const data = parseMailInput(inboxDraftListSchema, input);
+    const scope = await this.inboxListScope(actor, data);
+    const cursor = decodeMailCursor(data.cursor);
+    const rows = await this.db.select({ ...getTableColumns(scheduledMessages), subject: messages.subject })
+      .from(scheduledMessages)
+      .innerJoin(inboxes, eq(inboxes.id, scheduledMessages.inboxId))
+      .leftJoin(messages, and(eq(messages.id, scheduledMessages.messageId), eq(messages.inboxId, scheduledMessages.inboxId)))
+      .where(and(scope, eq(scheduledMessages.status, "scheduled"),
+        cursor ? or(gt(scheduledMessages.scheduledAt, cursor[0]),
+          and(eq(scheduledMessages.scheduledAt, cursor[0]), gt(scheduledMessages.id, cursor[1]))) : undefined,
+      )).orderBy(asc(scheduledMessages.scheduledAt), asc(scheduledMessages.id)).limit(data.limit + 1);
+    return mailPage(rows, data.limit, (row) => row.scheduledAt);
+  }
+
+  private async inboxListScope(actor: ActorContext, { organizationId, inboxId }: z.input<typeof inboxDraftListSchema>) {
+    this.authz.requireScope(actor, "drafts:manage");
+    if (inboxId) {
+      const inbox = await this.authz.requireInbox(actor, inboxId, "send", "drafts:manage");
+      if (organizationId && organizationId !== inbox.organizationId) throw new ForbiddenError();
+    }
+    return and(visibleInboxPredicate(actor, organizationId, "send"), inboxId ? eq(inboxes.id, inboxId) : undefined);
   }
 
   async reschedule(actor: ActorContext, input: z.input<typeof rescheduleDraftSchema>) {

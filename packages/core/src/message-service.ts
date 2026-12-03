@@ -9,6 +9,8 @@ import type { AttachmentStorage } from "@openagentinbox/storage";
 import { and, desc, eq, exists, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { AuthzService } from "./authz";
+import { inboxMessageListSchema } from "./inbox-filter-input";
+import { inboxMessagePredicate, outboundRecipientPreview, withRecipientPreview } from "./inbox-message-scope";
 import { visibleInboxPredicate } from "./inbox-service";
 import { forwardedHtml, forwardedText, ingestInbound, processAutomationJob, type InboundMail } from "./inbound-mail";
 import {
@@ -60,16 +62,34 @@ export class MessageService {
   }
 
   async listMessages(actor: ActorContext, input: z.input<typeof messageListSchema> = {}) {
-    const data = parseMailInput(messageListSchema, input);
+    const page = await this.listMessagePage(actor, parseMailInput(messageListSchema, input));
+    return { ...page, items: page.items.map(({ recipientPreview: _recipientPreview, ...row }) => row) };
+  }
+
+  async listInboxMessages(actor: ActorContext, input: z.input<typeof inboxMessageListSchema>) {
+    const data = parseMailInput(inboxMessageListSchema, input);
+    const page = await this.listMessagePage(actor, data, data);
+    return { ...page, items: page.items.map(withRecipientPreview) };
+  }
+
+  private async listMessagePage(
+    actor: ActorContext, data: z.output<typeof messageListSchema>, browse?: z.output<typeof inboxMessageListSchema>,
+  ) {
     this.authz.requireScope(actor, "messages:read");
-    if (data.inboxId) await this.authz.requireInbox(actor, data.inboxId, "read", "messages:read");
+    if (data.inboxId) {
+      const inbox = await this.authz.requireInbox(actor, data.inboxId, "read", "messages:read");
+      if (browse?.organizationId && inbox.organizationId !== browse.organizationId) {
+        throw new ValidationError("Inbox does not match organization");
+      }
+    }
     const cursor = decodeMailCursor(data.cursor);
-    const rows = await this.db.select(summaryFields).from(messages)
+    const rows = await this.db.select({ ...summaryFields, recipientPreview: browse ? outboundRecipientPreview : sql<null>`null` }).from(messages)
       .innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.organizationId, messages.organizationId)))
       .where(and(
-        visibleInboxPredicate(actor), data.inboxId ? eq(messages.inboxId, data.inboxId) : undefined,
+        visibleInboxPredicate(actor, browse?.organizationId), data.inboxId ? eq(messages.inboxId, data.inboxId) : undefined,
         data.threadId ? eq(messages.threadId, data.threadId) : undefined,
-        data.archived === true ? isNotNull(messages.archivedAt) : isNull(messages.archivedAt),
+        browse ? inboxMessagePredicate(this.db, browse.folder, browse.criteria)
+          : data.archived === true ? isNotNull(messages.archivedAt) : isNull(messages.archivedAt),
         data.starred === undefined ? undefined : eq(messages.starred, data.starred),
         data.unread === undefined ? undefined : data.unread ? isNull(messages.readAt) : isNotNull(messages.readAt),
         data.labelId ? exists(this.db.select({ id: messageLabels.labelId }).from(messageLabels)

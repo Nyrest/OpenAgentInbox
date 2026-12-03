@@ -8,12 +8,26 @@ import { getWebRuntime } from '../lib/runtime.server'
 import { requireWebSession } from './session.server'
 
 const THEME_COOKIE_NAME = 'oai_theme'
+const ACCENT_COOKIE_NAME = 'oai_accent'
+const VALID_ACCENTS = new Set(['indigo', 'blue', 'violet', 'emerald', 'rose', 'amber'] as const)
+type ShellAccent = 'indigo' | 'blue' | 'violet' | 'emerald' | 'rose' | 'amber'
 
 function readThemeCookie(cookieHeader: string | null): Theme | undefined {
   if (!cookieHeader) return undefined
   for (const item of cookieHeader.split(';')) {
     const [name, value] = item.trim().split('=', 2)
     if (name === THEME_COOKIE_NAME) return themeSchema.safeParse(value).data
+  }
+  return undefined
+}
+
+function readAccentCookie(cookieHeader: string | null): ShellAccent | undefined {
+  if (!cookieHeader) return undefined
+  for (const item of cookieHeader.split(';')) {
+    const [name, value] = item.trim().split('=', 2)
+    if (name === ACCENT_COOKIE_NAME && value && VALID_ACCENTS.has(value as ShellAccent)) {
+      return value as ShellAccent
+    }
   }
   return undefined
 }
@@ -65,6 +79,7 @@ export const getShellPreferences = createServerFn().handler(async () => {
       acceptLanguage: headers.get('accept-language') ?? undefined,
     }),
     theme: themeSchema.safeParse(session?.user.theme).data ?? readThemeCookie(cookieHeader) ?? 'system',
+    accent: readAccentCookie(cookieHeader) ?? 'indigo',
     timezone: session?.user.timezone ?? 'UTC',
   }
 })

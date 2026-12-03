@@ -13,25 +13,16 @@
 }
 
 /*
- * Design system
- * -------------
- * Color roles
- *   primary      Brand indigo. Primary actions, selection, focus, links, AI/feature accents.
- *   secondary    Neutral. Secondary actions and quiet chips.
- *   accent       Soft primary tint used for hover/selected surfaces.
- *   success      Healthy, delivered, verified.
- *   warning      Needs attention, pending, degraded.
- *   info         Neutral information, inbound activity, documentation.
- *   destructive  Errors, failures, bounces, irreversible actions.
- * Every semantic role exposes: <role> (solid / icon), <role>-foreground (text on solid),
- * <role>-soft (tinted surface), <role>-soft-foreground (text on tinted surface), <role>-border.
- *
- * Type scale: text-2xs 11px (meta, badges) · xs 12px (secondary copy, labels) · sm 14px (body)
- *             · base 16px · lg/xl/2xl headings. Weights: 400 body, 500 UI, 600 headings.
- * Radius:     sm 4px · md 6px (controls) · lg 8px (panels, rows) · xl 12px (cards, dialogs).
+ * OpenAgentInbox Unified Design System
+ * ------------------------------------
+ * Light mode: Pure luminous canvas; hierarchy & depth come from multi-layered elevation shadows.
+ * Dark mode:  Deep obsidian canvas (L=0.105) with boldly lifted cards (L=0.205), clear borders,
+ *             specular top rims, and crisp high-legibility foreground text.
+ * Radius:     Soft modern geometry — controls 10px, panels/popovers 14px, cards 18px, modals 22px.
+ * Accents:    6 calibrated OKLCH themes (indigo, blue, violet, emerald, rose, amber).
  */
 @theme inline {
-  --font-sans: 'Inter', var(--font-cjk), ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-sans: 'Plus Jakarta Sans', 'Inter', var(--font-cjk), ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   --text-2xs: 0.6875rem;
@@ -96,13 +87,12 @@
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
 
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  /* Cap large radii so cards, dialogs and panels share one silhouette. */
-  --radius-2xl: calc(var(--radius) + 4px);
-  --radius-3xl: calc(var(--radius) + 4px);
+  --radius-sm: 0.5rem;
+  --radius-md: 0.625rem;
+  --radius-lg: 0.875rem;
+  --radius-xl: 1.125rem;
+  --radius-2xl: 1.375rem;
+  --radius-3xl: 1.75rem;
 }
 
 /* Locale-aware CJK fallbacks so Han glyphs use the regional form. */
@@ -116,77 +106,164 @@
   --font-cjk: 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Meiryo', 'Noto Sans CJK JP', 'Noto Sans JP';
 }
 
-/* Each color pairs its light and dark values; nested previews select the same palette. */
 :root {
-  --radius: 0.5rem;
+  --radius: 0.75rem;
 
-  --background: light-dark(oklch(0.985 0.002 260), oklch(0.155 0.008 262));
-  --foreground: light-dark(oklch(0.21 0.015 262), oklch(0.95 0.004 260));
-  --card: light-dark(oklch(1 0 0), oklch(0.19 0.009 262));
-  --card-foreground: light-dark(oklch(0.21 0.015 262), oklch(0.95 0.004 260));
-  --popover: light-dark(oklch(1 0 0), oklch(0.215 0.01 262));
-  --popover-foreground: light-dark(oklch(0.21 0.015 262), oklch(0.95 0.004 260));
+  /* Light: crisp clean white canvas + delicate physical shadow separation; Dark: deep obsidian + clear lifted surfaces */
+  --background: light-dark(oklch(0.992 0.001 260), oklch(0.105 0.01 262));
+  --foreground: light-dark(oklch(0.18 0.015 262), oklch(0.97 0.004 260));
+  --card: light-dark(oklch(1 0 0), oklch(0.192 0.013 262));
+  --card-foreground: light-dark(oklch(0.18 0.015 262), oklch(0.97 0.004 260));
+  --popover: light-dark(oklch(1 0 0), oklch(0.232 0.015 262));
+  --popover-foreground: light-dark(oklch(0.18 0.015 262), oklch(0.97 0.004 260));
 
-  --primary: light-dark(oklch(0.52 0.2 266), oklch(0.74 0.145 268));
-  --primary-foreground: light-dark(oklch(0.99 0.003 266), oklch(0.17 0.025 268));
-  --secondary: light-dark(oklch(0.955 0.004 260), oklch(0.25 0.01 262));
-  --secondary-foreground: light-dark(oklch(0.27 0.015 262), oklch(0.92 0.005 260));
-  --muted: light-dark(oklch(0.962 0.004 260), oklch(0.235 0.009 262));
-  --muted-foreground: light-dark(oklch(0.5 0.016 262), oklch(0.7 0.012 260));
-  --accent: light-dark(oklch(0.95 0.025 266), oklch(0.27 0.04 268));
-  --accent-foreground: light-dark(oklch(0.42 0.17 266), oklch(0.85 0.09 268));
+  --secondary: light-dark(oklch(0.962 0.004 260), oklch(0.262 0.015 262));
+  --secondary-foreground: light-dark(oklch(0.24 0.015 262), oklch(0.95 0.005 260));
+  --muted: light-dark(oklch(0.966 0.003 260), oklch(0.242 0.014 262));
+  --muted-foreground: light-dark(oklch(0.47 0.016 262), oklch(0.765 0.012 260));
 
-  --success: light-dark(oklch(0.53 0.13 155), oklch(0.7 0.14 155));
-  --success-foreground: light-dark(oklch(0.99 0.01 155), oklch(0.18 0.03 155));
-  --success-soft: light-dark(oklch(0.965 0.03 158), oklch(0.255 0.045 158));
-  --success-soft-foreground: light-dark(oklch(0.41 0.1 156), oklch(0.84 0.1 156));
-  --success-border: light-dark(oklch(0.86 0.065 157), oklch(0.38 0.07 157));
+  /* Default accent: Electric Indigo (overridable via [data-accent]) */
+  --primary: light-dark(oklch(0.53 0.22 266), oklch(0.73 0.165 268));
+  --primary-foreground: light-dark(oklch(0.99 0.003 266), oklch(0.14 0.025 268));
+  --accent: light-dark(oklch(0.955 0.028 266), oklch(0.295 0.055 268));
+  --accent-foreground: light-dark(oklch(0.42 0.18 266), oklch(0.89 0.09 268));
+  --ring: light-dark(oklch(0.55 0.21 266), oklch(0.73 0.165 268));
 
-  --warning: light-dark(oklch(0.72 0.15 68), oklch(0.79 0.14 74));
-  --warning-foreground: light-dark(oklch(0.24 0.05 60), oklch(0.21 0.04 60));
-  --warning-soft: light-dark(oklch(0.972 0.035 85), oklch(0.27 0.045 70));
-  --warning-soft-foreground: light-dark(oklch(0.46 0.11 58), oklch(0.87 0.11 82));
-  --warning-border: light-dark(oklch(0.88 0.08 80), oklch(0.42 0.08 70));
+  --success: light-dark(oklch(0.54 0.14 156), oklch(0.74 0.15 156));
+  --success-foreground: light-dark(oklch(0.99 0.01 156), oklch(0.15 0.03 156));
+  --success-soft: light-dark(oklch(0.965 0.032 158), oklch(0.275 0.055 158));
+  --success-soft-foreground: light-dark(oklch(0.39 0.11 156), oklch(0.88 0.1 156));
+  --success-border: light-dark(oklch(0.86 0.065 157), oklch(0.44 0.085 157));
 
-  --info: light-dark(oklch(0.54 0.11 232), oklch(0.73 0.11 232));
-  --info-foreground: light-dark(oklch(0.99 0.01 232), oklch(0.18 0.03 232));
-  --info-soft: light-dark(oklch(0.965 0.02 232), oklch(0.255 0.04 236));
-  --info-soft-foreground: light-dark(oklch(0.43 0.1 236), oklch(0.85 0.07 232));
-  --info-border: light-dark(oklch(0.87 0.045 232), oklch(0.4 0.06 236));
+  --warning: light-dark(oklch(0.71 0.16 68), oklch(0.81 0.15 74));
+  --warning-foreground: light-dark(oklch(0.22 0.05 60), oklch(0.18 0.04 60));
+  --warning-soft: light-dark(oklch(0.972 0.036 85), oklch(0.285 0.055 70));
+  --warning-soft-foreground: light-dark(oklch(0.45 0.12 58), oklch(0.9 0.11 82));
+  --warning-border: light-dark(oklch(0.88 0.08 80), oklch(0.46 0.09 70));
 
-  --destructive: light-dark(oklch(0.56 0.2 26), oklch(0.73 0.155 25));
-  --destructive-foreground: light-dark(oklch(0.99 0.005 26), oklch(0.18 0.03 25));
-  --destructive-soft: light-dark(oklch(0.968 0.02 22), oklch(0.265 0.055 24));
-  --destructive-soft-foreground: light-dark(oklch(0.47 0.17 26), oklch(0.84 0.09 22));
-  --destructive-border: light-dark(oklch(0.87 0.06 22), oklch(0.42 0.1 24));
+  --info: light-dark(oklch(0.55 0.13 232), oklch(0.75 0.13 232));
+  --info-foreground: light-dark(oklch(0.99 0.01 232), oklch(0.16 0.03 232));
+  --info-soft: light-dark(oklch(0.965 0.025 232), oklch(0.275 0.05 236));
+  --info-soft-foreground: light-dark(oklch(0.42 0.11 236), oklch(0.88 0.08 232));
+  --info-border: light-dark(oklch(0.87 0.05 232), oklch(0.45 0.075 236));
 
-  --border: light-dark(oklch(0.915 0.005 260), oklch(0.275 0.01 262));
-  --input: light-dark(oklch(0.885 0.007 260), oklch(0.31 0.011 262));
-  --ring: light-dark(oklch(0.56 0.19 266), oklch(0.66 0.17 268));
+  --destructive: light-dark(oklch(0.56 0.21 26), oklch(0.72 0.175 24));
+  --destructive-foreground: light-dark(oklch(0.99 0.005 26), oklch(0.15 0.03 25));
+  --destructive-soft: light-dark(oklch(0.968 0.025 22), oklch(0.285 0.068 24));
+  --destructive-soft-foreground: light-dark(oklch(0.46 0.18 26), oklch(0.88 0.095 22));
+  --destructive-border: light-dark(oklch(0.87 0.065 22), oklch(0.47 0.11 24));
 
-  --sidebar: light-dark(oklch(0.975 0.003 260), oklch(0.17 0.008 262));
-  --sidebar-foreground: light-dark(oklch(0.24 0.015 262), oklch(0.93 0.004 260));
-  --sidebar-border: light-dark(oklch(0.915 0.005 260), oklch(0.255 0.01 262));
-  --sidebar-accent: light-dark(oklch(0.935 0.02 266), oklch(0.26 0.035 268));
-  --sidebar-accent-foreground: light-dark(oklch(0.38 0.16 266), oklch(0.86 0.08 268));
+  --border: light-dark(oklch(0.916 0.005 260), oklch(0.305 0.015 262));
+  --input: light-dark(oklch(0.892 0.006 260), oklch(0.355 0.016 262));
 
-  --inverse: light-dark(oklch(0.24 0.015 262), oklch(0.93 0.004 260));
-  --inverse-foreground: light-dark(oklch(0.97 0.003 260), oklch(0.19 0.01 262));
+  --sidebar: light-dark(oklch(1 0 0), oklch(0.148 0.012 262));
+  --sidebar-foreground: light-dark(oklch(0.22 0.015 262), oklch(0.955 0.004 260));
+  --sidebar-border: light-dark(oklch(0.918 0.005 260), oklch(0.265 0.014 262));
+  --sidebar-accent: light-dark(oklch(0.95 0.028 266), oklch(0.28 0.05 268));
+  --sidebar-accent-foreground: light-dark(oklch(0.4 0.18 266), oklch(0.9 0.085 268));
 
-  --code: light-dark(oklch(0.2 0.014 262), oklch(0.13 0.008 262));
-  --code-foreground: light-dark(oklch(0.93 0.006 260), oklch(0.93 0.006 260));
-  --code-muted: light-dark(oklch(0.68 0.015 260), oklch(0.66 0.015 260));
-  --code-accent: light-dark(oklch(0.8 0.1 266), oklch(0.8 0.1 266));
-  --code-border: light-dark(oklch(0.3 0.016 262), oklch(0.27 0.01 262));
+  --inverse: light-dark(oklch(0.22 0.015 262), oklch(0.95 0.004 260));
+  --inverse-foreground: light-dark(oklch(0.98 0.003 260), oklch(0.16 0.012 262));
 
-  --chart-1: light-dark(oklch(0.56 0.19 266), oklch(0.68 0.17 268));
-  --chart-2: light-dark(oklch(0.6 0.13 158), oklch(0.72 0.13 158));
-  --chart-3: light-dark(oklch(0.6 0.19 26), oklch(0.68 0.17 25));
-  --chart-4: light-dark(oklch(0.62 0.11 232), oklch(0.74 0.1 232));
-  --chart-5: light-dark(oklch(0.74 0.14 72), oklch(0.8 0.13 76));
+  --code: light-dark(oklch(0.175 0.014 262), oklch(0.125 0.012 262));
+  --code-foreground: oklch(0.94 0.006 260);
+  --code-muted: oklch(0.7 0.015 260);
+  --code-accent: oklch(0.82 0.12 266);
+  --code-border: light-dark(oklch(0.28 0.016 262), oklch(0.31 0.016 262));
 
-  --shadow-card: 0 1px 2px light-dark(oklch(0.2 0.02 262 / 0.05), transparent);
-  --shadow-card-hover: var(--shadow-card), 0 4px 12px -2px light-dark(oklch(0.2 0.02 262 / 0.08), oklch(0 0 0 / 0.5));
+  --chart-1: light-dark(oklch(0.55 0.21 266), oklch(0.73 0.165 268));
+  --chart-2: light-dark(oklch(0.58 0.14 158), oklch(0.74 0.14 158));
+  --chart-3: light-dark(oklch(0.59 0.2 26), oklch(0.72 0.17 25));
+  --chart-4: light-dark(oklch(0.6 0.13 232), oklch(0.75 0.12 232));
+  --chart-5: light-dark(oklch(0.73 0.15 72), oklch(0.81 0.14 76));
+
+  /* Clean single-layer elevation: only top-level surfaces (sidebar, cards, split panes) and floating overlays cast shadows */
+  --shadow-card: 0 1px 2px oklch(0.2 0.02 262 / 0.045), 0 4px 12px -4px oklch(0.2 0.025 262 / 0.06);
+  --shadow-card-hover: 0 2px 4px oklch(0.2 0.02 262 / 0.055), 0 8px 18px -6px oklch(0.2 0.03 262 / 0.09);
+  --shadow-popover: 0 4px 12px -2px oklch(0.2 0.025 262 / 0.08), 0 12px 28px -6px oklch(0.2 0.03 262 / 0.12);
+  --shadow-dialog: 0 10px 24px -4px oklch(0.2 0.03 262 / 0.12), 0 24px 52px -12px oklch(0.2 0.04 262 / 0.18);
+  --shadow-sidebar: 1px 0 3px oklch(0.2 0.02 262 / 0.04), 4px 0 14px -6px oklch(0.2 0.025 262 / 0.065);
+}
+
+/* Dark-mode shadow geometry: calm surface contrast with restrained grounded shadows */
+[data-theme='dark'],
+.dark {
+  --shadow-card: 0 1px 2px oklch(0 0 0 / 0.28), 0 6px 14px -6px oklch(0 0 0 / 0.42);
+  --shadow-card-hover: 0 2px 6px oklch(0 0 0 / 0.36), 0 10px 22px -6px oklch(0 0 0 / 0.52);
+  --shadow-popover: 0 8px 20px -4px oklch(0 0 0 / 0.48), 0 16px 36px -8px oklch(0 0 0 / 0.62);
+  --shadow-dialog: 0 12px 28px -4px oklch(0 0 0 / 0.56), 0 24px 56px -10px oklch(0 0 0 / 0.72);
+  --shadow-sidebar: 1px 0 3px oklch(0 0 0 / 0.3), 6px 0 18px -6px oklch(0 0 0 / 0.45);
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-theme='system'] {
+    --shadow-card: 0 1px 2px oklch(0 0 0 / 0.28), 0 6px 14px -6px oklch(0 0 0 / 0.42);
+    --shadow-card-hover: 0 2px 6px oklch(0 0 0 / 0.36), 0 10px 22px -6px oklch(0 0 0 / 0.52);
+    --shadow-popover: 0 8px 20px -4px oklch(0 0 0 / 0.48), 0 16px 36px -8px oklch(0 0 0 / 0.62);
+    --shadow-dialog: 0 12px 28px -4px oklch(0 0 0 / 0.56), 0 24px 56px -10px oklch(0 0 0 / 0.72);
+    --shadow-sidebar: 1px 0 3px oklch(0 0 0 / 0.3), 6px 0 18px -6px oklch(0 0 0 / 0.45);
+  }
+}
+
+/* ---------- Personalized Accent Color Themes ---------- */
+:root[data-accent='blue'] {
+  --primary: light-dark(oklch(0.54 0.21 250), oklch(0.72 0.16 248));
+  --primary-foreground: light-dark(oklch(0.99 0.003 250), oklch(0.14 0.025 248));
+  --accent: light-dark(oklch(0.955 0.028 250), oklch(0.29 0.055 248));
+  --accent-foreground: light-dark(oklch(0.41 0.18 250), oklch(0.89 0.09 248));
+  --ring: light-dark(oklch(0.56 0.2 250), oklch(0.72 0.16 248));
+  --sidebar-accent: light-dark(oklch(0.95 0.028 250), oklch(0.28 0.05 248));
+  --sidebar-accent-foreground: light-dark(oklch(0.4 0.18 250), oklch(0.9 0.085 248));
+  --chart-1: light-dark(oklch(0.56 0.2 250), oklch(0.72 0.16 248));
+  --code-accent: oklch(0.82 0.12 248);
+}
+
+:root[data-accent='violet'] {
+  --primary: light-dark(oklch(0.54 0.23 292), oklch(0.74 0.18 294));
+  --primary-foreground: light-dark(oklch(0.99 0.003 292), oklch(0.14 0.025 294));
+  --accent: light-dark(oklch(0.955 0.03 292), oklch(0.295 0.06 294));
+  --accent-foreground: light-dark(oklch(0.43 0.19 292), oklch(0.89 0.095 294));
+  --ring: light-dark(oklch(0.56 0.22 292), oklch(0.74 0.18 294));
+  --sidebar-accent: light-dark(oklch(0.95 0.03 292), oklch(0.285 0.055 294));
+  --sidebar-accent-foreground: light-dark(oklch(0.42 0.19 292), oklch(0.9 0.09 294));
+  --chart-1: light-dark(oklch(0.56 0.22 292), oklch(0.74 0.18 294));
+  --code-accent: oklch(0.83 0.13 294);
+}
+
+:root[data-accent='emerald'] {
+  --primary: light-dark(oklch(0.53 0.165 160), oklch(0.74 0.155 160));
+  --primary-foreground: light-dark(oklch(0.99 0.005 160), oklch(0.14 0.03 160));
+  --accent: light-dark(oklch(0.955 0.03 160), oklch(0.285 0.052 160));
+  --accent-foreground: light-dark(oklch(0.37 0.13 160), oklch(0.89 0.09 160));
+  --ring: light-dark(oklch(0.55 0.16 160), oklch(0.74 0.155 160));
+  --sidebar-accent: light-dark(oklch(0.95 0.03 160), oklch(0.275 0.048 160));
+  --sidebar-accent-foreground: light-dark(oklch(0.36 0.13 160), oklch(0.9 0.085 160));
+  --chart-1: light-dark(oklch(0.55 0.16 160), oklch(0.74 0.155 160));
+  --code-accent: oklch(0.83 0.12 160);
+}
+
+:root[data-accent='rose'] {
+  --primary: light-dark(oklch(0.56 0.22 14), oklch(0.73 0.175 14));
+  --primary-foreground: light-dark(oklch(0.99 0.004 14), oklch(0.15 0.03 14));
+  --accent: light-dark(oklch(0.96 0.028 14), oklch(0.295 0.062 14));
+  --accent-foreground: light-dark(oklch(0.45 0.18 14), oklch(0.9 0.09 14));
+  --ring: light-dark(oklch(0.58 0.21 14), oklch(0.73 0.175 14));
+  --sidebar-accent: light-dark(oklch(0.955 0.028 14), oklch(0.285 0.055 14));
+  --sidebar-accent-foreground: light-dark(oklch(0.44 0.18 14), oklch(0.9 0.085 14));
+  --chart-1: light-dark(oklch(0.58 0.21 14), oklch(0.73 0.175 14));
+  --code-accent: oklch(0.83 0.12 14);
+}
+
+:root[data-accent='amber'] {
+  --primary: light-dark(oklch(0.6 0.175 50), oklch(0.78 0.16 58));
+  --primary-foreground: light-dark(oklch(0.99 0.004 50), oklch(0.16 0.035 55));
+  --accent: light-dark(oklch(0.962 0.032 60), oklch(0.295 0.055 56));
+  --accent-foreground: light-dark(oklch(0.44 0.14 48), oklch(0.91 0.1 65));
+  --ring: light-dark(oklch(0.62 0.17 50), oklch(0.78 0.16 58));
+  --sidebar-accent: light-dark(oklch(0.958 0.032 60), oklch(0.285 0.05 56));
+  --sidebar-accent-foreground: light-dark(oklch(0.43 0.14 48), oklch(0.91 0.095 65));
+  --chart-1: light-dark(oklch(0.62 0.17 50), oklch(0.78 0.16 58));
+  --code-accent: oklch(0.85 0.12 62);
 }
 
 :root, [data-theme='light'] { color-scheme: light; }
@@ -204,7 +281,6 @@
     font-optical-sizing: auto;
     text-rendering: optimizeLegibility;
   }
-  /* Headings: one weight and tracking everywhere; size is set per context. */
   h1,
   h2,
   h3,
@@ -233,11 +309,11 @@
   }
 }
 
-/* ---------- Motion (subtle, respects reduced-motion) ---------- */
+/* ---------- Motion (smooth, restrained, respects reduced-motion) ---------- */
 @keyframes page-enter {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -248,7 +324,7 @@
 @keyframes modal-enter {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.98);
+    transform: translateY(8px) scale(0.97);
   }
   to {
     opacity: 1;
@@ -257,11 +333,11 @@
 }
 
 .animate-page-in {
-  animation: page-enter 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: page-enter 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .animate-card-in {
-  animation: page-enter 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: page-enter 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .stagger-1 { animation-delay: 30ms; }
@@ -270,10 +346,10 @@
 .stagger-4 { animation-delay: 120ms; }
 
 .animate-modal-spring {
-  animation: modal-enter 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: modal-enter 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* ---------- Surfaces (in the components layer so utilities can override them) ---------- */
+/* ---------- Unified Elevation Surfaces ---------- */
 @layer components {
   .workspace-page {
     @apply mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6;
@@ -285,12 +361,36 @@
 
   .card-interactive {
     box-shadow: var(--shadow-card);
-    transition: box-shadow 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+    transition: box-shadow 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.15s ease;
   }
 
   .card-interactive:hover {
     box-shadow: var(--shadow-card-hover);
-    border-color: color-mix(in oklch, var(--primary) 30%, var(--border));
+    border-color: color-mix(in oklch, var(--primary) 32%, var(--border));
+  }
+
+  .sidebar-elevated {
+    box-shadow: var(--shadow-sidebar);
+  }
+
+  .popover-elevated {
+    box-shadow: var(--shadow-popover);
+  }
+
+  .dialog-elevated {
+    box-shadow: var(--shadow-dialog);
+  }
+
+  /* Strictly forbid nested shadows inside cards, dialogs, or elevated panels */
+  [data-slot='card'] [data-slot='card'],
+  [data-slot='card'] .card-elevated,
+  [data-slot='card'] .card-interactive,
+  [data-slot='dialog-content'] [data-slot='card'],
+  [data-slot='dialog-content'] .card-elevated,
+  [data-slot='dialog-content'] .card-interactive,
+  .card-elevated .card-elevated,
+  .card-elevated .card-interactive {
+    box-shadow: none;
   }
 
   /* Dark terminal-style panels used for code, URLs and config snippets in both themes. */
@@ -304,7 +404,7 @@
   .eyebrow {
     font-size: var(--text-2xs);
     line-height: var(--text-2xs--line-height);
-    font-weight: 500;
+    font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
     color: var(--muted-foreground);
@@ -324,6 +424,9 @@
   .animate-pulse {
     animation: none !important;
   }
+  .card-interactive:hover {
+    transform: none !important;
+  }
 }
 
 /* ---------- Rendered email bodies ---------- */
@@ -336,7 +439,7 @@
 .mail-prose img {
   max-width: 100%;
   height: auto;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
 }
 
 .mail-prose a {
@@ -346,7 +449,7 @@
 }
 
 .mail-prose blockquote {
-  border-left: 3px solid var(--border);
+  border-left: 3px solid color-mix(in oklch, var(--primary) 45%, var(--border));
   padding-left: 0.875rem;
   color: var(--muted-foreground);
   margin: 0.875rem 0;
@@ -355,7 +458,7 @@
 .mail-prose pre {
   background: var(--muted);
   padding: 0.875rem;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: 0.8125rem;

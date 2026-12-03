@@ -1,5 +1,5 @@
 import {
-  AttachmentService, AuthzService, ConfigService, DomainService, DraftService, InboxService, MessageService,
+  AttachmentService, AuthzService, ConfigService, DomainService, DraftService, InboxFilterService, InboxService, MessageService,
   EventService, LabelService, MetricsService, OrganizationService, ProviderIngressService, ProviderService,
   SearchService, UserPreferenceService,
 } from '@openagentinbox/core'
@@ -57,6 +57,7 @@ async function startWebRuntime({ eventResolver, dbClient }: WebRuntimeOptions = 
       providers,
       domains: new DomainService(db, authz, { cloudflare }),
       inboxes: new InboxService(db, authz),
+      inboxFilters: new InboxFilterService(db, authz),
       labels: new LabelService(db, authz),
       messages,
       drafts: new DraftService(db, authz, messages),

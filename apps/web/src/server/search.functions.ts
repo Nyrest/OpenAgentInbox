@@ -1,4 +1,4 @@
-import { aiProviderInputSchema, searchQuerySchema } from '@openagentinbox/core'
+import { aiProviderInputSchema, inboxMessageSearchSchema, searchQuerySchema } from '@openagentinbox/core'
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
 import { requireWebSession } from './session.server'
@@ -9,6 +9,11 @@ export const searchMessages = createServerFn()
     const { actor, search } = await requireWebSession()
     return search.search(actor, { ...data, enhanced_search: true })
   })
+
+export const searchInboxMessages = createServerFn().validator(inboxMessageSearchSchema).handler(async ({ data }) => {
+  const { actor, search } = await requireWebSession()
+  return search.searchInboxMessages(actor, data)
+})
 
 export const listAIProviders = createServerFn().handler(async () => {
   const { actor, search } = await requireWebSession()

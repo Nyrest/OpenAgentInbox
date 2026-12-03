@@ -1,11 +1,15 @@
 import { PGlite } from "@electric-sql/pglite";
-import { aiProviderConfigs, createDbClient, decryptSecret, encryptSecret, inboxes, inboxMembers, member, platformSettings, providerConnections, runMigrations, setupState, user } from "@openagentinbox/db";
+import {
+  aiProviderConfigs, createDbClient, decryptSecret, drafts, encryptSecret, inboxes, inboxFilters, inboxMembers, member,
+  platformSettings, providerConnections, runMigrations, scheduledMessages, setupState, user,
+} from "@openagentinbox/db";
 import {
   ConflictError, ForbiddenError, NotFoundError, UnauthorizedError, ValidationError, type ActorContext,
 } from "@openagentinbox/shared";
+import { MemoryStreamingStorage } from "@openagentinbox/storage";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { AuthzService, ConfigService, OrganizationService, ProviderService, UserPreferenceService } from "../src";
+import { AuthzService, ConfigService, DraftService, InboxFilterService, MessageService, OrganizationService, ProviderService, UserPreferenceService } from "../src";
 
 const client = createDbClient({ pglite: new PGlite() });
 const { db } = client;
@@ -279,4 +283,78 @@ describe("OrganizationService and UserPreferenceService", () => {
     await expect(preferences.update(reader, { timezone: "unknown/timezone" })).rejects.toBeInstanceOf(ValidationError);
     await expect(preferences.get(session("banned"))).rejects.toBeInstanceOf(UnauthorizedError);
   });
+});
+
+describe("InboxFilterService", () => {
+  test("persists valid personal filters and isolates lists, edits and deletes by member and workspace", async () => {
+    const filters = new InboxFilterService(db, authz);
+    const alpha = { organizationId: alphaId };
+    const first = await filters.save(admin, { ...alpha, name: " Accounts ", criteria: { from: " billing@example.org ", unread: false } });
+    expect(first).toMatchObject({ name: "Accounts", criteria: { from: "billing@example.org", unread: false } });
+    const reopened = new InboxFilterService(db, authz);
+    expect(await reopened.list(admin, alpha)).toEqual([first]);
+    expect(await filters.list(reader, alpha)).toEqual([]);
+    await expect(filters.list(outsider, alpha)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(filters.list({ ...admin, credential: "oauth" }, alpha)).rejects.toBeInstanceOf(UnauthorizedError);
+    await expect(filters.save(admin, { ...alpha, name: "accounts", criteria: { starred: true } })).rejects.toBeInstanceOf(ConflictError);
+    await expect(filters.save(admin, { ...alpha, name: "No conditions", criteria: {} })).rejects.toBeInstanceOf(ValidationError);
+    await expect(filters.save(reader, { ...alpha, id: first.id, name: "Other member", criteria: { to: "example.org" } }))
+      .rejects.toBeInstanceOf(NotFoundError);
+    await expect(filters.remove(reader, { ...alpha, id: first.id })).rejects.toBeInstanceOf(NotFoundError);
+    await expect(filters.remove(outsider, { organizationId: betaId, id: first.id })).rejects.toBeInstanceOf(NotFoundError);
+    const edited = await filters.save(admin, { ...alpha, id: first.id, name: "Order receipts", criteria: { hasAttachments: true } });
+    expect(edited).toEqual({ id: first.id, name: "Order receipts", criteria: { hasAttachments: true } });
+    await filters.remove(admin, { ...alpha, id: first.id });
+    expect(await filters.list(admin, alpha)).toEqual([]);
+  });
+
+  test("removes personal filters when the workspace membership is revoked", async () => {
+    const filters = new InboxFilterService(db, authz);
+    const membership = { id: "beta-reader", organizationId: betaId, userId: "reader", role: "viewer" };
+    await db.insert(member).values(membership);
+    const saved = await filters.save(reader, { organizationId: betaId, name: "Unread", criteria: { unread: true } });
+    await organizations.removeMember(outsider, betaId, membership.id);
+    await expect(filters.list(reader, { organizationId: betaId })).rejects.toBeInstanceOf(ForbiddenError);
+    expect(await db.select().from(inboxFilters).where(eq(inboxFilters.id, saved.id))).toEqual([]);
+  });
+});
+
+test("unified draft and scheduled lists page through send-capable inboxes and preserve the existing schedule history", async () => {
+  const sender = session("invitee");
+  await db.insert(member).values({ id: "alpha-invitee-drafts", organizationId: alphaId, userId: sender.userId!, role: "member" });
+  await db.insert(inboxMembers).values([
+    { inboxId: "alpha-primary", userId: sender.userId!, permission: "send" },
+    { inboxId: "alpha-other", userId: sender.userId!, permission: "read" },
+  ]);
+  const storage = new MemoryStreamingStorage();
+  const list = new DraftService(db, authz, new MessageService(db, authz, storage));
+  const at = new Date("2030-01-01T00:00:00.000Z");
+  await db.insert(drafts).values([
+    { id: "draft-primary-a", inboxId: "alpha-primary", subject: "Primary A", updatedAt: at },
+    { id: "draft-primary-b", inboxId: "alpha-primary", subject: "Primary B", updatedAt: at },
+    { id: "draft-other", inboxId: "alpha-other", subject: "Read only", updatedAt: at },
+    { id: "draft-beta", inboxId: "beta-primary", subject: "Other organization", updatedAt: at },
+  ]);
+  await db.insert(scheduledMessages).values([
+    { id: "schedule-a", inboxId: "alpha-primary", idempotencyKey: "a", scheduledAt: at },
+    { id: "schedule-b", inboxId: "alpha-primary", idempotencyKey: "b", scheduledAt: at },
+    { id: "schedule-c", inboxId: "alpha-primary", idempotencyKey: "c", scheduledAt: at, status: "cancelled" },
+    { id: "schedule-other", inboxId: "alpha-other", idempotencyKey: "other", scheduledAt: at },
+  ]);
+  const alpha = { organizationId: alphaId };
+  const firstDraftPage = await list.listInboxDrafts(sender, { ...alpha, limit: 1 });
+  expect(firstDraftPage.items.map(({ id }) => id)).toEqual(["draft-primary-b"]);
+  const nextDraftPage = await list.listInboxDrafts(sender, { ...alpha, limit: 1, cursor: firstDraftPage.nextCursor! });
+  expect(nextDraftPage.items.map(({ id }) => id)).toEqual(["draft-primary-a"]);
+  expect(nextDraftPage.nextCursor).toBeNull();
+  expect(await list.listInboxDrafts(reader, alpha)).toEqual({ items: [], nextCursor: null });
+  await expect(list.listInboxDrafts(sender, { ...alpha, inboxId: "alpha-other" })).rejects.toBeInstanceOf(ForbiddenError);
+  await expect(list.listInboxDrafts(admin, { organizationId: betaId, inboxId: "alpha-primary" })).rejects.toBeInstanceOf(ForbiddenError);
+  const firstScheduledPage = await list.listInboxScheduledMessages(sender, { ...alpha, limit: 1 });
+  expect(firstScheduledPage.items.map(({ id }) => id)).toEqual(["schedule-a"]);
+  const nextScheduledPage = await list.listInboxScheduledMessages(sender, { ...alpha, limit: 1, cursor: firstScheduledPage.nextCursor! });
+  expect(nextScheduledPage.items.map(({ id }) => id)).toEqual(["schedule-b"]);
+  expect(nextScheduledPage.nextCursor).toBeNull();
+  expect((await list.listScheduled(sender, { inboxId: "alpha-primary" })).items.map(({ id }) => id))
+    .toEqual(["schedule-c", "schedule-b", "schedule-a"]);
 });

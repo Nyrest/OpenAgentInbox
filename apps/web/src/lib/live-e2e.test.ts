@@ -7,6 +7,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { inboxFilterCriteriaSchema } from '@openagentinbox/core'
 import { LOCALE_COOKIE_NAME, resources, SUPPORTED_LOCALES, type Locale } from '@openagentinbox/i18n'
 import { createAttachmentStorage, STORAGE_CACHE_PREFIX } from '@openagentinbox/storage'
 import { fromCrossJSON, toJSON } from 'seroval'
@@ -300,6 +301,28 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
     })
     expect(totals).toEqual({ submissionAttempts: 1, acceptedCount: 1, inboundCount: 1, deliveryRate: null })
     expect(await queue()).toEqual({ ...original, duplicate: true })
+
+    const inboxFilter = identified.extend({ name: z.string(), criteria: inboxFilterCriteriaSchema })
+    const loadFilters = () => action('inbox-filters', 'listInboxFilters', { organizationId }, z.array(inboxFilter), 'GET')
+    expect(await loadFilters()).toEqual([])
+    const criteria = { from: sender, hasAttachments: false }
+    const saved = await action('inbox-filters', 'saveInboxFilter', { organizationId, name: 'Mail from sender', criteria }, inboxFilter)
+    expect(await loadFilters()).toEqual([saved])
+    const edited = await action('inbox-filters', 'saveInboxFilter', {
+      organizationId, id: saved.id, name: 'Selected sender mail', criteria,
+    }, inboxFilter)
+    expect(edited).toEqual({ ...saved, name: 'Selected sender mail' })
+    expect(await loadFilters()).toEqual([edited])
+    const inboxFolder = (folder: 'all' | 'inbox' | 'sent', useSavedFilter = false) => action(
+      'messages', 'listInboxMessages', { organizationId, folder, ...(useSavedFilter ? { criteria: edited.criteria } : {}) }, messageList, 'GET',
+    )
+    expect((await inboxFolder('all')).items.map(({ id }) => id).sort()).toEqual([first.id, original.messageId].sort())
+    expect((await inboxFolder('inbox')).items.map(({ id }) => id)).toEqual([first.id])
+    expect((await inboxFolder('sent')).items.map(({ id }) => id)).toEqual([original.messageId])
+    expect((await inboxFolder('all', true)).items.map(({ id }) => id)).toEqual([first.id])
+    expect(await action('inbox-filters', 'deleteInboxFilter', { organizationId, id: saved.id }, z.object({ ok: z.literal(true) })))
+      .toEqual({ ok: true })
+    expect(await loadFilters()).toEqual([])
 
     const client = new Client({ name: 'openagentinbox-live-e2e', version: '1.0' })
     cleanup.push(() => client.close())

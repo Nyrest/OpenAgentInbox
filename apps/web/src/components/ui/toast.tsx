@@ -35,7 +35,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <div
             key={item.id}
             className={cn(
-              'pointer-events-auto flex items-center gap-2.5 rounded-lg border bg-popover px-3.5 py-2.5 text-popover-foreground shadow-lg',
+              'pointer-events-auto flex items-center gap-2.5 rounded-2xl border border-border/80 bg-popover px-4 py-3 text-popover-foreground popover-elevated',
               item.tone === 'error' && 'border-destructive-border',
               item.tone === 'success' && 'border-success-border',
             )}

@@ -11,8 +11,6 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
-  PanelLeftClose,
-  PanelLeftOpen,
   PenSquare,
   Plug,
   Plus,
@@ -217,33 +215,17 @@ function AppShell() {
   function renderSidebar(compact: boolean) {
     return (
       <div className="flex h-full flex-col overflow-x-hidden">
-        {/* Brand + Collapse Toggle + Workspace Switcher + Compose CTA */}
-        <div className={cn('space-y-3', compact ? 'p-2.5 flex flex-col items-center' : 'p-3.5')}>
-          <div className={cn('flex items-center w-full', compact ? 'flex-col gap-2' : 'justify-between gap-2 px-1')}>
+        {/* Brand + Workspace Switcher + Compose CTA */}
+        <div className={cn('space-y-3', compact ? 'p-2.5 flex flex-col items-center' : 'p-4')}>
+          <div className={cn('flex items-center w-full', compact ? 'justify-center' : 'gap-2.5 px-1')}>
             <Link to="/" onClick={() => setMobileOpen(false)} className="flex items-center gap-2.5 min-w-0 group">
               <BrandLogo size="sm" />
               {!compact && (
-                <span className="block font-semibold text-sm text-foreground truncate">
+                <span className="block font-bold text-sm tracking-tight text-foreground truncate">
                   {t('app.name')}
                 </span>
               )}
             </Link>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  onClick={toggleCollapsed}
-                  className="hidden lg:inline-flex text-muted-foreground hover:text-foreground shrink-0"
-                  aria-label={compact ? t('nav.expandSidebar') : t('nav.collapseSidebar')}
-                >
-                  {compact ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="right">
-                {compact ? t('nav.expandSidebar') : t('nav.collapseSidebar')}
-              </TooltipContent>
-            </Tooltip>
           </div>
 
           <DropdownMenu>
@@ -253,16 +235,16 @@ function AppShell() {
                   type="button"
                   title={activeOrganization?.name ?? t('common.noWorkspace')}
                   aria-label={activeOrganization?.name ?? t('common.noWorkspace')}
-                  className="inline-flex size-10 items-center justify-center rounded-lg border bg-card transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                  className="inline-flex size-10 items-center justify-center rounded-xl border border-border/80 bg-background/60 transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 cursor-pointer"
                 >
                   <LetterAvatar text={activeOrganization?.name ?? 'W'} size="xs" />
                 </button>
               ) : (
                 <button
                   type="button"
-                  className="w-full flex items-center justify-between gap-2 rounded-lg border bg-card px-2.5 py-2 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                  className="w-full flex items-center justify-between gap-2 rounded-xl border border-border/80 bg-background/60 px-2.5 py-2 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 cursor-pointer"
                 >
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <LetterAvatar text={activeOrganization?.name ?? 'W'} size="xs" />
                     <span className="truncate text-xs font-semibold text-foreground">
                       {activeOrganization?.name ?? t('common.noWorkspace')}
@@ -295,7 +277,7 @@ function AppShell() {
           {compact ? (
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button size="icon" className="size-10 rounded-lg" asChild>
+                <Button size="icon" className="size-10 rounded-xl" asChild>
                   <Link
                     to="/inbox"
                     search={{ compose: true }}
@@ -309,7 +291,7 @@ function AppShell() {
               <TooltipContent side="right">{t('dashboard.composeEmail')}</TooltipContent>
             </Tooltip>
           ) : (
-            <Button size="sm" className="w-full justify-center" asChild>
+            <Button size="sm" className="w-full h-9 rounded-xl justify-center" asChild>
               <Link to="/inbox" search={{ compose: true }} onClick={() => setMobileOpen(false)}>
                 <PenSquare className="size-3.5" />
                 <span>{t('dashboard.composeEmail')}</span>
@@ -328,7 +310,7 @@ function AppShell() {
               {compact ? (
                 gIdx > 0 && <div className="mx-2 my-1.5 h-px bg-sidebar-border" />
               ) : (
-                <p className="eyebrow px-2.5 pb-0.5">
+                <p className="eyebrow px-3 pb-0.5">
                   {t(group.groupKey)}
                 </p>
               )}
@@ -348,11 +330,11 @@ function AppShell() {
                       aria-label={t(item.key)}
                       aria-current={active ? 'page' : undefined}
                       className={cn(
-                        'group relative flex items-center rounded-md text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                        compact ? 'justify-center size-10 mx-auto' : 'gap-2.5 px-2.5 py-1.5',
+                        'group relative flex items-center rounded-xl text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+                        compact ? 'justify-center size-10 mx-auto' : 'gap-2.5 px-3 py-2',
                         active
-                          ? 'bg-sidebar-accent text-sidebar-accent-foreground'
-                          : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                          ? 'bg-sidebar-accent text-sidebar-accent-foreground font-semibold'
+                          : 'text-muted-foreground hover:bg-muted/80 hover:text-foreground',
                       )}
                     >
                       <Icon
@@ -381,7 +363,7 @@ function AppShell() {
         </nav>
 
         {/* Footer Utilities */}
-        <div className={cn('border-t border-sidebar-border', compact ? 'p-2 space-y-2 flex flex-col items-center' : 'p-3 space-y-2.5')}>
+        <div className={cn('border-t border-sidebar-border', compact ? 'p-2.5 space-y-2 flex flex-col items-center' : 'p-3.5 space-y-2.5')}>
           {isPlatformAdmin &&
             (compact ? (
               <Tooltip>
@@ -390,7 +372,7 @@ function AppShell() {
                     to="/setup"
                     onClick={() => setMobileOpen(false)}
                     aria-label={t('nav.setup')}
-                    className="inline-flex size-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="inline-flex size-9 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                   >
                     <Sparkles className="size-4 text-primary" />
                   </Link>
@@ -401,51 +383,71 @@ function AppShell() {
               <Link
                 to="/setup"
                 onClick={() => setMobileOpen(false)}
-                className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
               >
                 <Sparkles className="size-4 shrink-0 text-primary" />
                 <span className="truncate">{t('nav.setup')}</span>
-                <BookOpen className="size-3.5 ml-auto shrink-0" />
+                <BookOpen className="size-3.5 ml-auto shrink-0 opacity-70" />
               </Link>
             ))}
 
-          <div className={cn('flex items-center gap-1', compact ? 'flex-col' : 'justify-between px-0.5')}>
+          <div className={cn('flex items-center gap-1', compact ? 'flex-col' : 'justify-between px-1')}>
             <LanguageSwitcher compact={compact} />
             <ThemeSwitcher compact />
           </div>
 
           {compact ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  onClick={handleSignOut}
-                  className="size-9"
-                  aria-label={t('common.signOut')}
-                >
-                  <LogOut className="size-3.5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="right">
-                {session.user.name} · {t('common.signOut')}
-              </TooltipContent>
-            </Tooltip>
+            <div className="flex flex-col items-center gap-1.5">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Link
+                    to="/settings"
+                    search={{ tab: 'preferences' }}
+                    onClick={() => setMobileOpen(false)}
+                    aria-label={session.user.name}
+                    className="rounded-full p-0.5 transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  >
+                    <EmailAvatar email={session.user.email} text={session.user.name || session.user.email} size="sm" />
+                  </Link>
+                </TooltipTrigger>
+                <TooltipContent side="right">{session.user.name}</TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={handleSignOut}
+                    className="size-9 rounded-xl"
+                    aria-label={t('common.signOut')}
+                  >
+                    <LogOut className="size-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="right">{t('common.signOut')}</TooltipContent>
+              </Tooltip>
+            </div>
           ) : (
-            <div className="flex items-center justify-between gap-2 rounded-lg px-1.5 py-1">
-              <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center justify-between gap-1.5 rounded-xl px-1 py-0.5">
+              <Link
+                to="/settings"
+                search={{ tab: 'preferences' }}
+                onClick={() => setMobileOpen(false)}
+                className="flex items-center gap-2.5 min-w-0 flex-1 rounded-xl px-1.5 py-1.5 transition-colors hover:bg-muted/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              >
                 <EmailAvatar email={session.user.email} text={session.user.name || session.user.email} size="sm" />
                 <div className="min-w-0">
-                  <p className="text-xs font-medium truncate">{session.user.name}</p>
+                  <p className="text-xs font-semibold truncate text-foreground">{session.user.name}</p>
                   <p className="text-2xs text-muted-foreground truncate">{session.user.email}</p>
                 </div>
-              </div>
+              </Link>
               <Button
                 variant="ghost"
                 size="icon-sm"
                 onClick={handleSignOut}
                 title={t('common.signOut')}
                 aria-label={t('common.signOut')}
+                className="shrink-0"
               >
                 <LogOut className="size-3.5" />
               </Button>
@@ -473,15 +475,40 @@ function AppShell() {
   return (
     <WorkspaceContext.Provider value={ctxValue}>
       <div className="min-h-screen flex bg-background">
-        {/* Collapsible Desktop Sidebar */}
+        {/* Elevated Desktop Sidebar — toggle collapse by clicking the right edge */}
         <aside
           data-collapsed={collapsed ? 'true' : 'false'}
           className={cn(
-            'hidden lg:flex lg:flex-col lg:fixed lg:inset-y-0 border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width] duration-200 ease-out z-30',
+            'hidden lg:flex lg:flex-col lg:fixed lg:inset-y-0 border-r border-sidebar-border bg-sidebar text-sidebar-foreground sidebar-elevated transition-[width] duration-200 ease-out z-30',
             collapsed ? 'lg:w-[72px]' : 'lg:w-64',
           )}
         >
           {renderSidebar(collapsed)}
+
+          {/* Full-height interactive right edge rail for collapsing/expanding */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={toggleCollapsed}
+                aria-label={collapsed ? t('nav.expandSidebar') : t('nav.collapseSidebar')}
+                aria-expanded={!collapsed}
+                className="group/edge absolute inset-y-0 -right-2 z-40 flex w-4 cursor-ew-resize items-center justify-center focus-visible:outline-none"
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-full w-0.5 rounded-full bg-transparent transition-colors duration-150 group-hover/edge:bg-primary/50 group-focus-visible/edge:bg-primary"
+                />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-1/2 -translate-y-1/2 h-9 w-1.5 rounded-full bg-border opacity-0 transition-all duration-150 group-hover/edge:opacity-100 group-hover/edge:bg-primary group-focus-visible/edge:opacity-100"
+                />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right">
+              {collapsed ? t('nav.expandSidebar') : t('nav.collapseSidebar')}
+            </TooltipContent>
+          </Tooltip>
         </aside>
 
         {/* Mobile Drawer (Always Expanded) */}
@@ -500,7 +527,7 @@ function AppShell() {
           )}
         >
           {/* Mobile Header */}
-          <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between gap-2 h-14 px-3 border-b bg-background/90 backdrop-blur-md">
+          <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between gap-2 h-14 px-3 border-b bg-card/90 backdrop-blur-md">
             <div className="flex items-center gap-2 min-w-0">
               <Button variant="ghost" size="icon-sm" onClick={() => setMobileOpen(true)} aria-label={t('nav.menu')}>
                 <Menu className="size-4" />

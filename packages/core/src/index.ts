@@ -7,6 +7,7 @@ export type { ConnectionVerifier, ProviderTarget, ResolvedProviderSettings } fro
 export * from "./attachment-service";
 export * from "./domain-service";
 export * from "./draft-service";
+export * from "./inbox-filter-input";
 export * from "./inbox-service";
 export * from "./label-service";
 export * from "./mail-input";
@@ -23,3 +24,4 @@ export * from "./search-service";
 export * from "./search-input";
 export { SEARCH_INDEX_JOB, SEARCH_BACKFILL_JOB } from "./search-index";
 export { pruneWorkflowHistory } from "./workflow-retention";
+export * from "./inbox-filter-service";

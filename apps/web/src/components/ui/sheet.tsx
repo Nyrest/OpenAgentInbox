@@ -18,8 +18,8 @@ export function SheetContent({
       <DialogOverlay />
       <DialogPrimitive.Content
         className={cn(
-          'fixed inset-y-0 z-50 flex w-72 max-w-[85vw] flex-col bg-sidebar text-sidebar-foreground shadow-xl transition ease-in-out border-border',
-          side === 'left' ? 'left-0 border-r' : 'right-0 border-l',
+          'fixed inset-y-0 z-50 flex w-72 max-w-[85vw] flex-col bg-sidebar text-sidebar-foreground dialog-elevated transition ease-in-out border-sidebar-border',
+          side === 'left' ? 'left-0 border-r rounded-r-2xl' : 'right-0 border-l rounded-l-2xl',
           className,
         )}
         {...props}

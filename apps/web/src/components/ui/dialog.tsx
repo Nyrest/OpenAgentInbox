@@ -14,7 +14,7 @@ export function DialogDismissButton() {
   const { t } = useTranslation()
   return (
     <DialogClose asChild>
-      <Button variant="ghost" size="icon-sm" className="absolute top-3 right-3 z-10" aria-label={t('common.close')}>
+      <Button variant="ghost" size="icon-sm" className="absolute top-3.5 right-3.5 z-10 rounded-full" aria-label={t('common.close')}>
         <X aria-hidden="true" />
       </Button>
     </DialogClose>
@@ -26,7 +26,7 @@ export function DialogOverlay({ className, ...props }: React.ComponentProps<type
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
       className={cn(
-        'fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
+        'fixed inset-0 z-50 bg-black/55 backdrop-blur-sm data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
         className,
       )}
       {...props}
@@ -46,7 +46,7 @@ export function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          'fixed top-1/2 left-1/2 z-50 flex flex-col w-[calc(100%-2rem)] max-w-lg max-h-[90vh] overflow-hidden -translate-x-1/2 -translate-y-1/2 rounded-xl border bg-card shadow-xl shadow-black/10 dark:shadow-black/50 animate-modal-spring',
+          'fixed top-1/2 left-1/2 z-50 flex flex-col w-[calc(100%-2rem)] max-w-lg max-h-[90vh] overflow-hidden -translate-x-1/2 -translate-y-1/2 rounded-3xl border border-border/80 bg-card dialog-elevated animate-modal-spring',
           padded ? 'p-6 gap-4 overflow-y-auto' : 'p-0 gap-0',
           className,
         )}
@@ -66,7 +66,7 @@ export function DialogHeader({
   ...props
 }: React.ComponentProps<'div'> & { icon?: React.ReactNode }) {
   return (
-    <div data-slot="dialog-header" className={cn('flex items-start gap-3 pr-8 text-left', className)} {...props}>
+    <div data-slot="dialog-header" className={cn('flex items-start gap-3.5 pr-8 text-left', className)} {...props}>
       {icon && <div className="shrink-0 mt-0.5">{icon}</div>}
       <div className="flex flex-col gap-1 min-w-0 flex-1">{children}</div>
     </div>
