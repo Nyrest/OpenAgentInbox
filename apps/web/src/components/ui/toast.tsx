@@ -1,6 +1,8 @@
 import { CheckCircle2, AlertCircle, X } from 'lucide-react'
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
+import { Button } from './button'
 
 type ToastTone = 'default' | 'success' | 'error'
 type ToastItem = { id: number; message: string; tone: ToastTone }
@@ -8,6 +10,7 @@ type ToastItem = { id: number; message: string; tone: ToastTone }
 const ToastContext = createContext<{ notify: (message: string, tone?: ToastTone) => void } | null>(null)
 
 export function ToastProvider({ children }: { children: ReactNode }) {
+  const { t } = useTranslation()
   const [items, setItems] = useState<ToastItem[]>([])
 
   const notify = useCallback((message: string, tone: ToastTone = 'default') => {
@@ -32,25 +35,25 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <div
             key={item.id}
             className={cn(
-              'pointer-events-auto flex items-center gap-2.5 rounded-lg border bg-card px-3.5 py-2.5 text-sm shadow-lg',
-              item.tone === 'error' && 'border-destructive/40 text-destructive',
-              item.tone === 'success' && 'border-emerald-500/40 text-foreground',
+              'pointer-events-auto flex items-center gap-2.5 rounded-lg border bg-popover px-3.5 py-2.5 text-popover-foreground shadow-lg',
+              item.tone === 'error' && 'border-destructive-border',
+              item.tone === 'success' && 'border-success-border',
             )}
           >
             {item.tone === 'success' ? (
-              <CheckCircle2 className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <CheckCircle2 className="size-4 shrink-0 text-success" />
             ) : item.tone === 'error' ? (
               <AlertCircle className="size-4 shrink-0 text-destructive" />
             ) : null}
             <span className="flex-1 text-xs leading-snug">{item.message}</span>
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon-sm"
               onClick={() => dismiss(item.id)}
-              className="rounded p-0.5 opacity-60 hover:opacity-100"
-              aria-label="Dismiss"
+              aria-label={t('common.close')}
             >
               <X className="size-3.5" />
-            </button>
+            </Button>
           </div>
         ))}
       </div>

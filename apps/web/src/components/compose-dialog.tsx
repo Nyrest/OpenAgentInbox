@@ -308,7 +308,6 @@ export function ComposeDialog({
   }
 
   const headerIcon = mode.kind === 'reply' ? Reply : mode.kind === 'forward' ? Forward : Send
-  const headerTone = mode.kind === 'reply' ? 'cyan' : mode.kind === 'forward' ? 'violet' : 'indigo'
   const title =
     mode.kind === 'reply'
       ? t('inbox.replyTitle')
@@ -320,8 +319,8 @@ export function ComposeDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent padded={false} className="max-w-2xl">
         <DialogHeader
-          className="border-b bg-muted/30 px-6 py-4"
-          icon={<TintedIcon icon={headerIcon} tone={headerTone} />}
+          className="border-b px-6 py-4"
+          icon={<TintedIcon icon={headerIcon} tone="primary" />}
         >
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{t('inbox.fromInbox')}</DialogDescription>
@@ -368,8 +367,9 @@ export function ComposeDialog({
                         <Label htmlFor="compose-to">{t('inbox.to')}</Label>
                         <button
                           type="button"
+                          aria-expanded={showCcBcc}
                           onClick={() => setShowCcBcc((v) => !v)}
-                          className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
+                          className="rounded-sm text-2xs font-medium text-primary hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           {t('inbox.addCcBcc')}
                         </button>
@@ -472,13 +472,13 @@ export function ComposeDialog({
             </Tabs>
 
             {/* Attachments Bar */}
-            <div className="rounded-xl border border-dashed border-border bg-muted/25 px-3.5 py-2.5 space-y-2">
+            <div className="rounded-lg border border-dashed bg-muted/50 px-3.5 py-2.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-muted-foreground inline-flex items-center gap-1.5">
-                  <Paperclip className="size-3.5 text-primary" />
+                  <Paperclip className="size-3.5" />
                   <span>{t('inbox.attachments')}</span>
                 </span>
-                <label className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:border-primary/40 hover:bg-accent cursor-pointer transition-colors">
+                <label className="inline-flex items-center gap-1.5 rounded-md border border-input bg-card px-2.5 py-1 text-xs font-medium text-foreground shadow-xs hover:bg-muted cursor-pointer transition-colors focus-within:ring-2 focus-within:ring-ring">
                   <Paperclip className="size-3" />
                   <span>{t('inbox.uploadAttachment')}</span>
                   <input
@@ -497,7 +497,7 @@ export function ComposeDialog({
                   {attachments.map((att) => (
                     <div
                       key={att.id}
-                      className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1 text-xs shadow-2xs"
+                      className="inline-flex items-center gap-1.5 rounded-md border bg-card px-2.5 py-1 text-xs"
                     >
                       <span className="truncate max-w-44 font-medium">{att.filename ?? att.id}</span>
                       <button
@@ -517,9 +517,9 @@ export function ComposeDialog({
 
             {/* Schedule Send Drawer */}
             {showSchedule && (
-              <div className="rounded-xl border border-violet-500/30 bg-violet-500/8 p-3.5 space-y-2.5 animate-page-in">
+              <div className="rounded-lg border border-primary/30 bg-accent/50 p-3.5 space-y-2.5 animate-page-in">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Label htmlFor="schedule-time" className="inline-flex items-center gap-1.5 text-violet-700 dark:text-violet-200">
+                  <Label htmlFor="schedule-time" className="inline-flex items-center gap-1.5 text-accent-foreground">
                     <CalendarClock className="size-3.5" />
                     <span>{t('inbox.scheduledFor')}</span>
                   </Label>
@@ -527,7 +527,7 @@ export function ComposeDialog({
                     <Button
                       variant="outline"
                       size="sm"
-                      className="h-6 text-[11px] px-2"
+                      className="h-6 text-2xs px-2"
                       onClick={() => setScheduledAt(toDatetimeLocal(new Date(Date.now() + 3600_000)))}
                     >
                       {t('inbox.scheduleIn1Hour')}
@@ -535,7 +535,7 @@ export function ComposeDialog({
                     <Button
                       variant="outline"
                       size="sm"
-                      className="h-6 text-[11px] px-2"
+                      className="h-6 text-2xs px-2"
                       onClick={() => {
                         const d = new Date()
                         d.setDate(d.getDate() + 1)
@@ -564,7 +564,7 @@ export function ComposeDialog({
             )}
           </DialogBody>
 
-          <DialogFooter className="border-t bg-muted/20 px-6 py-3.5">
+          <DialogFooter className="border-t bg-muted/40 px-6 py-3.5">
             <div className="flex flex-wrap items-center justify-between w-full gap-2">
               <div className="flex items-center gap-1.5">
                 {mode.kind !== 'reply' && mode.kind !== 'forward' && (
@@ -576,10 +576,11 @@ export function ComposeDialog({
                     <Button
                       variant={showSchedule ? 'secondary' : 'ghost'}
                       size="sm"
+                      aria-expanded={showSchedule}
                       onClick={() => setShowSchedule((s) => !s)}
                       disabled={busy}
                     >
-                      <Clock className="size-3.5 text-violet-500" />
+                      <Clock className="size-3.5" />
                       <span>{t('inbox.scheduleSend')}</span>
                     </Button>
                   </>

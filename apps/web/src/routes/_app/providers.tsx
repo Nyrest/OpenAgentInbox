@@ -13,7 +13,7 @@ import {
 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ProviderBrandIcon, StatusPulse } from '@/components/brand-icons'
+import { ProviderBrandIcon, StatusPulse, TintedIcon } from '@/components/brand-icons'
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState, PageHeader } from '@/components/page-header'
 import { ProviderGuidePanel } from '@/components/provider-guide-panel'
@@ -173,7 +173,6 @@ function ProvidersPage() {
       return (
         <EmptyState
           icon={Plug}
-          tone="orange"
           title={t('providers.emptyTitle')}
           description={t('providers.emptyHint')}
           action={
@@ -192,12 +191,12 @@ function ProvidersPage() {
           const webhookUrl = webhookUrlFor(p)
           const caps = p.capabilities as Record<string, unknown>
           return (
-            <Card key={p.id} className="card-interactive">
+            <Card key={p.id}>
               <CardHeader className="flex-row items-start justify-between gap-3 space-y-0">
                 <div className="flex items-center gap-3 min-w-0">
                   <ProviderBrandIcon driver={p.driver} size="md" />
                   <div className="min-w-0">
-                    <CardTitle className="text-sm font-semibold truncate">{p.name}</CardTitle>
+                    <CardTitle className="truncate">{p.name}</CardTitle>
                     <CardDescription className="truncate">
                       {t(`providers.drivers.${p.driver as 'cloudflare' | 'resend' | 'ses' | 'smtp' | 'imap' | 'pop3'}`)}
                     </CardDescription>
@@ -227,32 +226,25 @@ function ProvidersPage() {
                     <>
                       {Boolean(caps.supportsPush) && <Badge variant="success">{t('providers.cap.push')}</Badge>}
                       {Boolean(caps.supportsPolling) && <Badge variant="info">{t('providers.cap.polling')}</Badge>}
-                      {caps.rawMessage === 'original' && <Badge variant="violet">{t('providers.cap.rawMime')}</Badge>}
+                      {caps.rawMessage === 'original' && <Badge variant="outline">{t('providers.cap.rawMime')}</Badge>}
                     </>
                   )}
                 </div>
 
                 {webhookUrl && (
-                  <div className="rounded-xl border code-surface p-3 space-y-1">
+                  <div className="rounded-lg border code-surface p-3 space-y-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-medium text-slate-400">
-                        {t('providers.webhookEndpoint')}
-                      </span>
-                      <CopyButton
-                        value={webhookUrl}
-                        size="icon-sm"
-                        variant="ghost"
-                        className="text-slate-300 hover:bg-white/10 hover:text-white"
-                      />
+                      <span className="eyebrow text-code-muted">{t('providers.webhookEndpoint')}</span>
+                      <CopyButton value={webhookUrl} size="icon-sm" onCode className="border-0" />
                     </div>
-                    <code className="block font-mono text-[11px] break-all text-cyan-200">{webhookUrl}</code>
+                    <code className="block font-mono text-2xs break-all text-code-accent">{webhookUrl}</code>
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-border/60">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t">
                   <div className="flex flex-wrap items-center gap-1.5 pt-2">
                     <Button variant="outline" size="sm" onClick={() => handleTestExisting(p)} disabled={busy}>
-                      <CheckCircle2 className="size-3.5 text-emerald-500" />
+                      <CheckCircle2 className="size-3.5" />
                       <span>{t('providers.testConnection')}</span>
                     </Button>
                     {p.direction === 'inbound' && p.driver === 'cloudflare' && (
@@ -269,7 +261,7 @@ function ProvidersPage() {
                           }
                         }}
                       >
-                        <Code2 className="size-3.5 text-orange-500" />
+                        <Code2 className="size-3.5" />
                         <span>Worker</span>
                       </Button>
                     )}
@@ -286,7 +278,8 @@ function ProvidersPage() {
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    className="mt-2"
+                    className="mt-2 hover:bg-destructive-soft"
+                    aria-label={t('common.delete')}
                     onClick={async () => {
                       if (!organizationId || !window.confirm(t('providers.deleteConfirm', { name: p.name }))) return
                       try {
@@ -310,10 +303,9 @@ function ProvidersPage() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl px-4 sm:px-6 py-6 space-y-6 animate-page-in" data-route="providers">
+    <div className="workspace-page animate-page-in" data-route="providers">
       <PageHeader
         icon={Plug}
-        tone="orange"
         title={t('providers.title')}
         description={t('providers.subtitle')}
         actions={
@@ -340,16 +332,16 @@ function ProvidersPage() {
         <Tabs defaultValue="outbound">
           <TabsList>
             <TabsTrigger value="outbound">
-              <ArrowUpRight className="size-3.5 text-indigo-500" />
+              <ArrowUpRight className="size-3.5" />
               <span>{t('providers.outboundTab')}</span>
-              <Badge variant="secondary" className="ml-0.5 px-1.5 py-0 text-[10px]">
+              <Badge variant="secondary" className="ml-0.5 px-1.5 py-0 tabular-nums">
                 {outbound.length}
               </Badge>
             </TabsTrigger>
             <TabsTrigger value="inbound">
-              <ArrowDownLeft className="size-3.5 text-cyan-500" />
+              <ArrowDownLeft className="size-3.5" />
               <span>{t('providers.inboundTab')}</span>
-              <Badge variant="secondary" className="ml-0.5 px-1.5 py-0 text-[10px]">
+              <Badge variant="secondary" className="ml-0.5 px-1.5 py-0 tabular-nums">
                 {inbound.length}
               </Badge>
             </TabsTrigger>
@@ -363,7 +355,7 @@ function ProvidersPage() {
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent padded={false} className="max-w-2xl">
           <DialogHeader
-            className="border-b bg-muted/30 px-6 py-4"
+            className="border-b px-6 py-4"
             icon={<ProviderBrandIcon driver={driver} size="md" />}
           >
             <DialogTitle>{t('providers.addProvider')}</DialogTitle>
@@ -382,18 +374,15 @@ function ProvidersPage() {
                     setFields({})
                     setModalTestStatus(null)
                   }}
-                  className={`flex items-start gap-3 rounded-xl border p-3 text-left transition-all cursor-pointer ${
-                    direction === 'outbound'
-                      ? 'border-primary bg-primary/8 ring-1 ring-primary/25 shadow-2xs'
-                      : 'border-border hover:border-primary/35 hover:bg-muted/40'
+                  aria-pressed={direction === 'outbound'}
+                  className={`flex items-start gap-3 rounded-lg border p-3 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                    direction === 'outbound' ? 'border-primary/50 bg-accent/60' : 'hover:bg-muted'
                   }`}
                 >
-                  <div className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
-                    <ArrowUpRight className="size-4" />
-                  </div>
+                  <TintedIcon icon={ArrowUpRight} tone={direction === 'outbound' ? 'primary' : 'neutral'} />
                   <div className="min-w-0">
-                    <p className="text-xs font-semibold">{t('providers.outboundTab')}</p>
-                    <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
+                    <p className="text-xs font-medium">{t('providers.outboundTab')}</p>
+                    <p className="text-2xs text-muted-foreground mt-0.5">
                       {t('providers.outboundDesc')}
                     </p>
                   </div>
@@ -406,18 +395,15 @@ function ProvidersPage() {
                     setFields({})
                     setModalTestStatus(null)
                   }}
-                  className={`flex items-start gap-3 rounded-xl border p-3 text-left transition-all cursor-pointer ${
-                    direction === 'inbound'
-                      ? 'border-primary bg-primary/8 ring-1 ring-primary/25 shadow-2xs'
-                      : 'border-border hover:border-primary/35 hover:bg-muted/40'
+                  aria-pressed={direction === 'inbound'}
+                  className={`flex items-start gap-3 rounded-lg border p-3 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                    direction === 'inbound' ? 'border-primary/50 bg-accent/60' : 'hover:bg-muted'
                   }`}
                 >
-                  <div className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-cyan-500/15 text-cyan-600 dark:text-cyan-300">
-                    <ArrowDownLeft className="size-4" />
-                  </div>
+                  <TintedIcon icon={ArrowDownLeft} tone={direction === 'inbound' ? 'primary' : 'neutral'} />
                   <div className="min-w-0">
-                    <p className="text-xs font-semibold">{t('providers.inboundTab')}</p>
-                    <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
+                    <p className="text-xs font-medium">{t('providers.inboundTab')}</p>
+                    <p className="text-2xs text-muted-foreground mt-0.5">
                       {t('providers.inboundDesc')}
                     </p>
                   </div>
@@ -442,14 +428,13 @@ function ProvidersPage() {
                           setFields({})
                           setModalTestStatus(null)
                         }}
-                        className={`flex items-center gap-2.5 rounded-xl border p-2.5 text-left transition-all cursor-pointer ${
-                          selected
-                            ? 'border-primary bg-primary/8 ring-1 ring-primary/25 shadow-2xs'
-                            : 'border-border bg-background hover:border-primary/35 hover:bg-muted/40'
+                        aria-pressed={selected}
+                        className={`flex items-center gap-2.5 rounded-lg border p-2.5 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                          selected ? 'border-primary/50 bg-accent/60' : 'bg-card hover:bg-muted'
                         }`}
                       >
                         <ProviderBrandIcon driver={d} size="sm" />
-                        <span className="text-xs font-semibold truncate">{t(`providers.drivers.${d}`)}</span>
+                        <span className="text-xs font-medium truncate">{t(`providers.drivers.${d}`)}</span>
                       </button>
                     )
                   })}
@@ -457,9 +442,9 @@ function ProvidersPage() {
               </div>
 
               {/* Credentials Section */}
-              <div className="space-y-3.5 rounded-xl border bg-muted/20 p-4">
+              <div className="space-y-3.5 rounded-lg border bg-muted/50 p-4">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-foreground">{t('providers.configureCredentials')}</span>
+                  <span className="text-xs font-medium text-foreground">{t('providers.configureCredentials')}</span>
                   <Button
                     variant="ghost"
                     size="sm"
@@ -547,7 +532,7 @@ function ProvidersPage() {
               </div>
             </DialogBody>
 
-            <DialogFooter className="border-t bg-muted/20 px-6 py-3.5">
+            <DialogFooter className="border-t bg-muted/40 px-6 py-3.5">
               <div className="flex flex-wrap items-center justify-between w-full gap-2">
                 <Button variant="outline" size="sm" onClick={handleTestUnsaved} disabled={busy}>
                   <Sparkles className="size-3.5 text-primary" />
@@ -571,7 +556,7 @@ function ProvidersPage() {
       <Dialog open={Boolean(workerModal)} onOpenChange={(o) => !o && setWorkerModal(null)}>
         <DialogContent padded={false} className="max-w-2xl">
           <DialogHeader
-            className="border-b bg-muted/30 px-6 py-4"
+            className="border-b px-6 py-4"
             icon={<ProviderBrandIcon driver="cloudflare" size="md" />}
           >
             <DialogTitle>{t('providers.workerTemplate')}</DialogTitle>

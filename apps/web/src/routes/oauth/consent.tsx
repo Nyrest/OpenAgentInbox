@@ -78,9 +78,9 @@ function OAuthConsentPage() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-background bg-surface-glow" data-route="oauth-consent">
-      <header className="flex items-center justify-between px-4 sm:px-6 h-14 border-b border-border/60 bg-background/80 backdrop-blur-md">
-        <div className="flex items-center gap-2.5 font-bold text-sm tracking-tight">
+    <div className="min-h-screen flex flex-col bg-background" data-route="oauth-consent">
+      <header className="flex items-center justify-between px-4 sm:px-6 h-14 border-b bg-background">
+        <div className="flex items-center gap-2.5 font-semibold text-sm">
           <BrandLogo size="sm" />
           <span>{t('app.name')}</span>
         </div>
@@ -91,15 +91,15 @@ function OAuthConsentPage() {
       </header>
 
       <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
-        <Card className="w-full max-w-lg rounded-2xl animate-page-in">
+        <Card className="w-full max-w-lg animate-page-in">
           <CardHeader className="items-center text-center space-y-3">
-            <div className="flex items-center justify-center gap-3">
-              <TintedIcon icon={Blocks} tone="cyan" size="lg" />
+            <div className="flex items-center justify-center gap-3" aria-hidden="true">
+              <TintedIcon icon={Blocks} tone="neutral" size="lg" />
               <ArrowLeftRight className="size-4 text-muted-foreground" />
               <BrandLogo size="lg" />
             </div>
             <div className="space-y-1">
-              <CardTitle className="text-lg font-bold">{t('auth.oauthConsentTitle')}</CardTitle>
+              <CardTitle className="text-lg">{t('auth.oauthConsentTitle')}</CardTitle>
               {details && (
                 <CardDescription>
                   {t('auth.oauthConsentSubtitle', { client: details.clientName })}
@@ -112,8 +112,8 @@ function OAuthConsentPage() {
             {loading && (
               <div className="space-y-2.5">
                 <Skeleton className="h-5 w-2/3" />
-                <Skeleton className="h-12 w-full rounded-xl" />
-                <Skeleton className="h-12 w-full rounded-xl" />
+                <Skeleton className="h-12 w-full rounded-lg" />
+                <Skeleton className="h-12 w-full rounded-lg" />
               </div>
             )}
 
@@ -128,10 +128,10 @@ function OAuthConsentPage() {
               <>
                 {details.resources.length > 0 && (
                   <div className="space-y-1.5">
-                    <p className="text-xs font-semibold text-muted-foreground">{t('auth.oauthTargetResources')}</p>
+                    <p className="eyebrow">{t('auth.oauthTargetResources')}</p>
                     <div className="flex flex-wrap gap-1.5">
                       {details.resources.map((resource) => (
-                        <Badge key={resource} variant="info" className="font-mono text-[11px]">
+                        <Badge key={resource} variant="secondary" className="font-mono">
                           {resource}
                         </Badge>
                       ))}
@@ -140,17 +140,15 @@ function OAuthConsentPage() {
                 )}
 
                 <div className="space-y-2">
-                  <p className="text-xs font-semibold text-muted-foreground">{t('auth.oauthRequestedScopes')}</p>
+                  <p className="eyebrow">{t('auth.oauthRequestedScopes')}</p>
                   <div className="space-y-2">
                     {details.scopes.map((scope) => {
                       const checked = selectedScopes.includes(scope)
                       return (
                         <label
                           key={scope}
-                          className={`flex items-start gap-3 rounded-xl border px-3.5 py-2.5 cursor-pointer transition-all ${
-                            checked
-                              ? 'border-primary/45 bg-primary/5 shadow-2xs'
-                              : 'border-border bg-card hover:bg-muted/40'
+                          className={`flex items-start gap-3 rounded-lg border px-3.5 py-2.5 cursor-pointer transition-colors ${
+                            checked ? 'border-primary/40 bg-accent/60' : 'bg-card hover:bg-muted'
                           }`}
                         >
                           <Checkbox
@@ -162,7 +160,7 @@ function OAuthConsentPage() {
                             <div className="text-sm font-medium leading-tight">
                               {t(`auth.scopes.${scope}`)}
                             </div>
-                            <div className="font-mono text-[11px] text-muted-foreground mt-0.5">{scope}</div>
+                            <div className="font-mono text-2xs text-muted-foreground mt-0.5">{scope}</div>
                           </div>
                         </label>
                       )

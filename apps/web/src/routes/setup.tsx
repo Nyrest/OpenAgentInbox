@@ -297,7 +297,7 @@ function SetupWizardPage() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <ProviderBrandIcon driver={aiStep} size="sm" />
-              <CardTitle className="text-base">{t(`setup.steps.${aiStep}.title`)}</CardTitle>
+              <CardTitle>{t(`setup.steps.${aiStep}.title`)}</CardTitle>
             </div>
             <div className="flex items-center gap-1.5">
               {state?.envDetected && (
@@ -340,12 +340,12 @@ function SetupWizardPage() {
                     {spec.required && <span className="text-destructive ml-0.5">*</span>}
                   </Label>
                   {isLocked ? (
-                    <Badge variant="secondary" className="text-[10px] gap-1">
+                    <Badge variant="secondary" className="gap-1">
                       <Lock className="size-2.5" />
                       {t('common.lockedByEnv')}
                     </Badge>
                   ) : isSecretSet ? (
-                    <Badge variant="success" className="text-[10px]">
+                    <Badge variant="success">
                       {t('common.configured')}
                     </Badge>
                   ) : null}
@@ -389,9 +389,9 @@ function SetupWizardPage() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-background bg-surface-glow" data-route="setup">
-      <header className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-border/70 bg-background/85 backdrop-blur-md px-4 sm:px-6 h-14">
-        <div className="flex items-center gap-2.5 font-bold text-sm tracking-tight">
+    <div className="min-h-screen flex flex-col bg-background" data-route="setup">
+      <header className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b bg-background/90 backdrop-blur-md px-4 sm:px-6 h-14">
+        <div className="flex items-center gap-2.5 font-semibold text-sm">
           <BrandLogo size="sm" />
           <span>{t('app.name')}</span>
           <Badge variant="default" className="hidden sm:inline-flex">
@@ -409,7 +409,7 @@ function SetupWizardPage() {
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 sm:px-6 py-8 space-y-6 animate-page-in">
         <div className="space-y-1.5">
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">{t('setup.title')}</h1>
+          <h1 className="text-2xl sm:text-3xl">{t('setup.title')}</h1>
           <p className="text-sm text-muted-foreground max-w-2xl leading-relaxed">{t('setup.subtitle')}</p>
         </div>
 
@@ -423,30 +423,29 @@ function SetupWizardPage() {
               <button
                 key={item}
                 type="button"
+                aria-current={active ? 'step' : undefined}
                 onClick={() => setActiveIndex(idx)}
                 className={cn(
-                  'flex items-center gap-3 rounded-xl border px-4 py-3 text-left transition-all duration-150 cursor-pointer',
-                  active
-                    ? 'border-primary/70 bg-card shadow-md shadow-primary/10 ring-1 ring-primary/20'
-                    : 'border-border/80 bg-card/65 hover:bg-card hover:border-primary/30',
+                  'flex items-center gap-3 rounded-lg border px-4 py-3 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  active ? 'border-primary/50 bg-card shadow-xs' : 'bg-card/60 hover:bg-card',
                 )}
               >
                 <span
                   className={cn(
-                    'inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold',
+                    'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-xs font-semibold',
                     completed
-                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                      ? 'bg-success-soft text-success-soft-foreground'
                       : active
-                        ? 'bg-primary text-primary-foreground shadow-xs'
+                        ? 'bg-primary text-primary-foreground'
                         : 'bg-muted text-muted-foreground',
                   )}
                 >
                   {completed ? <CheckCircle2 className="size-4" /> : idx + 1}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold truncate">{t(`setup.steps.${item}.title`)}</div>
-                  <div className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-1">
-                    {summary.envDetected && <Sparkles className="size-3 text-emerald-500 shrink-0" />}
+                  <div className="text-xs font-medium truncate">{t(`setup.steps.${item}.title`)}</div>
+                  <div className="text-2xs text-muted-foreground mt-0.5 flex items-center gap-1">
+                    {summary.envDetected && <Sparkles className="size-3 text-success shrink-0" />}
                     <span className="truncate">{t(`common.${summary.status}`)}</span>
                   </div>
                 </div>
@@ -463,7 +462,7 @@ function SetupWizardPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
                     <ProviderBrandIcon driver={driver} size="sm" />
-                    <CardTitle className="text-base">{t(`setup.steps.${mailStep}.title`)}</CardTitle>
+                    <CardTitle>{t(`setup.steps.${mailStep}.title`)}</CardTitle>
                   </div>
                   {mailStepState?.envDetected && (
                     <Badge variant="success" className="gap-1">
@@ -502,15 +501,14 @@ function SetupWizardPage() {
                             setFields({})
                             setTestOutcome(null)
                           }}
+                          aria-pressed={selected}
                           className={cn(
-                            'flex items-center gap-2.5 rounded-xl border p-2.5 text-left transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed',
-                            selected
-                              ? 'border-primary bg-primary/8 shadow-xs ring-1 ring-primary/25'
-                              : 'border-border bg-background/70 hover:border-primary/35 hover:bg-muted/40',
+                            'flex items-center gap-2.5 rounded-lg border p-2.5 text-left transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                            selected ? 'border-primary/50 bg-accent/60' : 'bg-card hover:bg-muted',
                           )}
                         >
                           <ProviderBrandIcon driver={d} size="sm" />
-                          <span className="text-xs font-semibold truncate">{label}</span>
+                          <span className="text-xs font-medium truncate">{label}</span>
                         </button>
                       )
                     })}
@@ -529,12 +527,12 @@ function SetupWizardPage() {
                             {spec.required && <span className="text-destructive ml-0.5">*</span>}
                           </Label>
                           {locked ? (
-                            <Badge variant="secondary" className="text-[10px] gap-1">
+                            <Badge variant="secondary" className="gap-1">
                               <Lock className="size-2.5" />
                               {t('common.lockedByEnv')}
                             </Badge>
                           ) : isSecretSet ? (
-                            <Badge variant="success" className="text-[10px]">
+                            <Badge variant="success">
                               {t('common.configured')}
                             </Badge>
                           ) : null}
@@ -612,7 +610,7 @@ function SetupWizardPage() {
             <div className="lg:col-span-6 space-y-5">
               {renderAiSectionCard('embedding')}
               {renderAiSectionCard('reranker')}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-card/85 px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-4 py-3">
                 <div className="flex items-center gap-1.5">
                   <Button variant="ghost" size="sm" onClick={() => setActiveIndex(activeIndex - 1)} disabled={busy}>
                     <ArrowLeft className="size-3.5" />
@@ -635,14 +633,15 @@ function SetupWizardPage() {
           {/* Right Column: Guided Setup Instructions */}
           <div className="lg:col-span-6 space-y-3">
             {tab === 'ai' && (
-              <div className="inline-flex rounded-xl border border-border/80 bg-muted/50 p-1 gap-1">
+              <div className="inline-flex rounded-lg bg-muted p-1 gap-1">
                 {(['embedding', 'reranker'] as const).map((focusKey) => (
                   <button
                     key={focusKey}
                     type="button"
+                    aria-pressed={aiGuideFocus === focusKey}
                     onClick={() => setAiGuideFocus(focusKey)}
                     className={cn(
-                      'inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer',
+                      'inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                       aiGuideFocus === focusKey
                         ? 'bg-card text-foreground shadow-xs'
                         : 'text-muted-foreground hover:text-foreground',

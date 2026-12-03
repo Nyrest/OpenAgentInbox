@@ -226,10 +226,9 @@ function DeveloperPage() {
   const activeSubCount = (subsQuery.data?.items ?? []).filter((s) => !s.revokedAt).length
 
   return (
-    <div className="mx-auto max-w-6xl px-4 sm:px-6 py-6 space-y-6 animate-page-in" data-route="developer">
+    <div className="workspace-page animate-page-in" data-route="developer">
       <PageHeader
         icon={KeyRound}
-        tone="violet"
         title={t('developer.title')}
         description={t('developer.subtitle')}
         actions={
@@ -252,9 +251,9 @@ function DeveloperPage() {
       />
 
       {issuedSecret && (
-        <Alert variant="warning" className="rounded-xl border-amber-500/35 bg-amber-500/[0.07]">
-          <ShieldAlert className="size-4 text-amber-600 dark:text-amber-300" />
-          <AlertTitle className="font-semibold">{t('developer.keyCreatedNotice')}</AlertTitle>
+        <Alert variant="warning">
+          <ShieldAlert className="size-4" />
+          <AlertTitle>{t('developer.keyCreatedNotice')}</AlertTitle>
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2.5 mt-2.5">
             <code className="code-surface font-mono text-xs break-all select-all px-3 py-2 rounded-lg border flex-1 min-w-48">
               {issuedSecret}
@@ -270,9 +269,9 @@ function DeveloperPage() {
       )}
 
       {issuedWebhookSecret && (
-        <Alert variant="warning" className="rounded-xl border-amber-500/35 bg-amber-500/[0.07]">
-          <ShieldAlert className="size-4 text-amber-600 dark:text-amber-300" />
-          <AlertTitle className="font-semibold">{t('developer.signingSecretNotice')}</AlertTitle>
+        <Alert variant="warning">
+          <ShieldAlert className="size-4" />
+          <AlertTitle>{t('developer.signingSecretNotice')}</AlertTitle>
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2.5 mt-2.5">
             <code className="code-surface font-mono text-xs break-all select-all px-3 py-2 rounded-lg border flex-1 min-w-48">
               {issuedWebhookSecret}
@@ -293,7 +292,7 @@ function DeveloperPage() {
             <KeyRound className="size-3.5" />
             <span>{t('developer.tabs.apiKeys')}</span>
             {activeKeyCount > 0 && (
-              <Badge variant="violet" className="px-1.5 py-0 text-[10px]">
+              <Badge variant="secondary" className="px-1.5 py-0 tabular-nums">
                 {activeKeyCount}
               </Badge>
             )}
@@ -310,7 +309,7 @@ function DeveloperPage() {
             <Webhook className="size-3.5" />
             <span>{t('developer.tabs.webhooks')}</span>
             {activeSubCount > 0 && (
-              <Badge variant="info" className="px-1.5 py-0 text-[10px]">
+              <Badge variant="secondary" className="px-1.5 py-0 tabular-nums">
                 {activeSubCount}
               </Badge>
             )}
@@ -320,11 +319,11 @@ function DeveloperPage() {
         {/* API Keys */}
         <TabsContent value="apiKeys">
           <Card>
-            <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-4 border-b border-border/60">
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-4 border-b">
               <div className="flex items-start gap-3">
-                <TintedIcon icon={KeyRound} tone="violet" />
+                <TintedIcon icon={KeyRound} tone="neutral" />
                 <div>
-                  <CardTitle className="text-base">{t('developer.apiKeysTitle')}</CardTitle>
+                  <CardTitle>{t('developer.apiKeysTitle')}</CardTitle>
                   <CardDescription>{t('developer.apiKeysSubtitle')}</CardDescription>
                 </div>
               </div>
@@ -337,7 +336,6 @@ function DeveloperPage() {
               {(keysQuery.data?.length ?? 0) === 0 ? (
                 <EmptyState
                   icon={KeyRound}
-                  tone="violet"
                   title={t('developer.noApiKeys')}
                   description={t('developer.apiKeysSubtitle')}
                   action={
@@ -362,27 +360,27 @@ function DeveloperPage() {
                   </TableHeader>
                   <TableBody>
                     {keysQuery.data!.map((k) => (
-                      <TableRow key={k.id} className="hover:bg-accent/40 transition-colors">
-                        <TableCell className="font-semibold">
+                      <TableRow key={k.id}>
+                        <TableCell className="font-medium">
                           <div className="flex items-center gap-2.5">
-                            <TintedIcon icon={KeyRound} tone={k.enabled ? 'violet' : 'slate'} size="sm" />
+                            <TintedIcon icon={KeyRound} tone={k.enabled ? 'primary' : 'neutral'} size="sm" />
                             <span>{k.name ?? k.id}</span>
                           </div>
                         </TableCell>
                         <TableCell>
-                          <code className="rounded-md border border-border/80 bg-muted/60 px-2 py-0.5 font-mono text-[11px]">
+                          <code className="rounded-md border bg-muted px-2 py-0.5 font-mono text-2xs">
                             {k.start ?? k.prefix ?? 'oai_'}…
                           </code>
                         </TableCell>
                         <TableCell>
                           <div className="flex flex-wrap gap-1 max-w-64">
                             {k.scopes.slice(0, 3).map((s) => (
-                              <Badge key={s} variant="outline" className="text-[10px] font-mono">
+                              <Badge key={s} variant="outline" className="font-mono">
                                 {s}
                               </Badge>
                             ))}
                             {k.scopes.length > 3 && (
-                              <Badge variant="violet" className="text-[10px]">
+                              <Badge variant="secondary">
                                 +{k.scopes.length - 3}
                               </Badge>
                             )}
@@ -407,7 +405,7 @@ function DeveloperPage() {
                             <Button
                               variant="ghost"
                               size="sm"
-                              className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                              className="text-destructive hover:text-destructive hover:bg-destructive-soft"
                               onClick={async () => {
                                 if (!organizationId) return
                                 await revokeApiKey({ data: { organizationId, keyId: k.id } })
@@ -431,13 +429,13 @@ function DeveloperPage() {
         {/* MCP Server */}
         <TabsContent value="mcp">
           <Card className="overflow-hidden">
-            <CardHeader className="border-b border-border/60 bg-gradient-to-r from-violet-500/[0.06] via-indigo-500/[0.04] to-transparent pb-4">
+            <CardHeader className="border-b pb-4">
               <div className="flex items-start gap-3">
-                <TintedIcon icon={Cpu} tone="violet" size="lg" />
+                <TintedIcon icon={Cpu} tone="neutral" />
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <CardTitle className="text-base">{t('developer.mcpTitle')}</CardTitle>
-                    <Badge variant="violet" className="font-mono text-[10px]">
+                    <CardTitle>{t('developer.mcpTitle')}</CardTitle>
+                    <Badge variant="secondary" className="font-mono">
                       Streamable HTTP
                     </Badge>
                   </div>
@@ -447,41 +445,36 @@ function DeveloperPage() {
             </CardHeader>
             <CardContent className="pt-5 space-y-5">
               {/* Endpoint Pill */}
-              <div className="code-surface rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="code-surface rounded-lg border p-3.5 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
-                  <Terminal className="size-4 text-cyan-400 shrink-0" />
+                  <Terminal className="size-4 text-code-muted shrink-0" />
                   <div className="min-w-0">
-                    <p className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
-                      {t('developer.mcpEndpointLabel')}
-                    </p>
-                    <code className="font-mono text-sm text-indigo-200 break-all">{mcpUrl}</code>
+                    <p className="eyebrow text-code-muted">{t('developer.mcpEndpointLabel')}</p>
+                    <code className="font-mono text-sm text-code-accent break-all">{mcpUrl}</code>
                   </div>
                 </div>
-                <CopyButton value={mcpUrl} className="bg-white/10 border-white/15 text-white hover:bg-white/20" />
+                <CopyButton value={mcpUrl} onCode />
               </div>
 
               {/* Config JSON Block */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <Label className="text-xs font-semibold">{t('developer.mcpConfigSnippet')}</Label>
+                  <Label className="text-xs">{t('developer.mcpConfigSnippet')}</Label>
                   <CopyButton value={mcpSnippet} />
                 </div>
-                <div className="code-surface rounded-xl border overflow-hidden">
-                  <div className="flex items-center gap-1.5 px-3.5 py-2 border-b border-white/10 bg-white/[0.03]">
-                    <span className="size-2.5 rounded-full bg-rose-400/80" />
-                    <span className="size-2.5 rounded-full bg-amber-400/80" />
-                    <span className="size-2.5 rounded-full bg-emerald-400/80" />
-                    <span className="ml-2 font-mono text-[10px] text-slate-400">mcp.json</span>
+                <div className="code-surface rounded-lg border overflow-hidden">
+                  <div className="flex items-center px-3.5 py-2 border-b border-code-border">
+                    <span className="font-mono text-2xs text-code-muted">mcp.json</span>
                   </div>
-                  <pre className="p-4 font-mono text-xs leading-relaxed overflow-x-auto text-slate-100">{mcpSnippet}</pre>
+                  <pre className="p-4 font-mono text-xs leading-relaxed overflow-x-auto">{mcpSnippet}</pre>
                 </div>
               </div>
 
               {/* Tools Overview */}
-              <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/[0.04] p-4 flex items-start gap-3">
-                <TintedIcon icon={Sparkles} tone="indigo" size="sm" className="mt-0.5" />
+              <div className="rounded-lg border bg-muted/50 p-4 flex items-start gap-3">
+                <TintedIcon icon={Sparkles} tone="primary" size="sm" />
                 <div className="space-y-1">
-                  <p className="text-xs font-semibold text-foreground">{t('developer.mcpToolsOverview')}</p>
+                  <p className="text-xs font-medium text-foreground">{t('developer.mcpToolsOverview')}</p>
                   <p className="text-xs text-muted-foreground leading-relaxed">{t('developer.mcpToolsList')}</p>
                 </div>
               </div>
@@ -492,32 +485,32 @@ function DeveloperPage() {
         {/* OAuth 2.1 */}
         <TabsContent value="oauth" className="space-y-5">
           <Card>
-            <CardHeader className="pb-4 border-b border-border/60">
+            <CardHeader className="pb-4 border-b">
               <div className="flex items-start gap-3">
-                <TintedIcon icon={ShieldCheck} tone="emerald" />
+                <TintedIcon icon={ShieldCheck} tone="neutral" />
                 <div>
-                  <CardTitle className="text-base">{t('developer.oauthGrants')}</CardTitle>
+                  <CardTitle>{t('developer.oauthGrants')}</CardTitle>
                   <CardDescription>{t('developer.oauthSubtitle')}</CardDescription>
                 </div>
               </div>
             </CardHeader>
             <CardContent className="pt-5">
               {(oauthGrantsQuery.data?.length ?? 0) === 0 ? (
-                <EmptyState icon={ShieldCheck} tone="emerald" title={t('developer.noOauthGrants')} />
+                <EmptyState icon={ShieldCheck} title={t('developer.noOauthGrants')} />
               ) : (
                 <div className="space-y-2.5">
                   {oauthGrantsQuery.data!.map((grant) => (
                     <div
                       key={grant.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/80 bg-card/60 px-4 py-3 text-xs hover:border-primary/35 transition-colors"
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3 text-xs"
                     >
                       <div className="flex items-start gap-3 min-w-0">
                         <LetterAvatar text={grant.clientName ?? grant.clientId} size="sm" />
                         <div className="space-y-1.5 min-w-0">
-                          <p className="font-semibold text-sm">{grant.clientName ?? grant.clientId}</p>
+                          <p className="font-medium text-sm">{grant.clientName ?? grant.clientId}</p>
                           <div className="flex flex-wrap gap-1">
                             {grant.scopes.map((s) => (
-                              <Badge key={s} variant="outline" className="font-mono text-[10px]">
+                              <Badge key={s} variant="outline" className="font-mono">
                                 {s}
                               </Badge>
                             ))}
@@ -545,7 +538,7 @@ function DeveloperPage() {
 
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">{t('developer.oauthClients')}</CardTitle>
+              <CardTitle>{t('developer.oauthClients')}</CardTitle>
             </CardHeader>
             <CardContent>
               {(oauthClientsQuery.data?.length ?? 0) === 0 ? (
@@ -555,13 +548,13 @@ function DeveloperPage() {
                   {oauthClientsQuery.data!.map((c) => (
                     <div
                       key={c.id}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-border/80 bg-muted/25 px-4 py-3 text-xs"
+                      className="flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-xs"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <TintedIcon icon={ShieldCheck} tone="indigo" size="sm" />
+                        <TintedIcon icon={ShieldCheck} tone="neutral" size="sm" />
                         <div className="min-w-0">
-                          <p className="font-semibold truncate">{c.name ?? c.id}</p>
-                          <p className="font-mono text-[11px] text-muted-foreground truncate">{c.id}</p>
+                          <p className="font-medium truncate">{c.name ?? c.id}</p>
+                          <p className="font-mono text-2xs text-muted-foreground truncate">{c.id}</p>
                         </div>
                       </div>
                       <StatusPulse
@@ -579,11 +572,11 @@ function DeveloperPage() {
         {/* Events & Webhooks */}
         <TabsContent value="webhooks" className="space-y-5">
           <Card>
-            <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-4 border-b border-border/60">
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-4 border-b">
               <div className="flex items-start gap-3">
-                <TintedIcon icon={Webhook} tone="cyan" />
+                <TintedIcon icon={Webhook} tone="neutral" />
                 <div>
-                  <CardTitle className="text-base">{t('developer.webhooksTitle')}</CardTitle>
+                  <CardTitle>{t('developer.webhooksTitle')}</CardTitle>
                   <CardDescription>{t('developer.webhooksSubtitle')}</CardDescription>
                 </div>
               </div>
@@ -596,7 +589,6 @@ function DeveloperPage() {
               {(subsQuery.data?.items.length ?? 0) === 0 ? (
                 <EmptyState
                   icon={Webhook}
-                  tone="cyan"
                   title={t('developer.noSubscriptions')}
                   description={t('developer.webhooksSubtitle')}
                   action={
@@ -614,14 +606,12 @@ function DeveloperPage() {
                       <div
                         key={sub.id}
                         className={cn(
-                          'flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 text-xs transition-all',
-                          selected
-                            ? 'border-primary/50 bg-primary/[0.04] shadow-2xs'
-                            : 'border-border/80 bg-card/60 hover:border-border',
+                          'flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3.5 text-xs transition-colors',
+                          selected ? 'border-primary/40 bg-accent/50' : 'bg-card',
                         )}
                       >
                         <div className="flex items-start gap-3 min-w-0 flex-1">
-                          <TintedIcon icon={Webhook} tone={sub.revokedAt ? 'slate' : 'cyan'} size="sm" className="mt-0.5" />
+                          <TintedIcon icon={Webhook} tone={sub.revokedAt ? 'neutral' : 'primary'} size="sm" className="mt-0.5" />
                           <div className="min-w-0 flex-1 space-y-1.5">
                             <div className="flex flex-wrap items-center gap-2">
                               <code className="font-mono text-xs font-medium truncate">{sub.targetUrl}</code>
@@ -632,7 +622,7 @@ function DeveloperPage() {
                             </div>
                             <div className="flex flex-wrap gap-1">
                               {sub.eventTypes.map((et) => (
-                                <Badge key={et} variant="outline" className="font-mono text-[10px]">
+                                <Badge key={et} variant="outline" className="font-mono">
                                   {et}
                                 </Badge>
                               ))}
@@ -641,8 +631,9 @@ function DeveloperPage() {
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <Button
-                            variant={selected ? 'default' : 'outline'}
+                            variant={selected ? 'secondary' : 'outline'}
                             size="sm"
+                            aria-expanded={selected}
                             onClick={() => setSelectedSubId(selected ? null : sub.id)}
                           >
                             {t('developer.deliveries')}
@@ -671,7 +662,7 @@ function DeveloperPage() {
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                                className="text-destructive hover:text-destructive hover:bg-destructive-soft"
                                 onClick={async () => {
                                   if (!organizationId) return
                                   await revokeEventSubscription({ data: { organizationId, subscriptionId: sub.id } })
@@ -691,8 +682,8 @@ function DeveloperPage() {
               )}
 
               {selectedSubId && (
-                <div className="rounded-xl border border-border/80 bg-muted/25 p-4 space-y-2.5 animate-page-in">
-                  <p className="text-xs font-semibold">{t('developer.deliveries')}</p>
+                <div className="rounded-lg border bg-muted/50 p-4 space-y-2.5 animate-page-in">
+                  <p className="eyebrow">{t('developer.deliveries')}</p>
                   {(deliveriesQuery.data?.items.length ?? 0) === 0 ? (
                     <p className="text-xs text-muted-foreground">{t('developer.noDeliveries')}</p>
                   ) : (
@@ -705,7 +696,7 @@ function DeveloperPage() {
                               label={d.status}
                             />
                             {d.responseStatus && (
-                              <Badge variant="outline" className="font-mono text-[10px]">
+                              <Badge variant="outline" className="font-mono">
                                 {t('developer.httpStatus', { code: d.responseStatus })}
                               </Badge>
                             )}
@@ -727,20 +718,20 @@ function DeveloperPage() {
           <Card>
             <CardHeader className="pb-3">
               <div className="flex items-center gap-2.5">
-                <TintedIcon icon={Activity} tone="indigo" size="sm" />
-                <CardTitle className="text-base">{t('developer.recentEvents')}</CardTitle>
+                <TintedIcon icon={Activity} tone="neutral" size="sm" />
+                <CardTitle>{t('developer.recentEvents')}</CardTitle>
               </div>
             </CardHeader>
             <CardContent>
               {(eventsQuery.data?.items.length ?? 0) === 0 ? (
                 <p className="text-xs text-muted-foreground py-4 text-center">{t('developer.noEvents')}</p>
               ) : (
-                <div className="divide-y rounded-xl border border-border/80 overflow-hidden">
+                <div className="divide-y rounded-lg border overflow-hidden">
                   {eventsQuery.data!.items.map((ev) => (
-                    <div key={ev.id} className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs hover:bg-accent/35 transition-colors">
+                    <div key={ev.id} className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs hover:bg-muted transition-colors">
                       <div className="flex items-center gap-2.5">
-                        <span className="size-2 rounded-full bg-primary/70 shrink-0" />
-                        <Badge variant="outline" className="font-mono text-[11px]">
+                        <span aria-hidden="true" className="size-1.5 rounded-full bg-primary shrink-0" />
+                        <Badge variant="outline" className="font-mono">
                           {ev.eventType}
                         </Badge>
                       </div>
@@ -760,8 +751,8 @@ function DeveloperPage() {
       {/* Redesigned Create API Key Modal */}
       <Dialog open={keyOpen} onOpenChange={setKeyOpen}>
         <DialogContent padded={false} className="max-w-2xl">
-          <div className="border-b border-border/80 bg-muted/35 px-6 py-4">
-            <DialogHeader icon={<TintedIcon icon={KeyRound} tone="violet" />}>
+          <div className="border-b px-6 py-4">
+            <DialogHeader icon={<TintedIcon icon={KeyRound} tone="primary" />}>
               <DialogTitle>{t('developer.createKey')}</DialogTitle>
               <DialogDescription>{t('developer.apiKeysSubtitle')}</DialogDescription>
             </DialogHeader>
@@ -795,12 +786,13 @@ function DeveloperPage() {
                       <button
                         key={d}
                         type="button"
+                        aria-pressed={keyExpiryDays === d}
                         onClick={() => setKeyExpiryDays(d)}
                         className={cn(
-                          'flex-1 rounded-md border py-0.5 text-[11px] font-medium tabular-nums transition-colors cursor-pointer',
+                          'flex-1 rounded-md border py-0.5 text-2xs font-medium tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                           keyExpiryDays === d
-                            ? 'border-primary bg-primary/10 text-primary'
-                            : 'border-border/70 bg-muted/40 text-muted-foreground hover:text-foreground',
+                            ? 'border-primary/40 bg-accent text-accent-foreground'
+                            : 'bg-card text-muted-foreground hover:bg-muted hover:text-foreground',
                         )}
                       >
                         {d}
@@ -813,7 +805,7 @@ function DeveloperPage() {
               {/* One-Click Permission Presets */}
               <div className="space-y-2">
                 <Label className="flex items-center gap-1.5">
-                  <Sparkles className="size-3.5 text-violet-500" />
+                  <Sparkles className="size-3.5 text-primary" />
                   <span>{t('developer.presets.label')}</span>
                 </Label>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -823,12 +815,13 @@ function DeveloperPage() {
                       <button
                         key={presetKey}
                         type="button"
+                        aria-pressed={active}
                         onClick={() => setKeyScopes([...SCOPE_PRESETS[presetKey]])}
                         className={cn(
-                          'rounded-xl border px-3 py-2 text-xs font-medium text-left transition-all cursor-pointer',
+                          'rounded-lg border px-3 py-2 text-xs font-medium text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                           active
-                            ? 'border-primary bg-primary/10 text-primary shadow-2xs ring-1 ring-primary/25'
-                            : 'border-border/80 bg-card hover:border-primary/40 hover:bg-accent/40 text-foreground',
+                            ? 'border-primary/40 bg-accent text-accent-foreground'
+                            : 'bg-card hover:bg-muted text-foreground',
                         )}
                       >
                         {t(`developer.presets.${presetKey}`)}
@@ -842,21 +835,21 @@ function DeveloperPage() {
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <Label>{t('developer.keyScopes')}</Label>
-                  <Badge variant="violet" className="text-[10px] tabular-nums">
+                  <Badge variant="secondary" className="tabular-nums">
                     {keyScopes.length} / {scopeSchema.options.length}
                   </Badge>
                 </div>
-                <div className="grid sm:grid-cols-2 gap-1.5 max-h-52 overflow-y-auto rounded-xl border border-border/80 bg-muted/20 p-2.5">
+                <div className="grid sm:grid-cols-2 gap-1.5 max-h-52 overflow-y-auto rounded-lg border bg-muted/50 p-2.5">
                   {scopeSchema.options.map((scope) => {
                     const checked = keyScopes.includes(scope)
                     return (
                       <label
                         key={scope}
                         className={cn(
-                          'flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs cursor-pointer transition-colors',
+                          'flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs cursor-pointer transition-colors',
                           checked
-                            ? 'border-primary/40 bg-primary/[0.06] text-foreground'
-                            : 'border-transparent hover:bg-accent/50 text-muted-foreground',
+                            ? 'border-primary/40 bg-card text-foreground'
+                            : 'border-transparent hover:bg-card text-muted-foreground',
                         )}
                       >
                         <Checkbox
@@ -867,7 +860,7 @@ function DeveloperPage() {
                             )
                           }
                         />
-                        <span className="font-mono text-[11px]">{scope}</span>
+                        <span className="font-mono text-2xs">{scope}</span>
                       </label>
                     )
                   })}
@@ -884,10 +877,10 @@ function DeveloperPage() {
                         <label
                           key={inbox.id}
                           className={cn(
-                            'inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs cursor-pointer transition-colors',
+                            'inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs cursor-pointer transition-colors',
                             selected
-                              ? 'border-primary/50 bg-primary/10 text-foreground'
-                              : 'border-border/80 bg-card hover:bg-accent/50',
+                              ? 'border-primary/40 bg-accent text-accent-foreground'
+                              : 'bg-card hover:bg-muted',
                           )}
                         >
                           <Checkbox
@@ -899,7 +892,7 @@ function DeveloperPage() {
                             }
                           />
                           <Inbox className="size-3 text-muted-foreground" />
-                          <span className="font-mono text-[11px]">{inbox.email}</span>
+                          <span className="font-mono text-2xs">{inbox.email}</span>
                         </label>
                       )
                     })}
@@ -908,7 +901,7 @@ function DeveloperPage() {
               )}
             </DialogBody>
 
-            <DialogFooter className="border-t border-border/80 bg-muted/25 px-6 py-3.5">
+            <DialogFooter className="border-t bg-muted/40 px-6 py-3.5">
               <Button type="button" variant="outline" onClick={() => setKeyOpen(false)}>
                 {t('common.cancel')}
               </Button>
@@ -924,8 +917,8 @@ function DeveloperPage() {
       {/* Redesigned Create Webhook Subscription Modal */}
       <Dialog open={subOpen} onOpenChange={setSubOpen}>
         <DialogContent padded={false} className="max-w-lg">
-          <div className="border-b border-border/80 bg-muted/35 px-6 py-4">
-            <DialogHeader icon={<TintedIcon icon={Webhook} tone="cyan" />}>
+          <div className="border-b px-6 py-4">
+            <DialogHeader icon={<TintedIcon icon={Webhook} tone="primary" />}>
               <DialogTitle>{t('developer.createSubscription')}</DialogTitle>
               <DialogDescription>{t('developer.webhooksSubtitle')}</DialogDescription>
             </DialogHeader>
@@ -961,12 +954,13 @@ function DeveloperPage() {
                       <button
                         key={d}
                         type="button"
+                        aria-pressed={subDays === d}
                         onClick={() => setSubDays(d)}
                         className={cn(
-                          'flex-1 rounded-md border py-1 text-xs font-medium tabular-nums transition-colors cursor-pointer',
+                          'flex-1 rounded-md border py-1 text-xs font-medium tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                           subDays === d
-                            ? 'border-primary bg-primary/10 text-primary'
-                            : 'border-border/70 bg-muted/40 text-muted-foreground hover:text-foreground',
+                            ? 'border-primary/40 bg-accent text-accent-foreground'
+                            : 'bg-card text-muted-foreground hover:bg-muted hover:text-foreground',
                         )}
                       >
                         {d}
@@ -984,10 +978,10 @@ function DeveloperPage() {
                       <label
                         key={et}
                         className={cn(
-                          'flex items-center gap-2 rounded-xl border px-3 py-2 text-xs cursor-pointer transition-colors',
+                          'flex items-center gap-2 rounded-md border px-3 py-2 text-xs cursor-pointer transition-colors',
                           checked
-                            ? 'border-cyan-500/50 bg-cyan-500/[0.07] text-foreground'
-                            : 'border-border/80 bg-card hover:bg-accent/50 text-muted-foreground',
+                            ? 'border-primary/40 bg-accent text-accent-foreground'
+                            : 'bg-card hover:bg-muted text-muted-foreground',
                         )}
                       >
                         <Checkbox
@@ -998,7 +992,7 @@ function DeveloperPage() {
                             )
                           }
                         />
-                        <span className="font-mono text-[11px]">{et}</span>
+                        <span className="font-mono text-2xs">{et}</span>
                       </label>
                     )
                   })}
@@ -1006,7 +1000,7 @@ function DeveloperPage() {
               </div>
             </DialogBody>
 
-            <DialogFooter className="border-t border-border/80 bg-muted/25 px-6 py-3.5">
+            <DialogFooter className="border-t bg-muted/40 px-6 py-3.5">
               <Button type="button" variant="outline" onClick={() => setSubOpen(false)}>
                 {t('common.cancel')}
               </Button>

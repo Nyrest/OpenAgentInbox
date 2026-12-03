@@ -219,7 +219,7 @@ function AppShell() {
             <Link to="/" onClick={() => setMobileOpen(false)} className="flex items-center gap-2.5 min-w-0 group">
               <BrandLogo size="sm" />
               {!compact && (
-                <span className="block font-bold text-sm tracking-tight text-foreground truncate">
+                <span className="block font-semibold text-sm text-foreground truncate">
                   {t('app.name')}
                 </span>
               )}
@@ -249,14 +249,14 @@ function AppShell() {
                   type="button"
                   title={activeOrganization?.name ?? t('common.noWorkspace')}
                   aria-label={activeOrganization?.name ?? t('common.noWorkspace')}
-                  className="inline-flex size-10 items-center justify-center rounded-xl border border-border/80 bg-card/85 shadow-2xs transition-all hover:border-primary/40 hover:bg-card cursor-pointer"
+                  className="inline-flex size-10 items-center justify-center rounded-lg border bg-card transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
                 >
                   <LetterAvatar text={activeOrganization?.name ?? 'W'} size="xs" />
                 </button>
               ) : (
                 <button
                   type="button"
-                  className="w-full flex items-center justify-between gap-2 rounded-xl border border-border/80 bg-card/85 px-2.5 py-2 text-left shadow-2xs transition-all hover:border-primary/35 hover:bg-card cursor-pointer"
+                  className="w-full flex items-center justify-between gap-2 rounded-lg border bg-card px-2.5 py-2 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <LetterAvatar text={activeOrganization?.name ?? 'W'} size="xs" />
@@ -291,7 +291,7 @@ function AppShell() {
           {compact ? (
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button size="icon" className="size-10 rounded-xl shadow-sm" asChild>
+                <Button size="icon" className="size-10 rounded-lg" asChild>
                   <Link
                     to="/inbox"
                     search={{ compose: true }}
@@ -305,7 +305,7 @@ function AppShell() {
               <TooltipContent side="right">{t('dashboard.composeEmail')}</TooltipContent>
             </Tooltip>
           ) : (
-            <Button size="sm" className="w-full justify-center shadow-sm" asChild>
+            <Button size="sm" className="w-full justify-center" asChild>
               <Link to="/inbox" search={{ compose: true }} onClick={() => setMobileOpen(false)}>
                 <PenSquare className="size-3.5" />
                 <span>{t('dashboard.composeEmail')}</span>
@@ -322,9 +322,9 @@ function AppShell() {
           {NAV_GROUPS.map((group, gIdx) => (
             <div key={group.groupKey} className="space-y-1">
               {compact ? (
-                gIdx > 0 && <div className="mx-2 my-1.5 h-px bg-sidebar-border/80" />
+                gIdx > 0 && <div className="mx-2 my-1.5 h-px bg-sidebar-border" />
               ) : (
-                <p className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+                <p className="eyebrow px-2.5 pb-0.5">
                   {t(group.groupKey)}
                 </p>
               )}
@@ -342,21 +342,20 @@ function AppShell() {
                       to={item.to}
                       onClick={() => setMobileOpen(false)}
                       aria-label={t(item.key)}
+                      aria-current={active ? 'page' : undefined}
                       className={cn(
-                        'group relative flex items-center rounded-lg text-[13px] transition-all duration-150',
-                        compact ? 'justify-center size-10 mx-auto' : 'gap-2.5 px-2.5 py-2',
+                        'group relative flex items-center rounded-md text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        compact ? 'justify-center size-10 mx-auto' : 'gap-2.5 px-2.5 py-1.5',
                         active
-                          ? 'bg-sidebar-accent text-sidebar-accent-foreground font-semibold shadow-2xs'
-                          : 'text-muted-foreground hover:bg-sidebar-accent/55 hover:text-foreground',
+                          ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+                          : 'text-muted-foreground hover:bg-muted hover:text-foreground',
                       )}
                     >
-                      {active && (
-                        <span className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full bg-primary" />
-                      )}
                       <Icon
+                        aria-hidden="true"
                         className={cn(
-                          'size-4 shrink-0 transition-transform duration-150 group-hover:scale-105',
-                          active ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
+                          'size-4 shrink-0',
+                          active ? 'text-sidebar-accent-foreground' : 'text-muted-foreground group-hover:text-foreground',
                         )}
                       />
                       {!compact && <span className="truncate">{t(item.key)}</span>}
@@ -378,7 +377,7 @@ function AppShell() {
         </nav>
 
         {/* Footer Utilities */}
-        <div className={cn('border-t border-sidebar-border/80', compact ? 'p-2 space-y-2 flex flex-col items-center' : 'p-3 space-y-2.5')}>
+        <div className={cn('border-t border-sidebar-border', compact ? 'p-2 space-y-2 flex flex-col items-center' : 'p-3 space-y-2.5')}>
           {isPlatformAdmin &&
             (compact ? (
               <Tooltip>
@@ -387,9 +386,9 @@ function AppShell() {
                     to="/setup"
                     onClick={() => setMobileOpen(false)}
                     aria-label={t('nav.setup')}
-                    className="inline-flex size-9 items-center justify-center rounded-xl border border-indigo-500/25 bg-indigo-500/8 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-500/14 transition-colors"
+                    className="inline-flex size-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <Sparkles className="size-4 text-indigo-500 dark:text-indigo-300" />
+                    <Sparkles className="size-4 text-primary" />
                   </Link>
                 </TooltipTrigger>
                 <TooltipContent side="right">{t('nav.setup')}</TooltipContent>
@@ -398,11 +397,11 @@ function AppShell() {
               <Link
                 to="/setup"
                 onClick={() => setMobileOpen(false)}
-                className="flex items-center gap-2.5 rounded-xl border border-indigo-500/25 bg-indigo-500/8 px-3 py-2 text-xs font-medium text-indigo-700 dark:text-indigo-200 hover:bg-indigo-500/14 transition-colors"
+                className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <Sparkles className="size-3.5 shrink-0 text-indigo-500 dark:text-indigo-300" />
+                <Sparkles className="size-4 shrink-0 text-primary" />
                 <span className="truncate">{t('nav.setup')}</span>
-                <BookOpen className="size-3 ml-auto opacity-70 shrink-0" />
+                <BookOpen className="size-3.5 ml-auto shrink-0" />
               </Link>
             ))}
 
@@ -418,7 +417,7 @@ function AppShell() {
                   variant="ghost"
                   size="icon-sm"
                   onClick={handleSignOut}
-                  className="size-9 rounded-xl border border-border/80 bg-card/85"
+                  className="size-9"
                   aria-label={t('common.signOut')}
                 >
                   <LogOut className="size-3.5" />
@@ -429,12 +428,12 @@ function AppShell() {
               </TooltipContent>
             </Tooltip>
           ) : (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-border/80 bg-card/85 px-2.5 py-2 shadow-2xs">
+            <div className="flex items-center justify-between gap-2 rounded-lg px-1.5 py-1">
               <div className="flex items-center gap-2.5 min-w-0">
                 <LetterAvatar text={session.user.name || session.user.email} size="sm" />
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold truncate">{session.user.name}</p>
-                  <p className="text-[11px] text-muted-foreground truncate">{session.user.email}</p>
+                  <p className="text-xs font-medium truncate">{session.user.name}</p>
+                  <p className="text-2xs text-muted-foreground truncate">{session.user.email}</p>
                 </div>
               </div>
               <Button
@@ -468,12 +467,12 @@ function AppShell() {
 
   return (
     <WorkspaceContext.Provider value={ctxValue}>
-      <div className="min-h-screen flex bg-background bg-surface-glow">
+      <div className="min-h-screen flex bg-background">
         {/* Collapsible Desktop Sidebar */}
         <aside
           data-collapsed={collapsed ? 'true' : 'false'}
           className={cn(
-            'hidden lg:flex lg:flex-col lg:fixed lg:inset-y-0 border-r border-sidebar-border bg-sidebar/95 backdrop-blur text-sidebar-foreground transition-[width] duration-200 ease-out z-30',
+            'hidden lg:flex lg:flex-col lg:fixed lg:inset-y-0 border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width] duration-200 ease-out z-30',
             collapsed ? 'lg:w-[72px]' : 'lg:w-64',
           )}
         >
@@ -496,7 +495,7 @@ function AppShell() {
           )}
         >
           {/* Mobile Header */}
-          <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between gap-2 h-14 px-3 border-b bg-background/85 backdrop-blur-md">
+          <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between gap-2 h-14 px-3 border-b bg-background/90 backdrop-blur-md">
             <div className="flex items-center gap-2 min-w-0">
               <Button variant="ghost" size="icon-sm" onClick={() => setMobileOpen(true)} aria-label={t('nav.menu')}>
                 <Menu className="size-4" />
@@ -520,8 +519,8 @@ function AppShell() {
       <Dialog open={createOrgOpen} onOpenChange={setCreateOrgOpen}>
         <DialogContent padded={false}>
           <DialogHeader
-            className="border-b bg-muted/30 px-6 py-4"
-            icon={<TintedIcon icon={Building2} tone="indigo" />}
+            className="border-b px-6 py-4"
+            icon={<TintedIcon icon={Building2} tone="primary" />}
           >
             <DialogTitle>{t('common.createWorkspace')}</DialogTitle>
             <DialogDescription>{t('settings.workspaceDetails')}</DialogDescription>
@@ -554,7 +553,7 @@ function AppShell() {
                 />
               </div>
             </DialogBody>
-            <DialogFooter className="border-t bg-muted/20 px-6 py-3.5">
+            <DialogFooter className="border-t bg-muted/40 px-6 py-3.5">
               <Button type="button" variant="outline" size="sm" onClick={() => setCreateOrgOpen(false)}>
                 {t('common.cancel')}
               </Button>

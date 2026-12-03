@@ -45,17 +45,6 @@ export const Route = createFileRoute('/_app/metrics')({
 
 type PeriodRange = '24h' | '7d' | '30d' | '90d' | 'custom'
 
-const HAIRLINE_BY_TONE: Record<IconTone, string> = {
-  indigo: 'from-indigo-500/85 via-violet-500/70 to-transparent',
-  emerald: 'from-emerald-500/85 via-teal-500/70 to-transparent',
-  cyan: 'from-cyan-500/85 via-sky-500/70 to-transparent',
-  amber: 'from-amber-500/85 via-orange-500/70 to-transparent',
-  rose: 'from-rose-500/85 via-pink-500/70 to-transparent',
-  violet: 'from-violet-500/85 via-purple-500/70 to-transparent',
-  orange: 'from-orange-500/85 via-amber-500/70 to-transparent',
-  slate: 'from-slate-400/70 via-slate-400/40 to-transparent',
-}
-
 function MetricsPage() {
   const { t } = useTranslation()
   const { locale, timezone } = usePreferences()
@@ -150,10 +139,9 @@ function MetricsPage() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl px-4 sm:px-6 py-6 space-y-6 animate-page-in" data-route="metrics">
+    <div className="workspace-page animate-page-in" data-route="metrics">
       <PageHeader
         icon={BarChart3}
-        tone="emerald"
         title={t('metrics.title')}
         description={t('metrics.subtitle')}
         badge={
@@ -169,21 +157,22 @@ function MetricsPage() {
       />
 
       {/* Elevated Filter Bar */}
-      <div className="rounded-xl border border-border/80 bg-card/85 p-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2.5">
+      <div className="rounded-xl border bg-card p-2.5 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex flex-wrap rounded-lg border border-border/70 bg-muted/50 p-1 gap-0.5">
+          <div className="inline-flex flex-wrap rounded-lg bg-muted p-1 gap-0.5">
             {(['24h', '7d', '30d', '90d', 'custom'] as PeriodRange[]).map((range) => {
               const active = period === range
               return (
                 <button
                   key={range}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setPeriod(range)}
                   className={cn(
-                    'h-7 px-2.5 rounded-md text-xs font-medium transition-all cursor-pointer',
+                    'h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                     active
-                      ? 'bg-primary text-primary-foreground shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground hover:bg-background/60',
+                      ? 'bg-card text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
                   {t(`metrics.ranges.${range}`)}
@@ -214,7 +203,7 @@ function MetricsPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <Select value={inboxId} onValueChange={setInboxId}>
-            <SelectTrigger className="h-8 w-44 text-xs bg-background/70">
+            <SelectTrigger className="h-8 w-44 text-xs">
               <Inbox className="size-3.5 text-muted-foreground shrink-0" />
               <SelectValue />
             </SelectTrigger>
@@ -229,7 +218,7 @@ function MetricsPage() {
           </Select>
 
           <Select value={domainId} onValueChange={setDomainId}>
-            <SelectTrigger className="h-8 w-40 text-xs bg-background/70">
+            <SelectTrigger className="h-8 w-40 text-xs">
               <Globe className="size-3.5 text-muted-foreground shrink-0" />
               <SelectValue />
             </SelectTrigger>
@@ -244,7 +233,7 @@ function MetricsPage() {
           </Select>
 
           <Select value={providerId} onValueChange={setProviderId}>
-            <SelectTrigger className="h-8 w-44 text-xs bg-background/70">
+            <SelectTrigger className="h-8 w-44 text-xs">
               <Plug className="size-3.5 text-muted-foreground shrink-0" />
               <SelectValue />
             </SelectTrigger>
@@ -271,7 +260,7 @@ function MetricsPage() {
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <MetricCard
             icon={Send}
-            tone="indigo"
+            tone="primary"
             stagger="stagger-1"
             label={t('metrics.cards.uniqueOutbound')}
             value={formatNumber(totals.uniqueOutboundMessages, locale)}
@@ -281,7 +270,7 @@ function MetricsPage() {
           />
           <MetricCard
             icon={CheckCircle2}
-            tone="emerald"
+            tone="primary"
             stagger="stagger-2"
             label={t('metrics.cards.accepted')}
             value={formatNumber(totals.acceptedCount, locale)}
@@ -291,7 +280,7 @@ function MetricsPage() {
           />
           <MetricCard
             icon={TrendingUp}
-            tone="cyan"
+            tone="neutral"
             stagger="stagger-3"
             label={t('metrics.cards.deliveryRate')}
             value={pct(totals.deliveryRate)}
@@ -300,7 +289,7 @@ function MetricsPage() {
           />
           <MetricCard
             icon={ShieldAlert}
-            tone="rose"
+            tone={totals.complainedCount > 0 ? 'danger' : 'neutral'}
             stagger="stagger-4"
             label={t('metrics.cards.complaintRate')}
             value={pct(totals.complaintRate)}
@@ -309,7 +298,7 @@ function MetricsPage() {
           />
           <MetricCard
             icon={Inbox}
-            tone="violet"
+            tone="info"
             stagger="stagger-1"
             label={t('metrics.cards.inbound')}
             value={formatNumber(totals.inboundCount, locale)}
@@ -318,14 +307,14 @@ function MetricsPage() {
           />
           <MetricCard
             icon={Clock}
-            tone="amber"
+            tone="neutral"
             stagger="stagger-2"
             label={t('metrics.cards.scheduledQueued')}
             value={formatNumber(totals.scheduledCount + totals.queuedCount, locale)}
           />
           <MetricCard
             icon={AlertTriangle}
-            tone="orange"
+            tone={totals.deferredCount + totals.failedCount + totals.unknownCount > 0 ? 'warning' : 'neutral'}
             stagger="stagger-3"
             label={t('metrics.cards.deferredFailedUnknown')}
             value={`${formatNumber(totals.deferredCount, locale)} / ${formatNumber(totals.failedCount, locale)} / ${formatNumber(totals.unknownCount, locale)}`}
@@ -334,19 +323,19 @@ function MetricsPage() {
         </div>
       ) : null}
 
-      <Alert className="border-indigo-500/20 bg-indigo-500/[0.04]">
-        <Info className="size-4 text-indigo-600 dark:text-indigo-300" />
-        <AlertDescription className="text-xs leading-relaxed">{t('metrics.accuracyNote')}</AlertDescription>
+      <Alert variant="info">
+        <Info className="size-4" />
+        <AlertDescription>{t('metrics.accuracyNote')}</AlertDescription>
       </Alert>
 
       {/* Time-Series Volume Chart */}
       <Card className="overflow-hidden">
-        <CardHeader className="flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-border/60 bg-muted/20 pb-4">
+        <CardHeader className="flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b pb-4">
           <div className="min-w-0">
-            <CardTitle className="text-base">{t('metrics.volumeChartTitle')}</CardTitle>
+            <CardTitle>{t('metrics.volumeChartTitle')}</CardTitle>
             <CardDescription>{t('metrics.volumeChartSubtitle')}</CardDescription>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
             <ChartLegendPill color="var(--chart-1)" label={t('metrics.cards.accepted')} />
             <ChartLegendPill color="var(--chart-2)" label={t('metrics.cards.delivered')} />
             <ChartLegendPill color="var(--chart-4)" label={t('metrics.cards.inbound')} />
@@ -359,19 +348,19 @@ function MetricsPage() {
               <AreaChart data={chartData} margin={{ top: 10, right: 12, left: -12, bottom: 0 }}>
                 <defs>
                   <linearGradient id="gradAccepted" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="var(--chart-1)" stopOpacity={0.34} />
+                    <stop offset="5%" stopColor="var(--chart-1)" stopOpacity={0.18} />
                     <stop offset="95%" stopColor="var(--chart-1)" stopOpacity={0.0} />
                   </linearGradient>
                   <linearGradient id="gradDelivered" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="var(--chart-2)" stopOpacity={0.32} />
+                    <stop offset="5%" stopColor="var(--chart-2)" stopOpacity={0.16} />
                     <stop offset="95%" stopColor="var(--chart-2)" stopOpacity={0.0} />
                   </linearGradient>
                   <linearGradient id="gradInbound" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="var(--chart-4)" stopOpacity={0.28} />
+                    <stop offset="5%" stopColor="var(--chart-4)" stopOpacity={0.14} />
                     <stop offset="95%" stopColor="var(--chart-4)" stopOpacity={0.0} />
                   </linearGradient>
                   <linearGradient id="gradBounced" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="var(--chart-3)" stopOpacity={0.3} />
+                    <stop offset="5%" stopColor="var(--chart-3)" stopOpacity={0.14} />
                     <stop offset="95%" stopColor="var(--chart-3)" stopOpacity={0.0} />
                   </linearGradient>
                 </defs>
@@ -393,10 +382,12 @@ function MetricsPage() {
                   contentStyle={{
                     backgroundColor: 'var(--popover)',
                     borderColor: 'var(--border)',
-                    borderRadius: '0.75rem',
+                    borderRadius: 'var(--radius-lg)',
+                    color: 'var(--popover-foreground)',
                     fontSize: '0.75rem',
-                    boxShadow: '0 10px 25px -5px rgb(0 0 0 / 0.25)',
+                    boxShadow: '0 4px 12px -2px rgb(0 0 0 / 0.12)',
                   }}
+                  labelStyle={{ color: 'var(--muted-foreground)', marginBottom: 4 }}
                 />
                 <Area
                   type="monotone"
@@ -444,7 +435,7 @@ function MetricsPage() {
       {data && (
         <Card>
           <CardHeader className="pb-3">
-            <CardTitle className="text-base">{t('metrics.breakdownsTitle')}</CardTitle>
+            <CardTitle>{t('metrics.breakdownsTitle')}</CardTitle>
           </CardHeader>
           <CardContent>
             <Tabs defaultValue="provider">
@@ -512,8 +503,8 @@ function MetricsPage() {
 
 function ChartLegendPill({ color, label }: { color: string; label: string }) {
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-background/80 px-2.5 py-0.5 text-[11px] font-medium text-foreground">
-      <span className="size-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
+    <span className="inline-flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
+      <span aria-hidden="true" className="size-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
       <span>{label}</span>
     </span>
   )
@@ -543,8 +534,7 @@ function MetricCard({
   className?: string
 }) {
   return (
-    <Card className={cn('relative overflow-hidden py-4 gap-2 min-w-0 animate-card-in', stagger, className)}>
-      <div className={cn('pointer-events-none absolute inset-x-0 top-0 h-[2.5px] bg-gradient-to-r', HAIRLINE_BY_TONE[tone])} />
+    <Card className={cn('py-4 gap-2 min-w-0 animate-card-in', stagger, className)}>
       <CardHeader className="flex-row items-center justify-between gap-2 space-y-0 pb-0 min-w-0">
         <div className="flex items-center gap-2 min-w-0">
           <TintedIcon icon={icon} tone={tone} size="sm" />
@@ -555,7 +545,8 @@ function MetricCard({
             <TooltipTrigger asChild>
               <button
                 type="button"
-                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors shrink-0 cursor-help"
+                aria-label={tooltip}
+                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground transition-colors shrink-0 cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <Info className="size-3.5" />
               </button>
@@ -566,17 +557,11 @@ function MetricCard({
       </CardHeader>
       <CardContent className="min-w-0 space-y-1.5">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <span className="text-2xl font-bold tracking-tight tabular-nums">{value}</span>
+          <span className="text-2xl font-semibold tracking-tight tabular-nums">{value}</span>
           {delta && vsLabel && (
+            // Volume changes are not inherently good or bad, so the delta stays neutral.
             <span
-              className={cn(
-                'inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums',
-                delta.diff > 0
-                  ? 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/18 dark:text-emerald-300'
-                  : delta.diff < 0
-                    ? 'bg-rose-500/12 text-rose-700 dark:bg-rose-500/18 dark:text-rose-300'
-                    : 'bg-muted text-muted-foreground',
-              )}
+              className="inline-flex items-center gap-0.5 rounded-md bg-muted px-1.5 py-0.5 text-2xs font-medium tabular-nums text-muted-foreground"
               title={`${delta.label} ${vsLabel}`}
             >
               {delta.diff > 0 && <ArrowUpRight className="size-3" />}
@@ -585,7 +570,7 @@ function MetricCard({
             </span>
           )}
         </div>
-        {sub && <p className="text-[11px] text-muted-foreground leading-snug break-words">{sub}</p>}
+        {sub && <p className="text-2xs text-muted-foreground break-words">{sub}</p>}
       </CardContent>
     </Card>
   )
@@ -630,7 +615,7 @@ function BreakdownTable({
           const rate = row.totals.deliveryRate
           const ratePct = rate !== null && rate !== undefined ? Math.max(0, Math.min(100, rate * 100)) : null
           return (
-            <TableRow key={row.key} className="hover:bg-accent/40 transition-colors">
+            <TableRow key={row.key}>
               <TableCell className="font-medium">
                 <div className="flex items-center gap-2.5">
                   {kind === 'provider' && row.badge ? (
@@ -638,11 +623,11 @@ function BreakdownTable({
                   ) : kind === 'inbox' ? (
                     <LetterAvatar text={row.label} size="xs" />
                   ) : (
-                    <TintedIcon icon={Globe} tone="cyan" size="sm" />
+                    <TintedIcon icon={Globe} tone="neutral" size="sm" />
                   )}
                   <span className="truncate max-w-52 font-medium">{row.label}</span>
                   {row.badge && (
-                    <Badge variant="secondary" className="text-[10px] font-mono">
+                    <Badge variant="secondary" className="font-mono">
                       {row.badge}
                     </Badge>
                   )}
@@ -650,10 +635,10 @@ function BreakdownTable({
               </TableCell>
               <TableCell className="text-right tabular-nums">{formatNumber(row.totals.uniqueOutboundMessages, locale)}</TableCell>
               <TableCell className="text-right tabular-nums">{formatNumber(row.totals.acceptedCount, locale)}</TableCell>
-              <TableCell className="text-right tabular-nums font-medium text-emerald-600 dark:text-emerald-300">
+              <TableCell className="text-right tabular-nums font-medium text-success-soft-foreground">
                 {formatNumber(row.totals.deliveredCount, locale)}
               </TableCell>
-              <TableCell className="text-right tabular-nums text-rose-600 dark:text-rose-300">
+              <TableCell className="text-right tabular-nums text-destructive-soft-foreground">
                 {formatNumber(row.totals.bouncedCount, locale)}
               </TableCell>
               <TableCell className="text-right tabular-nums">
@@ -662,8 +647,8 @@ function BreakdownTable({
                     <div className="hidden sm:block h-1.5 w-14 rounded-full bg-muted overflow-hidden">
                       <div
                         className={cn(
-                          'h-full rounded-full transition-all',
-                          ratePct >= 95 ? 'bg-emerald-500' : ratePct >= 80 ? 'bg-amber-500' : 'bg-rose-500',
+                          'h-full rounded-full',
+                          ratePct >= 95 ? 'bg-success' : ratePct >= 80 ? 'bg-warning' : 'bg-destructive',
                         )}
                         style={{ width: `${ratePct}%` }}
                       />
@@ -671,7 +656,7 @@ function BreakdownTable({
                     <span className="font-medium">{pct(rate)}</span>
                   </div>
                 ) : (
-                  <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                  <Badge variant="outline">
                     {pct(rate)}
                   </Badge>
                 )}

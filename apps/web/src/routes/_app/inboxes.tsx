@@ -180,10 +180,9 @@ function InboxesPage() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl px-4 sm:px-6 py-6 space-y-6 animate-page-in" data-route="inboxes">
+    <div className="workspace-page animate-page-in" data-route="inboxes">
       <PageHeader
         icon={Inbox}
-        tone="indigo"
         title={t('inboxes.title')}
         description={t('inboxes.subtitle')}
         actions={
@@ -191,7 +190,7 @@ function InboxesPage() {
             {inboxes.length > 0 && (
               <Button variant="outline" size="sm" asChild>
                 <Link to="/inbox">
-                  <Layers className="size-3.5 text-primary" />
+                  <Layers className="size-3.5" />
                   <span>{t('inboxes.openUnified')}</span>
                 </Link>
               </Button>
@@ -209,7 +208,6 @@ function InboxesPage() {
       ) : inboxes.length === 0 ? (
         <EmptyState
           icon={Mail}
-          tone="indigo"
           title={t('inboxes.emptyTitle')}
           description={t('inboxes.emptyHint')}
           action={
@@ -223,7 +221,7 @@ function InboxesPage() {
         <Card className="overflow-hidden p-0">
           <Table>
             <TableHeader>
-              <TableRow className="bg-muted/35 hover:bg-muted/35">
+              <TableRow className="bg-muted/50 hover:bg-muted/50">
                 <TableHead className="pl-5">{t('inboxes.emailAddress')}</TableHead>
                 <TableHead>{t('inboxes.domain')}</TableHead>
                 <TableHead>{t('nav.providers')}</TableHead>
@@ -241,13 +239,13 @@ function InboxesPage() {
                   <TableRow
                     key={inbox.id}
                     onClick={() => void navigate({ to: '/inbox', search: { inboxId: inbox.id } })}
-                    className="group cursor-pointer hover:bg-accent/45 transition-colors"
+                    className="group cursor-pointer"
                   >
                     <TableCell className="pl-5 py-3.5">
                       <div className="flex items-center gap-3 min-w-0">
                         <LetterAvatar text={inbox.displayName || inbox.email} size="sm" />
                         <div className="min-w-0">
-                          <p className="text-sm font-semibold text-foreground truncate">
+                          <p className="text-sm font-medium text-foreground truncate">
                             {inbox.displayName || inbox.email}
                           </p>
                           <p className="font-mono text-xs text-muted-foreground truncate">{inbox.email}</p>
@@ -256,8 +254,8 @@ function InboxesPage() {
                     </TableCell>
                     <TableCell>
                       {domainName ? (
-                        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
-                          <Globe className="size-3 text-cyan-500" />
+                        <Badge variant="outline" className="gap-1 font-mono">
+                          <Globe className="size-3" />
                           <span>{domainName}</span>
                         </Badge>
                       ) : (
@@ -267,13 +265,13 @@ function InboxesPage() {
                     <TableCell>
                       <div className="flex flex-wrap items-center gap-1.5">
                         {inProv && (
-                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-border/75 bg-muted/35 px-2 py-0.5 text-[11px] font-medium">
+                          <span className="inline-flex items-center gap-1.5 rounded-md border py-0.5 pl-0.5 pr-2 text-2xs font-medium">
                             <ProviderBrandIcon driver={inProv.driver} size="sm" />
                             <span className="truncate max-w-28">{inProv.name}</span>
                           </span>
                         )}
                         {outProv && (
-                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-border/75 bg-muted/35 px-2 py-0.5 text-[11px] font-medium">
+                          <span className="inline-flex items-center gap-1.5 rounded-md border py-0.5 pl-0.5 pr-2 text-2xs font-medium">
                             <ProviderBrandIcon driver={outProv.driver} size="sm" />
                             <span className="truncate max-w-28">{outProv.name}</span>
                           </span>
@@ -294,7 +292,7 @@ function InboxesPage() {
                         <Button variant="outline" size="sm" className="h-8 gap-1" asChild>
                           <Link to="/inbox" search={{ inboxId: inbox.id }}>
                             <span>{t('inboxes.openMailbox')}</span>
-                            <ArrowRight className="size-3.5 text-primary group-hover:translate-x-0.5 transition-transform" />
+                            <ArrowRight className="size-3.5" />
                           </Link>
                         </Button>
                         <Button
@@ -354,8 +352,8 @@ function InboxesPage() {
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent padded={false} className="max-w-xl">
           <DialogHeader
-            className="border-b bg-muted/30 px-6 py-4"
-            icon={<TintedIcon icon={Mail} tone="indigo" />}
+            className="border-b px-6 py-4"
+            icon={<TintedIcon icon={Mail} tone="primary" />}
           >
             <DialogTitle>{t('inboxes.createButton')}</DialogTitle>
             <DialogDescription>{t('inboxes.subtitle')}</DialogDescription>
@@ -369,7 +367,7 @@ function InboxesPage() {
                   <p className="text-xs font-semibold truncate">
                     {newDisplayName.trim() || t('inboxes.displayNamePlaceholder')}
                   </p>
-                  <p className="font-mono text-[11px] text-muted-foreground truncate">
+                  <p className="font-mono text-2xs text-muted-foreground truncate">
                     &lt;{newEmail.trim() || t('inboxes.emailPlaceholder')}&gt;
                   </p>
                 </div>
@@ -463,7 +461,7 @@ function InboxesPage() {
                 />
               </div>
             </DialogBody>
-            <DialogFooter className="border-t bg-muted/20 px-6 py-3.5">
+            <DialogFooter className="border-t bg-muted/40 px-6 py-3.5">
               <Button type="button" variant="outline" size="sm" onClick={() => setCreateOpen(false)}>
                 {t('common.cancel')}
               </Button>
@@ -633,7 +631,7 @@ function InboxSettingsModalContent({
 
   return (
     <>
-      <div className="border-b border-border/80 bg-muted/35 px-6 py-4">
+      <div className="border-b px-6 py-4">
         <DialogHeader icon={<LetterAvatar text={inbox.displayName || inbox.email} size="md" />}>
           <DialogTitle className="font-mono text-base">{inbox.email}</DialogTitle>
           <DialogDescription>{inbox.displayName || t('inboxes.displayNamePlaceholder')}</DialogDescription>
@@ -776,12 +774,12 @@ function InboxSettingsModalContent({
 
             <div className="space-y-1.5">
               {(membersQuery.data ?? []).map((m) => (
-                <div key={m.userId} className="flex items-center justify-between gap-2 rounded-xl border bg-muted/20 px-3 py-2 text-xs">
+                <div key={m.userId} className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <LetterAvatar text={m.name} size="xs" />
                     <div className="min-w-0">
                       <p className="font-semibold truncate">{m.name}</p>
-                      <p className="font-mono text-[11px] text-muted-foreground truncate">{m.userId}</p>
+                      <p className="font-mono text-2xs text-muted-foreground truncate">{m.userId}</p>
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -830,7 +828,7 @@ function InboxSettingsModalContent({
             </div>
             <div className="space-y-1.5">
               {(aliasesQuery.data ?? []).map((alias) => (
-                <div key={alias.id} className="flex items-center justify-between gap-2 rounded-xl border bg-muted/20 px-3 py-2 text-xs">
+                <div key={alias.id} className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
                   <span className="font-mono font-medium">{alias.email}</span>
                   <Button
                     variant="ghost"
@@ -897,7 +895,7 @@ function InboxSettingsModalContent({
             </div>
             <div className="space-y-1.5">
               {(accessQuery.data ?? []).map((r) => (
-                <div key={r.id} className="flex items-center justify-between gap-2 rounded-xl border bg-muted/20 px-3 py-2 text-xs">
+                <div key={r.id} className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
                     <Badge variant={r.action === 'allow' ? 'success' : 'destructive'}>
                       {t(`inboxes.accessAction.${r.action}`)}
@@ -922,7 +920,7 @@ function InboxSettingsModalContent({
 
           <TabsContent value="automation" className="space-y-4">
             <p className="text-xs text-muted-foreground">{t('inboxes.automationHint')}</p>
-            <form onSubmit={handleAddAutomation} className="space-y-3 rounded-xl border bg-muted/20 p-4">
+            <form onSubmit={handleAddAutomation} className="space-y-3 rounded-lg border bg-muted/50 p-4">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <Label>{t('inboxes.ruleName')}</Label>
@@ -999,10 +997,10 @@ function InboxSettingsModalContent({
 
             <div className="space-y-1.5">
               {(automationQuery.data ?? []).map((rule) => (
-                <div key={rule.id} className="flex items-center justify-between gap-2 rounded-xl border bg-muted/20 px-3 py-2 text-xs">
+                <div key={rule.id} className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="font-semibold truncate">{rule.name}</span>
-                    <Badge variant="violet">{t(`inboxes.ruleAction.${rule.action}`)}</Badge>
+                    <Badge variant="secondary">{t(`inboxes.ruleAction.${rule.action}`)}</Badge>
                   </div>
                   <Button
                     variant="ghost"
@@ -1021,7 +1019,7 @@ function InboxSettingsModalContent({
         </Tabs>
       </DialogBody>
 
-      <DialogFooter className="border-t border-border/80 bg-muted/25 px-6 py-3.5 sm:justify-between">
+      <DialogFooter className="border-t bg-muted/40 px-6 py-3.5 sm:justify-between">
         <Button
           type="button"
           variant="ghost"

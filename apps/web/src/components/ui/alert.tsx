@@ -7,10 +7,11 @@ const alertVariants = cva(
   {
     variants: {
       variant: {
-        default: 'bg-card text-card-foreground border-border',
-        destructive: 'border-destructive/40 bg-destructive/10 text-destructive [&>svg]:text-destructive',
-        warning: 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-400',
-        success: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200 [&>svg]:text-emerald-600 dark:[&>svg]:text-emerald-400',
+        default: 'bg-card text-card-foreground border-border [&>svg]:text-muted-foreground',
+        info: 'border-info-border bg-info-soft text-info-soft-foreground [&>svg]:text-info',
+        success: 'border-success-border bg-success-soft text-success-soft-foreground [&>svg]:text-success',
+        warning: 'border-warning-border bg-warning-soft text-warning-soft-foreground [&>svg]:text-warning',
+        destructive: 'border-destructive-border bg-destructive-soft text-destructive-soft-foreground [&>svg]:text-destructive',
       },
     },
     defaultVariants: {
@@ -24,7 +25,7 @@ export function Alert({ className, variant, ...props }: React.ComponentProps<'di
 }
 
 export function AlertTitle({ className, ...props }: React.ComponentProps<'div'>) {
-  return <div data-slot="alert-title" className={cn('col-start-2 font-medium tracking-tight leading-snug', className)} {...props} />
+  return <div data-slot="alert-title" className={cn('col-start-2 font-medium leading-snug', className)} {...props} />
 }
 
 export function AlertDescription({ className, ...props }: React.ComponentProps<'div'>) {

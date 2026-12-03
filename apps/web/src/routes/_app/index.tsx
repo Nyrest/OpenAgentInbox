@@ -85,6 +85,7 @@ function DashboardPage() {
   const inboxes = inboxesQuery.data ?? []
   const domains = domainsQuery.data ?? []
   const unhealthyProviders = providers.filter((p) => p.health === 'unhealthy')
+  const allProvidersHealthy = providers.length > 0 && providers.every((provider) => provider.health === 'healthy')
   const failedDeliveries = (totals?.bouncedCount ?? 0) + (totals?.failedCount ?? 0)
 
   const deliveryRateDisplay =
@@ -97,28 +98,28 @@ function DashboardPage() {
       done: providers.length > 0,
       to: '/providers' as const,
       icon: Plug,
-      tone: 'orange' as IconTone,
+      tone: 'neutral' as IconTone,
       label: t('dashboard.checklist.connectProvider'),
     },
     {
       done: inboxes.length > 0,
       to: '/inboxes' as const,
       icon: Mail,
-      tone: 'indigo' as IconTone,
+      tone: 'neutral' as IconTone,
       label: t('dashboard.checklist.createInbox'),
     },
     {
       done: domains.length > 0,
       to: '/domains' as const,
       icon: Globe,
-      tone: 'cyan' as IconTone,
+      tone: 'neutral' as IconTone,
       label: t('dashboard.checklist.verifyDomain'),
     },
     {
       done: false,
       to: '/developer' as const,
       icon: KeyRound,
-      tone: 'violet' as IconTone,
+      tone: 'neutral' as IconTone,
       label: t('dashboard.checklist.connectAgent'),
     },
   ]
@@ -129,14 +130,13 @@ function DashboardPage() {
     (providers.length === 0 || inboxes.length === 0 || domains.length === 0)
 
   return (
-    <div className="mx-auto max-w-6xl px-4 sm:px-6 py-6 space-y-6 animate-page-in" data-route="dashboard">
+    <div className="workspace-page animate-page-in" data-route="dashboard">
       <PageHeader
         icon={LayoutDashboard}
-        tone="indigo"
         title={t('dashboard.greeting', { name: user.name || user.email })}
         description={t('dashboard.subtitle')}
         badge={
-          unhealthyProviders.length === 0 && providers.length > 0 ? (
+          allProvidersHealthy ? (
             <StatusPulse tone="healthy" label={t('common.healthy')} />
           ) : undefined
         }
@@ -150,13 +150,13 @@ function DashboardPage() {
             </Button>
             <Button variant="outline" size="sm" asChild>
               <Link to="/inboxes">
-                <Mail className="size-3.5 text-indigo-500" />
+                <Mail className="size-3.5" />
                 <span>{t('dashboard.createInbox')}</span>
               </Link>
             </Button>
             <Button variant="outline" size="sm" asChild>
               <Link to="/providers">
-                <Plug className="size-3.5 text-orange-500" />
+                <Plug className="size-3.5" />
                 <span>{t('dashboard.addProvider')}</span>
               </Link>
             </Button>
@@ -208,8 +208,7 @@ function DashboardPage() {
           value={totals ? formatNumber(totals.uniqueOutboundMessages, locale) : undefined}
           hint={t('dashboard.stats.last7Days')}
           icon={Send}
-          tone="indigo"
-          accentBar="from-indigo-500 to-violet-500"
+          tone="primary"
           loading={metricsQuery.isLoading}
           className="animate-card-in stagger-1"
         />
@@ -218,8 +217,7 @@ function DashboardPage() {
           value={totals ? formatNumber(totals.inboundCount, locale) : undefined}
           hint={t('dashboard.stats.last7Days')}
           icon={Inbox}
-          tone="cyan"
-          accentBar="from-cyan-500 to-blue-500"
+          tone="info"
           loading={metricsQuery.isLoading}
           className="animate-card-in stagger-2"
         />
@@ -235,8 +233,7 @@ function DashboardPage() {
                     : t('dashboard.stats.deliveryUnavailable')
                 }
                 icon={TrendingUp}
-                tone="emerald"
-                accentBar="from-emerald-500 to-teal-500"
+                tone="neutral"
                 loading={metricsQuery.isLoading}
                 className="animate-card-in stagger-3"
               />
@@ -249,8 +246,7 @@ function DashboardPage() {
           value={totals ? formatNumber(totals.scheduledCount + totals.queuedCount, locale) : undefined}
           hint={t('dashboard.stats.last7Days')}
           icon={Clock}
-          tone="violet"
-          accentBar="from-violet-500 to-fuchsia-500"
+          tone="neutral"
           loading={metricsQuery.isLoading}
           className="animate-card-in stagger-4"
         />
@@ -258,11 +254,11 @@ function DashboardPage() {
 
       {/* Interactive Getting-Started Checklist */}
       {showChecklist && (
-        <Card className="relative overflow-hidden border-primary/25 bg-gradient-to-br from-primary/6 via-card to-cyan-500/5 py-5">
-          <CardHeader className="pb-1">
+        <Card>
+          <CardHeader>
             <div className="flex items-center gap-2">
               <Sparkles className="size-4 text-primary" />
-              <CardTitle className="text-base">{t('dashboard.checklist.title')}</CardTitle>
+              <CardTitle>{t('dashboard.checklist.title')}</CardTitle>
             </div>
             <CardDescription>{t('dashboard.checklist.subtitle')}</CardDescription>
           </CardHeader>
@@ -272,14 +268,14 @@ function DashboardPage() {
                 <Link
                   key={step.to}
                   to={step.to}
-                  className="card-interactive flex items-center gap-3 rounded-xl border bg-card/90 px-3.5 py-3"
+                  className="card-interactive flex items-center gap-3 rounded-lg border bg-card px-3 py-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <TintedIcon icon={step.icon} tone={step.tone} size="sm" />
-                  <span className="text-xs font-semibold text-foreground flex-1 leading-snug">
+                  <TintedIcon icon={step.icon} tone={step.done ? 'success' : step.tone} size="sm" />
+                  <span className="text-xs font-medium text-foreground flex-1 leading-snug">
                     {step.label}
                   </span>
                   {step.done ? (
-                    <CheckCircle2 className="size-4 shrink-0 text-emerald-500" />
+                    <CheckCircle2 className="size-4 shrink-0 text-success" />
                   ) : (
                     <Circle className="size-4 shrink-0 text-muted-foreground/40" />
                   )}
@@ -296,7 +292,7 @@ function DashboardPage() {
         <Card className="lg:col-span-8">
           <CardHeader className="flex-row items-center justify-between space-y-0">
             <div className="flex items-center gap-2.5">
-              <TintedIcon icon={Inbox} tone="indigo" size="sm" />
+              <TintedIcon icon={Inbox} tone="neutral" size="sm" />
               <div>
                 <CardTitle>{t('dashboard.recentMessages')}</CardTitle>
                 <CardDescription>{t('nav.inboxes')}</CardDescription>
@@ -312,14 +308,13 @@ function DashboardPage() {
           <CardContent>
             {messagesQuery.isLoading ? (
               <div className="space-y-2.5">
-                <Skeleton className="h-14 w-full rounded-xl" />
-                <Skeleton className="h-14 w-full rounded-xl" />
-                <Skeleton className="h-14 w-full rounded-xl" />
+                <Skeleton className="h-14 w-full rounded-lg" />
+                <Skeleton className="h-14 w-full rounded-lg" />
+                <Skeleton className="h-14 w-full rounded-lg" />
               </div>
             ) : (messagesQuery.data?.items.length ?? 0) === 0 ? (
               <EmptyState
                 icon={Mail}
-                tone="indigo"
                 title={t('inbox.noMessages')}
                 description={t('dashboard.noRecentMessages')}
               />
@@ -332,7 +327,7 @@ function DashboardPage() {
                       key={msg.id}
                       to="/inbox"
                       search={{ inboxId: msg.inboxId, messageId: msg.id }}
-                      className="flex items-center gap-3 rounded-xl border border-transparent hover:border-border/80 hover:bg-muted/45 px-3 py-2.5 transition-all"
+                      className="flex items-center gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <LetterAvatar text={msg.fromName || msg.fromAddress} size="sm" />
                       <div className="min-w-0 flex-1">
@@ -341,7 +336,7 @@ function DashboardPage() {
                           <span className={`text-sm truncate ${!msg.readAt ? 'font-semibold text-foreground' : 'font-medium text-foreground/90'}`}>
                             {msg.subject || t('inbox.noSubject')}
                           </span>
-                          <Badge variant={msg.direction === 'inbound' ? 'info' : 'violet'}>
+                          <Badge variant={msg.direction === 'inbound' ? 'info' : 'secondary'}>
                             {t(`inbox.direction.${msg.direction}`)}
                           </Badge>
                         </div>
@@ -349,7 +344,7 @@ function DashboardPage() {
                           {msg.fromName ? `${msg.fromName} <${msg.fromAddress}>` : msg.fromAddress}
                         </p>
                       </div>
-                      <span className="text-[11px] text-muted-foreground tabular-nums shrink-0">
+                      <span className="text-2xs text-muted-foreground tabular-nums shrink-0">
                         {formatDate(when, locale, timezone, { month: 'short', day: 'numeric' })}{' '}
                         {formatTime(when, locale, timezone)}
                       </span>
@@ -365,7 +360,7 @@ function DashboardPage() {
         <Card className="lg:col-span-4">
           <CardHeader className="flex-row items-center justify-between space-y-0">
             <div className="flex items-center gap-2.5">
-              <TintedIcon icon={Plug} tone="orange" size="sm" />
+              <TintedIcon icon={Plug} tone="neutral" size="sm" />
               <div>
                 <CardTitle>{t('dashboard.providerHealth')}</CardTitle>
                 <CardDescription>{t('nav.providers')}</CardDescription>
@@ -378,13 +373,12 @@ function DashboardPage() {
           <CardContent className="space-y-3">
             {providersQuery.isLoading ? (
               <div className="space-y-2.5">
-                <Skeleton className="h-12 w-full rounded-xl" />
-                <Skeleton className="h-12 w-full rounded-xl" />
+                <Skeleton className="h-12 w-full rounded-lg" />
+                <Skeleton className="h-12 w-full rounded-lg" />
               </div>
             ) : providers.length === 0 ? (
               <EmptyState
                 icon={Plug}
-                tone="orange"
                 title={t('dashboard.noProviders')}
                 action={
                   <Button variant="outline" size="sm" asChild>
@@ -394,8 +388,8 @@ function DashboardPage() {
               />
             ) : (
               <>
-                {unhealthyProviders.length === 0 && (
-                  <div className="flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+                {allProvidersHealthy && (
+                  <div className="flex items-center gap-2 rounded-lg border border-success-border bg-success-soft px-3 py-2 text-xs text-success-soft-foreground">
                     <CheckCircle2 className="size-4 shrink-0" />
                     <span>{t('dashboard.allProvidersHealthy')}</span>
                   </div>
@@ -404,13 +398,13 @@ function DashboardPage() {
                   {providers.map((provider) => (
                     <div
                       key={provider.id}
-                      className="flex items-center justify-between gap-2.5 rounded-xl border border-border/75 bg-muted/25 px-3 py-2.5"
+                      className="flex items-center justify-between gap-2.5 rounded-lg border px-3 py-2.5"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <ProviderBrandIcon driver={provider.driver} size="sm" />
                         <div className="min-w-0">
-                          <p className="text-xs font-semibold truncate">{provider.name}</p>
-                          <p className="text-[11px] text-muted-foreground truncate">
+                          <p className="text-xs font-medium truncate">{provider.name}</p>
+                          <p className="text-2xs text-muted-foreground truncate">
                             {t(`providers.${provider.direction === 'inbound' ? 'inboundTab' : 'outboundTab'}`)} ·{' '}
                             {t(`providers.drivers.${provider.driver as 'cloudflare' | 'resend' | 'ses' | 'smtp' | 'imap' | 'pop3'}`)}
                           </p>
@@ -444,7 +438,6 @@ function KpiCard({
   hint,
   icon,
   tone,
-  accentBar,
   loading,
   className,
 }: {
@@ -453,24 +446,22 @@ function KpiCard({
   hint: string
   icon: typeof Send
   tone: IconTone
-  accentBar: string
   loading: boolean
   className?: string
 }) {
   return (
-    <Card className={`relative overflow-hidden py-4 gap-2.5 min-w-0 ${className ?? ''}`}>
-      <div className={`absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r ${accentBar} opacity-80`} />
+    <Card className={`py-4 gap-2 min-w-0 ${className ?? ''}`}>
       <CardHeader className="flex-row items-center justify-between space-y-0 pb-0">
-        <span className="text-xs font-semibold text-muted-foreground truncate">{title}</span>
+        <span className="text-xs font-medium text-muted-foreground truncate">{title}</span>
         <TintedIcon icon={icon} tone={tone} size="sm" />
       </CardHeader>
       <CardContent className="min-w-0">
         {loading ? (
           <Skeleton className="h-8 w-20" />
         ) : (
-          <div className="text-2xl sm:text-3xl font-bold tracking-tight tabular-nums">{value ?? '0'}</div>
+          <div className="text-2xl font-semibold tracking-tight tabular-nums">{value ?? '0'}</div>
         )}
-        <p className="text-[11px] text-muted-foreground mt-1.5 leading-snug break-words">{hint}</p>
+        <p className="text-2xs text-muted-foreground mt-1 break-words">{hint}</p>
       </CardContent>
     </Card>
   )

@@ -200,10 +200,9 @@ function DomainsPage() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl px-4 sm:px-6 py-6 space-y-6 animate-page-in" data-route="domains">
+    <div className="workspace-page animate-page-in" data-route="domains">
       <PageHeader
         icon={Globe}
-        tone="cyan"
         title={t('domains.title')}
         description={t('domains.subtitle')}
         actions={
@@ -219,7 +218,6 @@ function DomainsPage() {
       ) : domains.length === 0 ? (
         <EmptyState
           icon={Globe}
-          tone="cyan"
           title={t('domains.emptyTitle')}
           description={t('domains.emptyHint')}
           action={
@@ -233,7 +231,7 @@ function DomainsPage() {
         <Card className="overflow-hidden p-0">
           <Table>
             <TableHeader>
-              <TableRow className="bg-muted/35 hover:bg-muted/35">
+              <TableRow className="bg-muted/50 hover:bg-muted/50">
                 <TableHead className="pl-5">{t('domains.domainName')}</TableHead>
                 <TableHead>{t('common.status')}</TableHead>
                 <TableHead>{t('domains.cloudflareColumn')}</TableHead>
@@ -246,12 +244,12 @@ function DomainsPage() {
                 <TableRow
                   key={d.id}
                   onClick={() => setDetailDomainId(d.id)}
-                  className="group cursor-pointer hover:bg-accent/45 transition-colors"
+                  className="group cursor-pointer"
                 >
                   <TableCell className="pl-5 py-3.5">
                     <div className="flex items-center gap-3 min-w-0">
-                      <TintedIcon icon={Globe} tone={d.status === 'verified' ? 'emerald' : 'cyan'} size="sm" />
-                      <span className="font-mono text-sm font-semibold truncate text-foreground">{d.name}</span>
+                      <TintedIcon icon={Globe} tone={d.status === 'verified' ? 'success' : 'neutral'} size="sm" />
+                      <span className="font-mono text-sm font-medium truncate text-foreground">{d.name}</span>
                     </div>
                   </TableCell>
                   <TableCell>
@@ -262,7 +260,7 @@ function DomainsPage() {
                   </TableCell>
                   <TableCell>
                     {d.cloudflareZoneId ? (
-                      <Badge variant="outline" className="gap-1.5 font-mono text-[11px] border-orange-500/30 bg-orange-500/8 text-orange-700 dark:text-orange-300">
+                      <Badge variant="outline" className="gap-1.5 font-mono text-foreground">
                         <ProviderMark driver="cloudflare" className="size-3" />
                         <span className="truncate max-w-36">{d.cloudflareZoneId}</span>
                       </Badge>
@@ -318,12 +316,12 @@ function DomainsPage() {
       {/* Domain Details Modal (Opens when clicking a domain row) */}
       <Dialog open={Boolean(detailDomainId)} onOpenChange={(open) => !open && setDetailDomainId(null)}>
         <DialogContent padded={false} className="max-w-3xl">
-          <div className="border-b border-border/80 bg-muted/35 px-6 py-4">
+          <div className="border-b px-6 py-4">
             <DialogHeader
               icon={
                 <TintedIcon
                   icon={ShieldCheck}
-                  tone={detail?.status === 'verified' ? 'emerald' : 'cyan'}
+                  tone={detail?.status === 'verified' ? 'success' : 'primary'}
                   size="md"
                 />
               }
@@ -350,8 +348,8 @@ function DomainsPage() {
           <DialogBody className="space-y-5">
             {detailQuery.isLoading || !detail ? (
               <div className="space-y-3">
-                <Skeleton className="h-32 w-full rounded-xl" />
-                <Skeleton className="h-24 w-full rounded-xl" />
+                <Skeleton className="h-32 w-full rounded-lg" />
+                <Skeleton className="h-24 w-full rounded-lg" />
               </div>
             ) : (
               <>
@@ -363,10 +361,10 @@ function DomainsPage() {
                       <span>{busy ? t('domains.verifying') : t('domains.verifyDns')}</span>
                     </Button>
                   </div>
-                  <div className="rounded-xl border border-border/80 overflow-hidden">
+                  <div className="rounded-lg border overflow-hidden">
                     <Table>
                       <TableHeader>
-                        <TableRow className="bg-muted/35 hover:bg-muted/35">
+                        <TableRow className="bg-muted/50 hover:bg-muted/50">
                           <TableHead>{t('domains.recordType')}</TableHead>
                           <TableHead>{t('domains.recordName')}</TableHead>
                           <TableHead>{t('domains.recordValue')}</TableHead>
@@ -378,7 +376,7 @@ function DomainsPage() {
                         {detail.dnsRecords.map((rec) => (
                           <TableRow key={rec.id}>
                             <TableCell>
-                              <Badge variant="info" className="font-mono text-[11px]">
+                              <Badge variant="secondary" className="font-mono">
                                 {rec.type}
                               </Badge>
                             </TableCell>
@@ -400,7 +398,7 @@ function DomainsPage() {
                 </div>
 
                 {/* Branded Cloudflare DNS Assistant */}
-                <div className="rounded-xl border border-orange-500/25 bg-gradient-to-br from-orange-500/8 via-card to-card p-4 space-y-3.5">
+                <div className="rounded-lg border p-4 space-y-3.5">
                   <div className="flex items-start gap-3">
                     <ProviderBrandIcon driver="cloudflare" size="md" />
                     <div className="min-w-0">
@@ -424,7 +422,7 @@ function DomainsPage() {
                       {detail.cloudflareZoneId && (
                         <Badge variant="success" className="gap-1">
                           <CheckCircle2 className="size-3" />
-                          <span className="font-mono text-[11px]">{detail.cloudflareZoneId}</span>
+                          <span className="font-mono">{detail.cloudflareZoneId}</span>
                         </Badge>
                       )}
                     </div>
@@ -434,7 +432,7 @@ function DomainsPage() {
             )}
           </DialogBody>
 
-          <DialogFooter className="border-t border-border/80 bg-muted/25 px-6 py-3.5 sm:justify-between">
+          <DialogFooter className="border-t bg-muted/40 px-6 py-3.5 sm:justify-between">
             {detail ? (
               <Button
                 type="button"
@@ -460,8 +458,8 @@ function DomainsPage() {
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
         <DialogContent padded={false}>
           <DialogHeader
-            className="border-b bg-muted/30 px-6 py-4"
-            icon={<TintedIcon icon={Globe} tone="cyan" />}
+            className="border-b px-6 py-4"
+            icon={<TintedIcon icon={Globe} tone="primary" />}
           >
             <DialogTitle>{t('domains.addDomain')}</DialogTitle>
             <DialogDescription>{t('domains.subtitle')}</DialogDescription>
@@ -496,7 +494,7 @@ function DomainsPage() {
       <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
         <DialogContent padded={false} className="max-w-2xl">
           <DialogHeader
-            className="border-b bg-muted/30 px-6 py-4"
+            className="border-b px-6 py-4"
             icon={<ProviderBrandIcon driver="cloudflare" size="md" />}
           >
             <DialogTitle>{t('domains.dnsDiffTitle')}</DialogTitle>
@@ -518,12 +516,12 @@ function DomainsPage() {
                   {preview.changes.map((change, idx) => (
                     <div
                       key={idx}
-                      className={`rounded-xl border p-3 text-xs space-y-1 ${
+                      className={`rounded-lg border p-3 text-xs space-y-1 ${
                         change.action === 'delete'
-                          ? 'border-rose-500/30 bg-rose-500/6'
+                          ? 'border-destructive-border bg-destructive-soft'
                           : change.action === 'update'
-                            ? 'border-amber-500/30 bg-amber-500/6'
-                            : 'border-emerald-500/30 bg-emerald-500/6'
+                            ? 'border-warning-border bg-warning-soft'
+                            : 'border-success-border bg-success-soft'
                       }`}
                     >
                       <Badge

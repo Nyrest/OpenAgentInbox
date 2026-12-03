@@ -42,10 +42,14 @@ export function PreferencesProvider({
   }, [locale])
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme
-    const isDark =
-      theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
-    document.documentElement.classList.toggle('dark', isDark)
+    const root = document.documentElement
+    root.dataset.theme = theme
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const syncAppearance = () => root.classList.toggle('dark', theme === 'dark' || (theme === 'system' && media.matches))
+    syncAppearance()
+    if (theme !== 'system') return
+    media.addEventListener('change', syncAppearance)
+    return () => media.removeEventListener('change', syncAppearance)
   }, [theme])
 
   const setLocale = useCallback(
@@ -70,10 +74,6 @@ export function PreferencesProvider({
   const setTheme = useCallback((next: Theme, persistToProfile = true) => {
     setThemeState(next)
     if (typeof document !== 'undefined') {
-      document.documentElement.dataset.theme = next
-      const isDark =
-        next === 'dark' || (next === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
-      document.documentElement.classList.toggle('dark', isDark)
       writeClientCookie('oai_theme', next)
     }
     if (persistToProfile) {

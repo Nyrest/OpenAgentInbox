@@ -128,24 +128,21 @@ function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen grid lg:grid-cols-12 bg-background bg-surface-glow" data-route="login">
+    <div className="min-h-screen grid lg:grid-cols-12 bg-background" data-route="login">
       {/* Left Brand Showcase (Desktop) */}
-      <section className="hidden lg:flex lg:col-span-6 xl:col-span-7 relative overflow-hidden flex-col justify-between p-10 xl:p-14 border-r border-border/60 bg-sidebar/60">
-        <div className="pointer-events-none absolute -top-24 -left-24 size-96 rounded-full bg-indigo-500/20 blur-3xl animate-float-glow" />
-        <div className="pointer-events-none absolute bottom-0 right-0 size-80 rounded-full bg-cyan-500/15 blur-3xl animate-float-glow" />
-
-        <div className="relative flex items-center gap-3">
+      <section className="hidden lg:flex lg:col-span-6 xl:col-span-7 flex-col justify-between p-10 xl:p-14 border-r bg-sidebar">
+        <div className="flex items-center gap-3">
           <BrandLogo size="md" />
-          <span className="font-bold text-base tracking-tight">{t('app.name')}</span>
+          <span className="font-semibold text-base">{t('app.name')}</span>
         </div>
 
-        <div className="relative max-w-xl space-y-7">
+        <div className="max-w-xl space-y-7">
           <div className="space-y-3">
-            <Badge variant="default" className="gap-1.5 px-3 py-1">
+            <Badge variant="default" className="gap-1.5 px-2.5 py-1">
               <Sparkles className="size-3" />
               <span>{t('app.tagline')}</span>
             </Badge>
-            <h1 className="text-3xl xl:text-4xl font-bold tracking-tight leading-[1.15] text-foreground">
+            <h1 className="text-3xl xl:text-4xl leading-tight text-foreground">
               {t('auth.heroTitle')}
             </h1>
             <p className="text-sm xl:text-base text-muted-foreground leading-relaxed">
@@ -154,22 +151,22 @@ function LoginPage() {
           </div>
 
           <div className="space-y-3">
-            <div className="flex items-start gap-3.5 rounded-xl border bg-card/75 backdrop-blur-sm p-3.5 shadow-2xs animate-card-in stagger-1">
-              <TintedIcon icon={Plug} tone="orange" size="sm" className="mt-0.5" />
-              <p className="text-xs xl:text-sm text-foreground/90 leading-relaxed">{t('auth.highlights.providers')}</p>
+            <div className="flex items-start gap-3 rounded-lg border bg-card p-3.5 animate-card-in stagger-1">
+              <TintedIcon icon={Plug} tone="primary" size="sm" />
+              <p className="text-sm text-foreground/90 leading-relaxed">{t('auth.highlights.providers')}</p>
             </div>
-            <div className="flex items-start gap-3.5 rounded-xl border bg-card/75 backdrop-blur-sm p-3.5 shadow-2xs animate-card-in stagger-2">
-              <TintedIcon icon={ShieldCheck} tone="emerald" size="sm" className="mt-0.5" />
-              <p className="text-xs xl:text-sm text-foreground/90 leading-relaxed">{t('auth.highlights.security')}</p>
+            <div className="flex items-start gap-3 rounded-lg border bg-card p-3.5 animate-card-in stagger-2">
+              <TintedIcon icon={ShieldCheck} tone="primary" size="sm" />
+              <p className="text-sm text-foreground/90 leading-relaxed">{t('auth.highlights.security')}</p>
             </div>
-            <div className="flex items-start gap-3.5 rounded-xl border bg-card/75 backdrop-blur-sm p-3.5 shadow-2xs animate-card-in stagger-3">
-              <TintedIcon icon={Terminal} tone="cyan" size="sm" className="mt-0.5" />
-              <p className="text-xs xl:text-sm text-foreground/90 leading-relaxed">{t('auth.highlights.mcp')}</p>
+            <div className="flex items-start gap-3 rounded-lg border bg-card p-3.5 animate-card-in stagger-3">
+              <TintedIcon icon={Terminal} tone="primary" size="sm" />
+              <p className="text-sm text-foreground/90 leading-relaxed">{t('auth.highlights.mcp')}</p>
             </div>
           </div>
         </div>
 
-        <div className="relative text-xs text-muted-foreground">
+        <div className="text-xs text-muted-foreground">
           {t('app.name')} · REST API · Streamable HTTP MCP · OAuth 2.1
         </div>
       </section>
@@ -177,7 +174,7 @@ function LoginPage() {
       {/* Right Sign-In Column */}
       <div className="lg:col-span-6 xl:col-span-5 flex flex-col">
         <header className="flex items-center justify-between px-4 sm:px-6 h-14">
-          <div className="flex lg:hidden items-center gap-2 font-bold text-sm tracking-tight">
+          <div className="flex lg:hidden items-center gap-2 font-semibold text-sm">
             <BrandLogo size="sm" />
             <span>{t('app.name')}</span>
           </div>
@@ -188,10 +185,10 @@ function LoginPage() {
         </header>
 
         <main className="flex-1 flex items-center justify-center p-4 sm:p-8">
-          <Card className="w-full max-w-md animate-page-in rounded-2xl border-border/80">
+          <Card className="w-full max-w-md animate-page-in">
             <CardHeader className="space-y-2 pb-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <CardTitle className="text-xl font-bold">
+                <CardTitle className="text-xl">
                   {twoFactorRequired
                     ? t('auth.twoFactorTitle')
                     : mode === 'sign-in'

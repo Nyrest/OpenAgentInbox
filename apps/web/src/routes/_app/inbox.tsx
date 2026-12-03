@@ -43,6 +43,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useToast } from '@/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { usePreferences } from '@/lib/preferences'
+import { messageStatusVariant } from '@/lib/status'
 import { useWorkspace } from '@/lib/workspace'
 import {
   cancelScheduledMessage,
@@ -445,7 +446,7 @@ function UnifiedInboxPage() {
   return (
     <div className="flex flex-col h-[calc(100vh-3.5rem)] lg:h-screen animate-page-in" data-route="inbox">
       {/* Top Toolbar */}
-      <div className="border-b border-border/80 bg-card/70 backdrop-blur-md px-4 py-3 space-y-2.5 shrink-0">
+      <div className="border-b bg-card px-4 py-3 space-y-2.5 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="ghost" size="sm" className="h-9 px-2.5 gap-1.5 text-muted-foreground hover:text-foreground" asChild>
             <Link to="/inboxes">
@@ -455,7 +456,7 @@ function UnifiedInboxPage() {
           </Button>
 
           <Select value={selectedInboxId} onValueChange={handleInboxChange}>
-            <SelectTrigger className="w-60 h-9 bg-background font-medium [&_[data-slot=select-value]]:truncate">
+            <SelectTrigger className="w-60 h-9 font-medium [&_[data-slot=select-value]]:truncate">
               <div className="flex items-center gap-2 min-w-0 overflow-hidden">
                 {selectedInboxId === 'all' ? (
                   <Layers className="size-3.5 text-primary shrink-0" />
@@ -508,7 +509,7 @@ function UnifiedInboxPage() {
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder={t('inbox.searchPlaceholder')}
-              className="pl-9 h-9 bg-background"
+              className="pl-9 h-9"
             />
           </div>
 
@@ -549,14 +550,15 @@ function UnifiedInboxPage() {
               <button
                 key={tab}
                 type="button"
+                aria-pressed={active}
                 onClick={() => {
                   setView(tab)
                   setSearchInput('')
                 }}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                   active
-                    ? 'bg-primary/14 text-primary shadow-2xs ring-1 ring-inset ring-primary/25 dark:text-indigo-200'
-                    : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
+                    ? 'bg-accent text-accent-foreground'
+                    : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                 }`}
               >
                 <TabIcon className="size-3.5" />
@@ -581,17 +583,17 @@ function UnifiedInboxPage() {
       {isDraftView ? (
         <div className="flex-1 overflow-y-auto p-4 sm:p-6">
           {!effectiveInboxId ? (
-            <EmptyState icon={InboxIcon} tone="indigo" title={t('inbox.selectInboxFirst')} />
+            <EmptyState icon={InboxIcon} title={t('inbox.selectInboxFirst')} />
           ) : view === 'drafts' ? (
             draftItems.length === 0 && !draftsQuery.hasPreviousPage ? (
-              <EmptyState icon={FileEdit} tone="cyan" title={t('inbox.noDrafts')} />
+              <EmptyState icon={FileEdit} title={t('inbox.noDrafts')} />
             ) : (
               <div className="space-y-2 max-w-3xl">
                 <LoadPrevious query={draftsQuery} />
                 {draftItems.map((draft) => (
-                  <div key={draft.id} className="card-interactive flex items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3">
+                  <div key={draft.id} className="card-interactive flex items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3">
                     <div className="min-w-0">
-                      <p className="text-sm font-semibold truncate">{draft.subject || t('inbox.noSubject')}</p>
+                      <p className="text-sm font-medium truncate">{draft.subject || t('inbox.noSubject')}</p>
                       <p className="text-xs text-muted-foreground truncate mt-0.5">
                         {draft.recipients.map((r) => r.email).join(', ') || t('common.none')}
                       </p>
@@ -618,16 +620,16 @@ function UnifiedInboxPage() {
               </div>
             )
           ) : scheduledItems.length === 0 && !scheduledQuery.hasPreviousPage ? (
-            <EmptyState icon={Clock} tone="violet" title={t('inbox.noScheduled')} />
+            <EmptyState icon={Clock} title={t('inbox.noScheduled')} />
           ) : (
             <div className="space-y-2 max-w-3xl">
               <LoadPrevious query={scheduledQuery} />
               {scheduledItems.map((item) => {
                 const when = new Date(item.scheduledAt)
                 return (
-                  <div key={item.id} className="card-elevated flex items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3">
+                  <div key={item.id} className="card-elevated flex items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <Badge variant={item.status === 'scheduled' ? 'violet' : 'outline'}>
+                      <Badge variant={messageStatusVariant(item.status)}>
                         {t(`inbox.status.${item.status as 'scheduled' | 'cancelled' | 'sent' | 'failed'}`)}
                       </Badge>
                       <span className="text-xs font-medium tabular-nums">
@@ -659,19 +661,19 @@ function UnifiedInboxPage() {
           {/* Virtualized Message List */}
           <div
             ref={listScrollRef}
-            className={`lg:col-span-5 xl:col-span-4 border-r border-border/80 bg-card/35 overflow-y-auto ${selectedLocator ? 'hidden lg:block' : 'block'}`}
+            className={`lg:col-span-5 xl:col-span-4 border-r bg-card overflow-y-auto ${selectedLocator ? 'hidden lg:block' : 'block'}`}
           >
             <LoadPrevious query={messageListQuery} />
             {messageListQuery.isLoading ? (
               <div className="p-3 space-y-2.5">
-                <Skeleton className="h-18 w-full rounded-xl" />
-                <Skeleton className="h-18 w-full rounded-xl" />
-                <Skeleton className="h-18 w-full rounded-xl" />
-                <Skeleton className="h-18 w-full rounded-xl" />
+                <Skeleton className="h-18 w-full rounded-lg" />
+                <Skeleton className="h-18 w-full rounded-lg" />
+                <Skeleton className="h-18 w-full rounded-lg" />
+                <Skeleton className="h-18 w-full rounded-lg" />
               </div>
             ) : rows.length === 0 ? (
               <div className="p-4">
-                <EmptyState icon={InboxIcon} tone="indigo" title={t('inbox.noMessages')} description={t('inbox.noMessagesHint')} />
+                <EmptyState icon={InboxIcon} title={t('inbox.noMessages')} description={t('inbox.noMessagesHint')} />
               </div>
             ) : (
               <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: 'relative', width: '100%' }}>
@@ -692,34 +694,35 @@ function UnifiedInboxPage() {
                         width: '100%',
                         transform: `translateY(${vRow.start}px)`,
                       }}
-                      className={`relative w-full text-left px-3.5 py-3 border-b border-border/60 transition-colors cursor-pointer flex items-start gap-2.5 ${
-                        active ? 'bg-primary/10' : 'hover:bg-muted/45'
+                      aria-current={active ? 'true' : undefined}
+                      className={`relative w-full text-left px-3.5 py-3 border-b transition-colors cursor-pointer flex items-start gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+                        active ? 'bg-accent' : 'hover:bg-muted'
                       }`}
                     >
-                      {active && <span className="absolute left-0 top-2 bottom-2 w-1 rounded-r-full bg-primary" />}
+                      {active && <span aria-hidden="true" className="absolute left-0 top-0 bottom-0 w-0.5 bg-primary" />}
                       <LetterAvatar text={row.fromName || row.fromAddress} size="sm" />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
-                          <span className={`text-xs truncate ${!row.readAt ? 'font-bold text-foreground' : 'font-medium text-foreground/90'}`}>
+                          <span className={`text-sm truncate ${!row.readAt ? 'font-semibold text-foreground' : 'font-medium text-foreground/85'}`}>
                             {row.fromName || row.fromAddress}
                           </span>
-                          <span className="text-[11px] text-muted-foreground tabular-nums shrink-0">
+                          <span className="text-2xs text-muted-foreground tabular-nums shrink-0">
                             {formatDate(when, locale, timezone, { month: 'short', day: 'numeric' })}
                           </span>
                         </div>
                         <div className="flex items-center gap-1.5 mt-0.5">
-                          {!row.readAt && <span className="size-1.5 rounded-full bg-primary shrink-0" />}
-                          <span className={`text-xs truncate flex-1 ${!row.readAt ? 'font-semibold text-foreground' : 'text-foreground/80'}`}>
+                          {!row.readAt && <span aria-hidden="true" className="size-1.5 rounded-full bg-primary shrink-0" />}
+                          <span className={`text-xs truncate flex-1 ${!row.readAt ? 'font-medium text-foreground' : 'text-foreground/80'}`}>
                             {row.subject || t('inbox.noSubject')}
                           </span>
-                          {row.starred && <Star className="size-3.5 fill-amber-400 text-amber-400 shrink-0" />}
+                          {row.starred && <Star aria-hidden="true" className="size-3.5 fill-warning text-warning shrink-0" />}
                         </div>
                         <div className="flex items-center justify-between gap-2 mt-1">
-                          <span className="text-[11px] text-muted-foreground truncate">
+                          <span className="text-2xs text-muted-foreground truncate">
                             {row.snippet ?? inboxMeta?.email ?? ''}
                           </span>
                           {row.status && (
-                            <Badge variant={row.status === 'delivered' ? 'success' : row.status === 'bounced' || row.status === 'failed' ? 'destructive' : 'outline'} className="text-[10px] px-2 py-0">
+                            <Badge variant={messageStatusVariant(row.status)} className="py-0">
                               {t(`inbox.status.${row.status as 'received' | 'queued' | 'sent' | 'accepted' | 'delivered' | 'bounced' | 'failed' | 'cancelled'}`)}
                             </Badge>
                           )}
@@ -734,12 +737,11 @@ function UnifiedInboxPage() {
           </div>
 
           {/* Detail & Thread Reader */}
-          <div className={`lg:col-span-7 xl:col-span-8 flex flex-col min-h-0 bg-background/60 ${selectedLocator ? 'flex' : 'hidden lg:flex'}`}>
+          <div className={`lg:col-span-7 xl:col-span-8 flex flex-col min-h-0 bg-background ${selectedLocator ? 'flex' : 'hidden lg:flex'}`}>
             {!selectedLocator ? (
               <div className="flex-1 flex items-center justify-center p-6">
                 <EmptyState
                   icon={MailOpen}
-                  tone="cyan"
                   title={t('inbox.selectMessage')}
                   description={t('inbox.selectMessageHint')}
                 />
@@ -753,7 +755,7 @@ function UnifiedInboxPage() {
             ) : (
               <>
                 {/* Detail Toolbar */}
-                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b bg-card/65 backdrop-blur-sm shrink-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b bg-card shrink-0">
                   <div className="flex items-center gap-1.5">
                     <Button
                       variant="ghost"
@@ -777,7 +779,7 @@ function UnifiedInboxPage() {
                         setComposeOpen(true)
                       }}
                     >
-                      <Reply className="size-3.5 text-cyan-500" />
+                      <Reply className="size-3.5" />
                       <span>{t('inbox.reply')}</span>
                     </Button>
                     <Button
@@ -821,6 +823,7 @@ function UnifiedInboxPage() {
                       size="icon-sm"
                       onClick={() => toggleState({ read: !detail.readAt })}
                       title={detail.readAt ? t('inbox.markUnread') : t('inbox.markRead')}
+                      aria-label={detail.readAt ? t('inbox.markUnread') : t('inbox.markRead')}
                     >
                       {detail.readAt ? <Mail className="size-4" /> : <MailOpen className="size-4" />}
                     </Button>
@@ -829,14 +832,17 @@ function UnifiedInboxPage() {
                       size="icon-sm"
                       onClick={() => toggleState({ starred: !detail.starred })}
                       title={detail.starred ? t('inbox.unstar') : t('inbox.star')}
+                      aria-label={detail.starred ? t('inbox.unstar') : t('inbox.star')}
+                      aria-pressed={Boolean(detail.starred)}
                     >
-                      <Star className={`size-4 ${detail.starred ? 'fill-amber-400 text-amber-400' : ''}`} />
+                      <Star className={`size-4 ${detail.starred ? 'fill-warning text-warning' : ''}`} />
                     </Button>
                     <Button
                       variant="ghost"
                       size="icon-sm"
                       onClick={() => toggleState({ archived: !detail.archivedAt })}
                       title={detail.archivedAt ? t('inbox.unarchive') : t('inbox.archive')}
+                      aria-label={detail.archivedAt ? t('inbox.unarchive') : t('inbox.archive')}
                     >
                       <Archive className="size-4" />
                     </Button>
@@ -845,16 +851,16 @@ function UnifiedInboxPage() {
 
                 {/* Message Body + Thread */}
                 <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
-                  <div className="rounded-2xl border bg-card p-5 space-y-4 shadow-2xs">
+                  <div className="card-elevated rounded-xl border bg-card p-5 space-y-4">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="flex items-start gap-3 min-w-0">
                         <LetterAvatar text={detail.fromName || detail.fromAddress} size="md" />
                         <div className="min-w-0">
-                          <h2 className="text-lg font-bold tracking-tight leading-snug">
+                          <h2 className="text-lg leading-snug">
                             {detail.subject || t('inbox.noSubject')}
                           </h2>
                           <p className="text-xs text-muted-foreground mt-0.5">
-                            <span className="font-semibold text-foreground">
+                            <span className="font-medium text-foreground">
                               {detail.fromName || detail.fromAddress}
                             </span>
                             {detail.fromName && <span className="ml-1">&lt;{detail.fromAddress}&gt;</span>}
@@ -873,20 +879,10 @@ function UnifiedInboxPage() {
                         </div>
                       </div>
                       <div className="flex flex-col items-end gap-1.5 shrink-0">
-                        <Badge
-                          variant={
-                            detail.status === 'sent' || detail.status === 'received'
-                              ? 'success'
-                              : detail.status === 'failed' || detail.status === 'cancelled'
-                                ? 'destructive'
-                                : detail.status === 'queued' || detail.status === 'sending'
-                                  ? 'info'
-                                  : 'secondary'
-                          }
-                        >
+                        <Badge variant={messageStatusVariant(detail.status)}>
                           {t(`inbox.status.${detail.status as 'received' | 'queued' | 'sent' | 'accepted' | 'delivered' | 'bounced' | 'failed' | 'cancelled'}`)}
                         </Badge>
-                        <span className="text-[11px] text-muted-foreground tabular-nums">
+                        <span className="text-2xs text-muted-foreground tabular-nums">
                           {formatDate(new Date(detail.messageAt), locale, timezone)}{' '}
                           {formatTime(new Date(detail.messageAt), locale, timezone)}
                         </span>
@@ -901,11 +897,12 @@ function UnifiedInboxPage() {
                           <button
                             key={lbl.id}
                             type="button"
+                            aria-pressed={assigned}
                             onClick={() => void handleToggleLabel(lbl.id, !assigned)}
-                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-all cursor-pointer ${
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-2xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                               assigned
-                                ? 'bg-primary text-primary-foreground border-primary shadow-2xs'
-                                : 'bg-muted/50 text-muted-foreground border-border hover:border-primary/40 hover:text-foreground'
+                                ? 'bg-accent text-accent-foreground border-transparent'
+                                : 'text-muted-foreground border-dashed hover:bg-muted hover:text-foreground'
                             }`}
                           >
                             <Tag className="size-2.5" />
@@ -924,9 +921,10 @@ function UnifiedInboxPage() {
                             }
                           }}
                           placeholder={t('inbox.newLabelPlaceholder')}
-                          className="h-6 w-28 text-[11px] px-2 rounded-full"
+                          aria-label={t('inbox.newLabelPlaceholder')}
+                          className="h-6 w-28 text-2xs px-2"
                         />
-                        <Button variant="ghost" size="icon-sm" className="size-6 rounded-full" onClick={handleCreateLabel}>
+                        <Button variant="ghost" size="icon-sm" className="size-6" onClick={handleCreateLabel} aria-label={t('inbox.newLabelPlaceholder')}>
                           <Plus className="size-3" />
                         </Button>
                       </div>
@@ -949,8 +947,8 @@ function UnifiedInboxPage() {
                     {/* Attachments */}
                     {detail.attachments.length > 0 && (
                       <div className="space-y-2 pt-3 border-t">
-                        <p className="text-xs font-semibold text-muted-foreground inline-flex items-center gap-1.5">
-                          <Paperclip className="size-3.5 text-primary" />
+                        <p className="text-xs font-medium text-muted-foreground inline-flex items-center gap-1.5">
+                          <Paperclip className="size-3.5" />
                           <span>{t('inbox.attachments')}</span>
                         </p>
                         <div className="flex flex-wrap gap-2">
@@ -958,9 +956,9 @@ function UnifiedInboxPage() {
                             <a
                               key={att.id}
                               href={`/api/attachments/${encodeURIComponent(att.id)}?inboxId=${encodeURIComponent(detail.inboxId)}`}
-                              className="card-interactive inline-flex items-center gap-2 rounded-xl border bg-muted/35 px-3 py-2 text-xs"
+                              className="card-interactive inline-flex items-center gap-2 rounded-lg border bg-card px-3 py-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
-                              <Download className="size-3.5 text-primary" />
+                              <Download className="size-3.5 text-muted-foreground" />
                               <span className="font-medium max-w-48 truncate">{att.filename ?? att.id}</span>
                               <span className="text-muted-foreground tabular-nums">
                                 {formatNumber(Math.max(1, Math.round(att.sizeBytes / 1024)), locale)} KB
@@ -975,7 +973,7 @@ function UnifiedInboxPage() {
                   {/* Thread messages selector */}
                   {(threadQuery.data?.messages.length ?? 0) > 1 && (
                     <div className="space-y-2">
-                      <p className="text-xs font-semibold text-muted-foreground">
+                      <p className="eyebrow">
                         {t('common.countItems', { count: threadQuery.data!.messages.length })}
                       </p>
                       <div className="space-y-1.5">
@@ -984,10 +982,11 @@ function UnifiedInboxPage() {
                             key={item.id}
                             type="button"
                             onClick={() => setSelectedLocator({ inboxId: item.inboxId, messageId: item.id })}
-                            className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left text-xs transition-all cursor-pointer ${
+                            aria-current={item.id === detail.id ? 'true' : undefined}
+                            className={`w-full flex items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-left text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                               item.id === detail.id
-                                ? 'border-primary/45 bg-primary/8 font-semibold'
-                                : 'border-border/70 bg-card hover:bg-muted/40'
+                                ? 'border-primary/40 bg-accent font-medium'
+                                : 'bg-card hover:bg-muted'
                             }`}
                           >
                             <div className="flex items-center gap-2 min-w-0">
