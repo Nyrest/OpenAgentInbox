@@ -1,5 +1,5 @@
 import {
-  deliveryEvents, inboxes, outboundAttempts, providerConnections, type Db,
+  deliveryEvents, inboxes, outboundAttempts, outboxEvents, providerConnections, type Db,
 } from "@openagentinbox/db";
 import { metricsSchema, ValidationError, type ActorContext, type Metrics } from "@openagentinbox/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -172,9 +172,17 @@ export class MetricsService {
         where e.outbound_attempt_id is null and e.provider_message_id is not null
         order by e.created_at, e.id limit ${batchSize}
         for update of e skip locked
+      ), linked as (
+        update ${deliveryEvents} e set outbound_attempt_id = pending.attempt_id
+        from pending where e.id = pending.id
+        returning e.id, e.status, e.outbound_attempt_id
       )
-      update ${deliveryEvents} e set outbound_attempt_id = pending.attempt_id
-      from pending where e.id = pending.id returning e.id
+      insert into ${outboxEvents} (id, organization_id, inbox_id, event_type, metadata)
+      select gen_random_uuid()::text, a.organization_id, a.inbox_id,
+        case when linked.status in ('delivered', 'bounced', 'complained') then 'message.' else 'delivery.' end || linked.status::text,
+        jsonb_build_object('messageId', a.message_id, 'deliveryEventIds', jsonb_build_array(linked.id))
+      from linked join ${outboundAttempts} a on a.id = linked.outbound_attempt_id
+      returning id
     `);
     return result.rows.length;
   }

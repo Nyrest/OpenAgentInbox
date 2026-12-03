@@ -1,0 +1,12 @@
+{
+  "name": "@openagentinbox/skills",
+  "version": "0.1.0",
+  "private": true,
+  "keywords": ["tanstack-intent"],
+  "files": ["skills"],
+  "intent": {
+    "version": 1,
+    "repo": ".",
+    "docs": "../docs"
+  }
+}

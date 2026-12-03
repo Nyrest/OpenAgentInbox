@@ -17,6 +17,7 @@
     "@better-auth/i18n": "1.7.29",
     "@better-auth/oauth-provider": "1.7.29",
     "@better-auth/passkey": "1.7.29",
+    "@openagentinbox/api-mcp": "workspace:*",
     "@openagentinbox/core": "workspace:*",
     "@openagentinbox/db": "workspace:*",
     "@openagentinbox/i18n": "workspace:*",

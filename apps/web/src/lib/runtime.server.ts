@@ -1,6 +1,7 @@
 import {
   AttachmentService, AuthzService, ConfigService, DomainService, DraftService, InboxService, MessageService,
-  LabelService, MetricsService, OrganizationService, ProviderIngressService, ProviderService, UserPreferenceService,
+  EventService, LabelService, MetricsService, OrganizationService, ProviderIngressService, ProviderService,
+  SearchService, UserPreferenceService,
 } from '@openagentinbox/core'
 import { bootstrapInitialAdmin, createDbClient, runMigrations } from '@openagentinbox/db'
 import { CloudflareDnsService, createInboundProvider, createOutboundProvider } from '@openagentinbox/providers'
@@ -49,6 +50,8 @@ async function startWebRuntime() {
       drafts: new DraftService(db, authz, messages),
       attachments: new AttachmentService(db, authz, storage),
       metrics: new MetricsService(db, authz),
+      events: new EventService(db, authz),
+      search: new SearchService(db, authz),
       providerIngress: new ProviderIngressService(db, storage, providers, messages),
       storage,
     }

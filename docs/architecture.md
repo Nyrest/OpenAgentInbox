@@ -13,7 +13,7 @@ OpenAgentInbox is an open-source, self-hosted, multi-user, agent-native email pl
 | `packages/providers` | Separate `InboundProvider` & `OutboundProvider` interfaces, capability discovery, SMTP, IMAP (IDLE + polling fallback), POP3 (`UIDL`), Cloudflare Email Routing + Email Service, Amazon SES, Resend, `CloudflareDnsService` | `nodemailer`, `imapflow`, `@aws-sdk/client-sesv2`, `resend`, `standardwebhooks` |
 | `packages/core` | Shared application service layer (`ConfigService`, `AuthzService`, `OrganizationService`, `DomainService`, `ProviderService`, `InboxService`, `MessageService`, `DraftService`, `ScheduleService`, `AttachmentService`, `SearchService`, `MetricsService`, `EventService`) | Workspace packages |
 | `packages/i18n` | SSR-safe `i18next` + `react-i18next` setup, locale detection & formatters, typed resources for `en`, `zh-CN`, `zh-TW`, `ja`, `es` | `i18next`, `react-i18next` |
-| `packages/api-mcp` | Versioned `/api/v1/*` REST API, Zod-to-OpenAPI 3.1 + Scalar docs (`/api/docs`, `/api/openapi.json`), `/webhooks/*` provider ingress, `/mcp` Streamable HTTP MCP server (`McpExtensionRegistry`, NO `stdio`) | `@modelcontextprotocol/sdk`, `zod-to-openapi` / OpenAPI generator, `@scalar/api-reference` |
+| `packages/api-mcp` | Versioned `/api/v1/*` REST API, OpenAPI 3.1 + Scalar docs (`/api/docs`, `/api/openapi.json`), `/mcp` stateless Streamable HTTP server and `McpExtensionRegistry` | `@modelcontextprotocol/sdk`, `@asteasolutions/zod-to-openapi`, pinned Scalar browser module |
 | `apps/worker` | Durable Postgres `FOR UPDATE SKIP LOCKED` background worker: scheduled sends, IMAP/POP3 polling, attachment extraction, AI embedding indexing, Standard Webhooks outbox delivery, metrics reconciliation | Workspace packages |
 | `apps/web` | TanStack Start full-stack web app (Router, Query, Virtual, Pacer, Hotkeys, Form, Intent), Better Auth (`/api/auth/*`), TanStack Start Server Functions (`src/server/*`), Shadcn/ui + Tailwind CSS v4 UI | `@tanstack/react-start`, `better-auth`, `@better-auth/oauth-provider`, `@better-auth/i18n`, `recharts` |
 
@@ -39,41 +39,27 @@ OpenAgentInbox is an open-source, self-hosted, multi-user, agent-native email pl
    - `delivery_events` (recipient email, canonical status `accepted|delivered|bounced|complained|deferred|failed|unknown`, provider event type/id, raw payload, timestamp).
    - `inbound_dedup` (unique `(inbox_id, provider_message_key)`), `sync_cursors` (IMAP UIDVALIDITY/last UID, POP3 UIDL set).
 7. **Search & AI Indexing:**
-   - `message_embeddings` (`pgvector` `vector` column when extension enabled, model metadata, chunk index).
+   - `message_search_documents` (tenant-linked mail text projection, stored `tsvector`, optional BM25 index).
+   - `message_embeddings` (stored arrays, generated `pgvector` column when enabled, model and source revision, chunk index).
    - `ai_provider_configs` (admin-configured embedding & reranker endpoints/models, encrypted API keys).
 8. **Events, Webhooks & Durable Jobs:**
    - `outbox_events` (transactional outbox populated in the same DB transaction as state changes).
    - `event_subscriptions` (org/inbox filters, event types, target URL, encrypted signing secret, expiration, active/revoked status).
    - `webhook_deliveries` (Standard Webhooks ID, attempt count, next retry timestamp, response status, error).
    - `background_jobs` (Postgres `FOR UPDATE SKIP LOCKED` durable job queue with `job_type`, `payload`, `run_at`, `attempts`, `max_attempts`, `locked_at`, `locked_by`, `last_error`).
+9. **Public API replay.** `api_idempotency` stores expiring mutation receipts scoped by credential, method, and resource.
 
 ## 3. Architectural Decisions & Trade-Offs
 
 - **Shared Service Layer:** WebUI Server Functions (`apps/web/src/server/*`), `/api/v1/*`, and `/mcp` all call `packages/core` with an explicit `ActorContext` (Better Auth session, scoped API key, or OAuth 2.1 access token). Authorization is never bypassed.
 - **Postgres `FOR UPDATE SKIP LOCKED` Queue vs Redis:** Using PostgreSQL directly for durable `background_jobs` and `outbox_events` removes Redis as a required infrastructure dependency in the default Docker Compose stack (`db` + `rustfs` + `web` + `worker`) while preserving transactional outbox guarantees. Trade-off: extremely high-throughput deployments (>10k jobs/sec) would later benefit from an external broker adapter.
-- **ParadeDB BM25 with Clean `tsvector` Fallback:** Migrations attempt `CREATE EXTENSION IF NOT EXISTS pg_search` and `vector` gracefully. On ParadeDB, `SearchService` uses BM25 (`@@@` / `pdb.score`) + `pgvector` cosine similarity + RRF + optional reranker. On standard PostgreSQL or PGlite (used for local automated tests when Docker is offline), `SearchService` falls back cleanly to `tsvector` + `ts_rank_cd`.
+- **Search ranking.** Migrations attempt `CREATE EXTENSION IF NOT EXISTS pg_search` and `vector`. `SearchService` uses BM25 (`@@@` and `pdb.score`) when the ParadeDB index is available and `tsvector` with `ts_rank_cd` otherwise. Enhanced search combines lexical and vector ranks with RRF and an optional reranker. Vector ranking uses pgvector cosine similarity when available and exact cosine similarity over stored arrays otherwise.
 - **Honest Delivery Statuses:** SMTP only proves provider/server acceptance (`accepted`), never final recipient delivery (`delivered`). Metrics strictly separate provider acceptance from final delivery and display `N/A` (`null` in API) when a provider cannot verify delivery or complaints.
 - **Safe DNS Automation:** `CloudflareDnsService` always computes a DNS diff preview first and refuses to modify existing `MX` or `SPF` (`v=spf1`) TXT records unless the caller passes an explicit confirmation token matching the previewed diff.
 - **Env-Only Infrastructure Precedence:** `DATABASE_URL` and `S3_*` are strictly environment-only and never exposed or editable in the WebUI. For mail and AI providers, environment variables override and lock matching WebUI fields.
 
 ## 4. Verified Official Vendor URLs & Endpoints
 
-- **Cloudflare Email Routing / Email Service:**
-  - Dashboard: `https://dash.cloudflare.com/?to=/:account/:domain/email/routing` (`Compute > Email Service > Email Routing` and `Compute > Email Service > Email Sending`)
-  - Docs: `https://developers.cloudflare.com/email-service/`
-  - Route Emails: `https://developers.cloudflare.com/email-service/get-started/route-emails/`
-  - Routing Rules: `https://developers.cloudflare.com/email-service/routing-rules/`
-  - Outbound REST API: `POST https://api.cloudflare.com/client/v4/accounts/{account_id}/email/sending/send` (API Token permission: `Email Sending: Edit`)
-  - Authenticated SMTP: `smtp.mx.cloudflare.net` port `465` (Implicit TLS), username `api_token`, password = Cloudflare API Token
-- **Resend:**
-  - Receiving Emails Dashboard: `https://resend.com/emails` (Receiving tab)
-  - Webhooks Dashboard: `https://resend.com/webhooks`
-  - API Keys & Domains: `https://resend.com/api-keys`, `https://resend.com/domains`
-  - Docs — Inbound Emails: `https://resend.com/docs/inbound-emails` (`email.received` webhook -> fetch full email via Receiving API)
-  - Docs — Webhooks: `https://resend.com/docs/webhooks/introduction`
-  - Docs — Verify Requests (Svix): `https://resend.com/docs/webhooks/verify-requests`
-- **Amazon SES:**
-  - Console: `https://console.aws.amazon.com/ses/`
-  - Developer Guide: `https://docs.aws.amazon.com/ses/latest/dg/Welcome.html`
-  - API v2 Reference: `https://docs.aws.amazon.com/ses/latest/APIReference/Welcome.html`
-  - Outbound: `@aws-sdk/client-sesv2`; Inbound Receipt Rules (S3 + SNS actions): `@aws-sdk/client-ses` / SNS webhook verification.
+- Cloudflare Email Routing and Email Sending are under **Compute → Email Service**. The REST adapter uses `POST /client/v4/accounts/{account_id}/email/sending/send` and `/send_raw`. SMTP uses `smtp.mx.cloudflare.net:465`, implicit TLS, username `api_token`, and an Email Sending write token. [Dashboard](https://dash.cloudflare.com/), [Routing setup](https://developers.cloudflare.com/email-service/get-started/route-emails/), [Sending setup](https://developers.cloudflare.com/email-service/get-started/send-emails/), [Email Sending API](https://developers.cloudflare.com/api/resources/email_sending/)
+- Resend submits through `POST https://api.resend.com/emails` and retrieves received messages with `GET /emails/receiving/{id}`. Its webhook signatures use the original request bytes and Svix headers. [Emails dashboard](https://resend.com/emails), [Webhooks](https://resend.com/webhooks), [API keys](https://resend.com/api-keys), [Domains](https://resend.com/domains), [Receiving API](https://resend.com/docs/api-reference/emails/retrieve-received-email), [Webhook verification](https://resend.com/changelog/managing-webhooks-via-api#verify-webhook-requests)
+- Amazon SES outbound uses SES v2 `SendEmail`. For inbound, configure the S3 action with an SNS notification or use a standalone SNS receipt action with inline MIME. The application verifies the SNS envelope before handling receipts, delivery events, or subscriptions. [SES console](https://console.aws.amazon.com/ses/), [SES v2 SendEmail](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html), [S3 receipt action](https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-s3.html), [SNS receipt action](https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-sns.html), [SNS signature verification](https://docs.aws.amazon.com/sns/latest/dg/sns-verify-signature-of-message.html)

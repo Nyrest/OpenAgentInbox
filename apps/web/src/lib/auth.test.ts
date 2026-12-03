@@ -1,14 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
+import { authenticateMachine, transportErrorResponse } from '@openagentinbox/api-mcp/auth'
 import { AuthzService } from '@openagentinbox/core'
-import { apikey, createDbClient, inboxes, oauthClient, oauthClientResource, runMigrations } from '@openagentinbox/db'
-import { ForbiddenError } from '@openagentinbox/shared'
+import { apikey, createDbClient, inboxes, oauthClient, oauthClientResource, oauthConsent, runMigrations, user } from '@openagentinbox/db'
+import { ForbiddenError, NotFoundError, UnauthorizedError } from '@openagentinbox/shared'
 import { eq } from 'drizzle-orm'
 import { issueOrganizationApiKey } from './api-keys.server'
 import { createAuth, type Auth } from './auth'
 import { API_KEY_CONFIG_ID, API_KEY_PERMISSIONS_NAMESPACE } from './auth-constants'
 import { createCredentialVerifier } from './credentials.server'
+import { revokeAccountOAuthGrant } from './oauth-grants.server'
 
 const origin = 'http://localhost:3000'
 const environment = {
@@ -148,14 +150,31 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     expect(await verifier.verifyApiKey(`${issued.key}tampered`)).toBeNull()
     const [used] = await connection.db.select().from(apikey).where(eq(apikey.id, issued.id))
     expect(used?.requestCount).toBe(1)
+    const resourceUrl = `${origin}/api/v1`
+    const authenticateKey = () => authenticateMachine(new Request(`${resourceUrl}/inboxes`, {
+      headers: { Authorization: `Bearer ${issued.key}` },
+    }), authz, undefined, { resourceUrl })
+    expect(await authenticateKey()).toMatchObject({ credential: 'apiKey', credentialId: issued.id })
+    await connection.db.update(apikey).set({ rateLimitMax: 2 }).where(eq(apikey.id, issued.id))
+    const throttled = await authenticateKey().then(() => null, transportErrorResponse)
+    expect(throttled?.status).toBe(429)
+    expect(Number(throttled?.headers.get('retry-after'))).toBeGreaterThan(0)
     await auth.api.deleteApiKey({ headers: owner.headers, body: { configId: API_KEY_CONFIG_ID, keyId: issued.id } })
     expect(await verifier.verifyApiKey(issued.key)).toBeNull()
   })
 
-  test('exposes OAuth metadata and issues an account-scoped access token through S256 PKCE', async () => {
+  test('verifies S256 PKCE, signed consent, resource-bound OAuth and grant revocation', async () => {
     const identity = await createIdentity('oauth-user')
     const clientId = 'oauth-test-public-client'
     const redirectUri = 'https://client.example.test/callback'
+    const resource = `${origin}/mcp`
+    const managedClient = { redirect_uris: [redirectUri], token_endpoint_auth_method: 'none' as const, require_pkce: true }
+    await expect(auth.api.adminCreateOAuthClient({ headers: identity.headers, body: managedClient }))
+      .rejects.toMatchObject({ status: 'UNAUTHORIZED' })
+    const operator = await createIdentity('oauth-operator')
+    await connection.db.update(user).set({ role: 'admin' }).where(eq(user.id, operator.userId))
+    expect(await auth.api.adminCreateOAuthClient({ headers: operator.headers, body: managedClient }))
+      .toMatchObject({ token_endpoint_auth_method: 'none', require_pkce: true })
     const metadata = await auth.handler(new Request(`${origin}/.well-known/oauth-authorization-server/api/auth`))
     expect(metadata.status).toBe(200)
     expect(await metadata.json()).toMatchObject({
@@ -163,17 +182,16 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
       code_challenge_methods_supported: ['S256'],
     })
 
-    // An internally provisioned trusted client exercises the grant without a consent screen.
     await connection.db.insert(oauthClient).values({
-      id: randomUUID(), clientId, redirectUris: [redirectUri], skipConsent: true,
+      id: randomUUID(), clientId, redirectUris: [redirectUri], skipConsent: false,
       tokenEndpointAuthMethod: 'none', grantTypes: ['authorization_code'],
-      requirePKCE: true, scopes: ['messages:read'],
+      requirePKCE: true, scopes: ['messages:read', 'events:read'],
     })
-    await connection.db.insert(oauthClientResource).values({ id: randomUUID(), clientId, resourceId: origin })
+    await connection.db.insert(oauthClientResource).values({ id: randomUUID(), clientId, resourceId: resource })
 
     const query = new URLSearchParams({
       response_type: 'code', client_id: clientId, redirect_uri: redirectUri,
-      scope: 'messages:read', resource: origin, state: 'oauth-test-state',
+      scope: 'messages:read events:read', resource, state: 'oauth-test-state',
     })
     const authorize = () => auth.handler(new Request(`${origin}/api/auth/oauth2/authorize?${query}`, {
       headers: identity.headers,
@@ -187,14 +205,26 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     const authorization = await authorize()
     const redirect = authorization.headers.get('location')
     if (!redirect) throw new Error(`OAuth authorize returned ${authorization.status}`)
-    const code = new URL(redirect, origin).searchParams.get('code')
-    if (!code) throw new Error(`OAuth authorization did not return a code: ${redirect}`)
+    const consentUrl = new URL(redirect, origin)
+    expect(consentUrl.pathname).toBe('/oauth/consent')
+    const oauthQuery = consentUrl.search.slice(1)
+    await expect(auth.api.oauth2Consent({
+      headers: identity.headers, body: { accept: true, oauth_query: `${oauthQuery}&scope=inboxes:manage` },
+    })).rejects.toThrow()
+    const consent = await auth.api.oauth2Consent({
+      headers: identity.headers, body: { accept: true, scope: 'messages:read', oauth_query: oauthQuery },
+    })
+    const callback = new URL(consent.url)
+    expect(callback.origin + callback.pathname).toBe(redirectUri)
+    expect(callback.searchParams.get('state')).toBe('oauth-test-state')
+    const code = callback.searchParams.get('code')
+    if (!code) throw new Error('OAuth consent did not authorize the client')
 
     const tokenResponse = await auth.handler(new Request(`${origin}/api/auth/oauth2/token`, {
       method: 'POST',
       body: new URLSearchParams({
         grant_type: 'authorization_code', client_id: clientId, redirect_uri: redirectUri,
-        code, code_verifier: verifier, resource: origin,
+        code, code_verifier: verifier, resource,
       }),
     }))
     expect(tokenResponse.status).toBe(200)
@@ -203,7 +233,24 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     expect(await credentials.verifyOAuthToken(token)).toMatchObject({
       userId: identity.userId,
       scopes: ['messages:read'],
+      audiences: [resource],
     })
     expect(await credentials.verifyOAuthToken(`${token}tampered`)).toBeNull()
+    const authz = new AuthzService(connection.db, credentials)
+    const request = new Request(resource, { headers: { Authorization: `Bearer ${token}` } })
+    expect(await authenticateMachine(request, authz, undefined, { resourceUrl: resource })).toMatchObject({
+      credential: 'oauth', scopes: ['messages:read'], userId: identity.userId,
+    })
+    await expect(authenticateMachine(request, authz, undefined, { resourceUrl: `${origin}/api/v1` }))
+      .rejects.toBeInstanceOf(UnauthorizedError)
+    const [grant] = await connection.db.select().from(oauthConsent).where(eq(oauthConsent.clientId, clientId))
+    if (!grant) throw new Error('OAuth consent was not persisted')
+    expect(grant).toMatchObject({ userId: identity.userId, scopes: ['messages:read'], resources: [resource] })
+    const stranger = await createIdentity('oauth-stranger')
+    await expect(revokeAccountOAuthGrant(connection.db, authz, await authz.requireSession(stranger.headers), grant.id))
+      .rejects.toBeInstanceOf(NotFoundError)
+    expect(await revokeAccountOAuthGrant(connection.db, authz, await authz.requireSession(identity.headers), grant.id))
+      .toEqual({ revoked: true })
+    await expect(authenticateMachine(request, authz, undefined, { resourceUrl: resource })).rejects.toBeInstanceOf(UnauthorizedError)
   })
 })

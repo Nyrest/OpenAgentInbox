@@ -1,5 +1,6 @@
 import {
-  attachments, backgroundJobs, drafts, inboxAliases, inboxes, labels, messageLabels, messageRecipients, messages, threads, type Db,
+  attachments, backgroundJobs, drafts, inboxAliases, inboxes, labels, messageLabels, messageRecipients, messageSearchDocuments,
+  messages, threads, type Db,
 } from "@openagentinbox/db";
 import type { MailAddress } from "@openagentinbox/mail-engine";
 import type { DeliveryEvent } from "@openagentinbox/providers";
@@ -73,7 +74,10 @@ export class MessageService {
         data.unread === undefined ? undefined : data.unread ? isNull(messages.readAt) : isNotNull(messages.readAt),
         data.labelId ? exists(this.db.select({ id: messageLabels.labelId }).from(messageLabels)
           .where(and(eq(messageLabels.messageId, messages.id), eq(messageLabels.labelId, data.labelId)))) : undefined,
-        data.search ? sql`${messages.searchVector} @@ websearch_to_tsquery('simple', ${data.search})` : undefined,
+        data.search ? exists(this.db.select({ id: messageSearchDocuments.messageId }).from(messageSearchDocuments).where(and(
+          eq(messageSearchDocuments.messageId, messages.id),
+          sql`${messageSearchDocuments.searchVector} @@ websearch_to_tsquery('simple', ${data.search})`,
+        ))) : undefined,
         cursor ? or(lt(messages.messageAt, cursor[0]), and(eq(messages.messageAt, cursor[0]), lt(messages.id, cursor[1]))) : undefined,
       )).orderBy(desc(messages.messageAt), desc(messages.id)).limit(data.limit + 1);
     return mailPage(rows, data.limit, (row) => row.messageAt);

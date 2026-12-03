@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const errorCodeSchema = z.enum([
   "unauthorized", "forbidden", "not_found", "conflict", "validation_error",
-  "ssrf_blocked", "internal_error",
+  "ssrf_blocked", "internal_error", "rate_limited",
 ]);
 export const errorEnvelopeSchema = z.object({
   error: z.object({
@@ -54,4 +54,8 @@ export class ValidationError extends AppError {
 
 export class SsrfBlockedError extends AppError {
   constructor(message = "External address blocked") { super("ssrf_blocked", message, 400); }
+}
+
+export class RateLimitedError extends AppError {
+  constructor(public readonly retryAfter: number) { super("rate_limited", "Too many requests", 429); }
 }

@@ -82,7 +82,7 @@ export function isInboxAddressAllowed(
 }
 
 /** Use with inboxes in scope and a caller-checked resource scope. */
-export function visibleInboxPredicate(actor: ActorContext, organizationId?: string): SQL {
+export function visibleInboxPredicate(actor: ActorContext, organizationId?: string, permission: "read" | "manage" = "read"): SQL {
   if ((organizationId && actor.organizationId && organizationId !== actor.organizationId)
     || (actor.credential === "apiKey" && !actor.organizationId)
     || (!actor.userId && actor.credential !== "apiKey")
@@ -94,9 +94,10 @@ export function visibleInboxPredicate(actor: ActorContext, organizationId?: stri
     where ${member.organizationId} = ${inboxes.organizationId} and ${member.userId} = ${actor.userId}
       and (not coalesce(${user.banned}, false) or ${user.banExpires} <= now())
       and (${member.role} in ('owner', 'admin') or (
-        ${member.role} in ('member', 'viewer') and exists (
+        (${member.role} = 'member' or (${member.role} = 'viewer' and ${permission} = 'read')) and exists (
           select 1 from ${inboxMembers} where ${inboxMembers.inboxId} = ${inboxes.id}
             and ${inboxMembers.userId} = ${actor.userId}
+            and (${permission} = 'read' or ${inboxMembers.permission} = 'manage')
         )
       ))
   )` : sql`true`;

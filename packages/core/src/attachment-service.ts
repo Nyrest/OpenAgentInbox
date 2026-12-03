@@ -6,7 +6,7 @@ import type { ActorContext } from "@openagentinbox/shared";
 import { and, eq, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { AuthzService } from "./authz";
-import { attachmentLocatorSchema, draftAttachmentSchema, parseMailInput } from "./mail-input";
+import { attachmentLocatorSchema, draftAttachmentSchema, messageLocatorSchema, parseMailInput } from "./mail-input";
 import { attachmentMetadata, discardUnreferenced, inlineAttachmentPath, storagePath } from "./mail-storage";
 
 export const ATTACHMENT_EXTRACT_JOB = "mail.extract";
@@ -18,6 +18,16 @@ type MailJob = typeof backgroundJobs.$inferSelect;
 
 export class AttachmentService {
   constructor(private readonly db: Db, private readonly authz: AuthzService, private readonly storage: AttachmentStorage) {}
+
+  async list(actor: ActorContext, input: z.input<typeof messageLocatorSchema>) {
+    const { inboxId, messageId } = parseMailInput(messageLocatorSchema, input);
+    await this.authz.requireInbox(actor, inboxId, "read", "attachments:read");
+    const [message] = await this.db.select({ id: messages.id }).from(messages)
+      .where(and(eq(messages.inboxId, inboxId), eq(messages.id, messageId)));
+    if (!message) throw new NotFoundError();
+    return this.db.select(attachmentMetadata).from(attachments).where(eq(attachments.messageId, message.id))
+      .orderBy(attachments.createdAt, attachments.id);
+  }
 
   async uploadDraft(actor: ActorContext, input: DraftAttachmentInput, body: AttachmentBody) {
     const data = parseMailInput(draftAttachmentSchema, input);

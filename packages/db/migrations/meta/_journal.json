@@ -36,6 +36,20 @@
       "when": 1796264235272,
       "tag": "0004_nervous_loa",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796264934829,
+      "tag": "0005_late_wiccan",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796265316574,
+      "tag": "0006_black_zzzax",
+      "breakpoints": true
     }
   ]
 }

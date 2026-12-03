@@ -1,12 +1,14 @@
 import {
   ATTACHMENT_EXTRACT_JOB, AttachmentService, AuthzService, MAIL_AUTOMATION_JOB, MAIL_SEND_JOB,
-  MessageService, MetricsService, ProviderService, STORAGE_DELETE_JOB,
+  MessageService, MetricsService, ProviderService, SearchService, SEARCH_BACKFILL_JOB, SEARCH_INDEX_JOB, STORAGE_DELETE_JOB,
+  WEBHOOK_DELIVERY_JOB, WebhookDeliveryService,
 } from "@openagentinbox/core";
 import { bootstrapInitialAdmin, createDbClient, runMigrations } from "@openagentinbox/db";
 import { createOutboundProvider } from "@openagentinbox/providers";
 import { createAttachmentStorage } from "@openagentinbox/storage";
 import { createAuth } from "@openagentinbox/web/auth";
 import { createMailboxHandlers, ensureMailboxJobs } from "./mailbox-jobs";
+import { ensurePlatformJobs, WEBHOOK_DISPATCH_JOB } from "./platform-jobs";
 import { runJobs, wait, type JobHandler } from "./runner";
 
 const noExternalCredentials = {
@@ -33,6 +35,8 @@ async function run() {
     const messages = new MessageService(db, authz, storage);
     const attachments = new AttachmentService(db, authz, storage);
     const metrics = new MetricsService(db, authz);
+    const search = new SearchService(db, authz);
+    const webhooks = new WebhookDeliveryService(db);
     const general: Record<string, JobHandler> = {
       [MAIL_SEND_JOB]: (job, signal) => messages.processSend(job, async (connection) => {
         const settings = await providers.getRuntimeConnection(connection.organizationId, connection.id, "outbound");
@@ -55,6 +59,7 @@ async function run() {
     const discover = async () => {
       try {
         await ensureMailboxJobs(db);
+        await ensurePlatformJobs(db);
       } catch {
         console.error(JSON.stringify({ event: "worker.discovery_failed" }));
       }
@@ -69,10 +74,23 @@ async function run() {
       }
     };
     const workerId = crypto.randomUUID();
+    const background: Record<string, JobHandler> = {
+      [SEARCH_INDEX_JOB]: (job, signal) => search.processIndexJob(job, signal),
+      [WEBHOOK_DELIVERY_JOB]: (job, signal) => webhooks.deliver(job, signal),
+      [SEARCH_BACKFILL_JOB]: async () => {
+        const enqueued = await search.enqueueIndexBackfill();
+        return { repeatAt: new Date(Date.now() + (enqueued ? 1000 : 60_000)) };
+      },
+      [WEBHOOK_DISPATCH_JOB]: async () => {
+        const count = await webhooks.dispatchPending();
+        return { repeatAt: new Date(Date.now() + (count ? 250 : 2000)) };
+      },
+    };
     await Promise.all([
       refreshMailboxJobs(),
       runJobs(db, workerId, general, shutdown.signal),
       runJobs(db, workerId, createMailboxHandlers(db, providers, messages), shutdown.signal),
+      runJobs(db, workerId, background, shutdown.signal),
     ]);
     console.log(JSON.stringify({ event: "worker.stopped" }));
   } finally {

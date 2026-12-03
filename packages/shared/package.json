@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./infrastructure": "./src/infrastructure.ts",
+    "./pinned-http": "./src/pinned-http.ts",
     "./ssrf": "./src/ssrf.ts"
   },
   "scripts": { "typecheck": "tsc -p tsconfig.json" },

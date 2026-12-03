@@ -1,0 +1,298 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { PGlite } from "@electric-sql/pglite";
+import {
+  AttachmentService, AuthzService, DomainService, DraftService, EventService, InboxService, LabelService,
+  MessageService, MetricsService, SearchService,
+} from "@openagentinbox/core";
+import {
+  apiIdempotency, backgroundJobs, createDbClient, eventSubscriptions, inboxes, member, messages as messageTable,
+  organization, providerConnections, runMigrations, threads, user,
+} from "@openagentinbox/db";
+import { type Scope } from "@openagentinbox/shared";
+import { MemoryStreamingStorage } from "@openagentinbox/storage";
+import { eq } from "drizzle-orm";
+import { createRestHandler, getOpenApiDocument, MachineRateLimiter, renderApiReference, type TransportServices } from "../src";
+
+const origin = "https://app.example.com";
+const resourceUrl = origin + "/api/v1";
+const client = createDbClient({ pglite: new PGlite() });
+const { db } = client;
+const storage = new MemoryStreamingStorage();
+const scopes: Scope[] = [
+  "inboxes:read", "inboxes:manage", "messages:read", "messages:send", "drafts:manage", "attachments:read",
+  "labels:manage", "events:read", "events:manage", "metrics:read", "domains:manage",
+];
+let cookieChecks = 0;
+const authz = new AuthzService(db, {
+  async verifySession() { cookieChecks++; return { userId: "user-a" }; },
+  async verifyApiKey(key) {
+    if (key === "valid") return { organizationId: "org-a", credentialId: "key-a", scopes };
+    if (key === "limited") return {
+      organizationId: "org-a", credentialId: "key-limited", inboxIds: ["box-a"], scopes: ["inboxes:read", "messages:read"],
+    };
+    return null;
+  },
+  async verifyOAuthToken(token) {
+    if (token !== "oauth-api" && token !== "oauth-mcp") return null;
+    return { userId: "user-a", scopes, audiences: [token === "oauth-api" ? resourceUrl : origin + "/mcp"] };
+  },
+});
+const messages = new MessageService(db, authz, storage);
+const services: TransportServices = {
+  db, authz, messages,
+  attachments: new AttachmentService(db, authz, storage),
+  domains: new DomainService(db, authz),
+  drafts: new DraftService(db, authz, messages),
+  events: new EventService(db, authz, {
+    encryptionKey: "89".repeat(32),
+    resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
+  }),
+  inboxes: new InboxService(db, authz),
+  labels: new LabelService(db, authz),
+  metrics: new MetricsService(db, authz),
+  search: new SearchService(db, authz),
+};
+const handler = createRestHandler(services, { resourceUrl, resourceMetadataUrl: origin + "/.well-known/oauth-protected-resource/api/v1" });
+
+function request(path: string, init: RequestInit = {}, credential: string | null = "valid") {
+  const headers = new Headers(init.headers);
+  if (credential) headers.set("x-api-key", credential);
+  return handler(new Request(resourceUrl + path, { ...init, headers }));
+}
+
+function json(method: string, body: unknown, key?: string): RequestInit {
+  const headers = new Headers({ "content-type": "application/json" });
+  if (key) headers.set("idempotency-key", key);
+  return { method, headers, body: JSON.stringify(body) };
+}
+
+beforeAll(async () => {
+  await runMigrations(db);
+  await db.insert(organization).values([
+    { id: "org-a", name: "A", slug: "a" },
+    { id: "org-b", name: "B", slug: "b" },
+  ]);
+  await db.insert(user).values({ id: "user-a", email: "user@example.com", name: "User" });
+  await db.insert(member).values({ id: "member-a", organizationId: "org-a", userId: "user-a", role: "owner" });
+  await db.insert(providerConnections).values({
+    id: "smtp", organizationId: "org-a", direction: "outbound", driver: "smtp", name: "SMTP",
+    encryptedConfig: { encrypted: "fixture-not-used" },
+  });
+  await db.insert(inboxes).values([
+    { id: "box-a", email: "box-a@example.com", organizationId: "org-a", outboundProviderId: "smtp" },
+    { id: "box-hidden", email: "box-hidden@example.com", organizationId: "org-a" },
+    { id: "box-b", email: "box-b@example.com", organizationId: "org-b" },
+  ]);
+}, 20_000);
+
+afterAll(() => client.close());
+
+test("public REST requires one machine credential and enforces OAuth resource audience and tenant scope", async () => {
+  const cookie = await request("/inboxes", { headers: { cookie: "session=valid" } }, null);
+  expect(cookie.status).toBe(401);
+  expect(cookie.headers.get("www-authenticate")).toContain("resource_metadata");
+  expect(cookieChecks).toBe(0);
+  expect((await request("/inboxes", { headers: { authorization: "Bearer oauth-api" } })).status).toBe(401);
+  expect((await request("/inboxes", { headers: { authorization: "Bearer oauth-mcp" } }, null)).status).toBe(401);
+  const oauth = await request("/inboxes", { headers: { authorization: "Bearer oauth-api" } }, null);
+  expect(oauth.status).toBe(200);
+  expect((await oauth.json() as { id: string }[]).map(({ id }) => id)).toEqual(["box-a", "box-hidden"]);
+  expect((await request("/inboxes/box-b")).status).toBe(403);
+  const limited = await request("/inboxes", {}, "limited");
+  expect(await limited.json()).toEqual([expect.objectContaining({ id: "box-a" })]);
+  expect((await request("/inboxes/box-hidden", {}, "limited")).status).toBe(403);
+  expect((await request("/inboxes/box-a", json("PATCH", { displayName: "Blocked" }), "limited")).status).toBe(403);
+});
+
+test("auth rate limits credentials independently and hash fallback ignores Bearer casing", async () => {
+  let clock = 10_000;
+  const limited = createRestHandler(services, { resourceUrl, rateLimiter: new MachineRateLimiter({
+    limit: 1, windowMs: 2_000, now: () => clock,
+  }) });
+  const make = (header: string) => limited(new Request(resourceUrl + "/inboxes", { headers: { authorization: header } }));
+  expect((await make("Bearer oauth-api")).status).toBe(200);
+  const tooMany = await make("bearer oauth-api");
+  expect(tooMany.status).toBe(429);
+  expect(tooMany.headers.get("retry-after")).toBe("2");
+  expect(await tooMany.json()).toMatchObject({ error: { code: "rate_limited" } });
+  const different = await limited(new Request(resourceUrl + "/inboxes", { headers: { "x-api-key": "valid" } }));
+  expect(different.status).toBe(200);
+  clock += 2000;
+  expect((await make("Bearer oauth-api")).status).toBe(200);
+});
+
+test("durably replays a keyed draft creation across handlers and rejects a conflicting request", async () => {
+  const input = { subject: "Draft", textBody: "Content" };
+  const first = await request("/inboxes/box-a/drafts", json("POST", input, "draft-once"));
+  expect(first.status).toBe(201);
+  const draft = await first.json() as { id: string; revision: number };
+  const otherProcess = createRestHandler(services, { resourceUrl });
+  const replay = await otherProcess(new Request(resourceUrl + "/inboxes/box-a/drafts", {
+    ...json("POST", { textBody: input.textBody, subject: input.subject }, "draft-once"),
+    headers: { "content-type": "application/json", "idempotency-key": "draft-once", "x-api-key": "valid" },
+  }));
+  expect(replay.status).toBe(201);
+  expect(replay.headers.get("idempotency-replayed")).toBe("true");
+  expect(await replay.json()).toEqual(draft);
+  const conflict = await request("/inboxes/box-a/drafts", json("POST", { subject: "Different" }, "draft-once"));
+  expect(conflict.status).toBe(409);
+  expect(await conflict.json()).toMatchObject({ error: { code: "conflict" } });
+});
+
+test("manages inbox aliases, access rules, automation rules, labels, members and domains through authorized endpoints", async () => {
+  const inbox = "/inboxes/box-a";
+  const updated = await request(inbox, json("PATCH", { displayName: "Primary inbox" }, "name-once"));
+  expect(updated.status).toBe(200);
+  expect(await updated.json()).toMatchObject({ displayName: "Primary inbox" });
+  const alias = await request(inbox + "/aliases", json("POST", { email: "alias@example.com" }));
+  expect(alias.status).toBe(201);
+  expect(await (await request(inbox + "/aliases")).json()).toEqual([expect.objectContaining({ email: "alias@example.com" })]);
+  const access = await request(inbox + "/access-rules", json("POST", {
+    action: "block", operation: "receive", pattern: "*@spam.example.com",
+  }));
+  expect(access.status).toBe(201);
+  expect(await access.json()).toMatchObject({ pattern: "@spam.example.com" });
+  const automation = await request(inbox + "/automation-rules", json("POST", {
+    name: "Auto-archive", action: "filter", options: { archive: true },
+  }));
+  expect(automation.status).toBe(201);
+  const label = await request(inbox + "/labels", json("POST", { name: "Priority", color: "#445566" }));
+  expect(label.status).toBe(201);
+  const membership = await request(inbox + "/members/user-a", json("PUT", { permission: "read" }));
+  expect(membership.status).toBe(200);
+  expect(await (await request(inbox + "/members")).json()).toEqual([expect.objectContaining({
+    userId: "user-a", name: "User", permission: "read",
+  })]);
+  const domain = await request("/organizations/org-a/domains", json("POST", { name: "organization.example.org" }));
+  expect(domain.status).toBe(201);
+  const detail = await domain.json() as { id: string; dnsRecords: Array<{ type: string }> };
+  expect(detail.dnsRecords[0]?.type).toBe("TXT");
+  expect((await request(`/organizations/org-b/domains/${detail.id}`)).status).toBe(403);
+});
+
+test("queues a send exactly once for an idempotency key and validates media types and method", async () => {
+  const input = { to: [{ address: "recipient@example.net" }], subject: "API send", textBody: "Contents" };
+  const first = await request("/inboxes/box-a/messages", json("POST", input, "send-once"));
+  expect(first.status).toBe(202);
+  const second = await request("/inboxes/box-a/messages", json("POST", input, "send-once"));
+  expect(second.status).toBe(202);
+  const receipt = await first.json() as { messageId: string };
+  expect(await second.json()).toMatchObject({ messageId: receipt.messageId, duplicate: true });
+  const jobs = await db.select().from(backgroundJobs).where(eq(backgroundJobs.jobType, "mail.send"));
+  expect(jobs).toHaveLength(1);
+  expect((await request("/inboxes/box-a/messages", json("POST", input))).status).toBe(400);
+  expect((await request("/inboxes/box-a/messages", { method: "POST", body: "{}" })).status).toBe(415);
+  const unsupported = await request("/inboxes/box-a/messages", { method: "DELETE" });
+  expect(unsupported.status).toBe(405);
+  expect(unsupported.headers.get("allow")).toContain("GET");
+});
+
+test("streams keyed attachment uploads and downloads and rejects mismatched content digests", async () => {
+  const draft = await (await request("/inboxes/box-a/drafts", json("POST", { subject: "Upload" }))).json() as { id: string };
+  const file = Buffer.from("Attachment with unicode ☃");
+  const digest = createHash("sha256").update(file).digest("base64");
+  const uploadPath = `/inboxes/box-a/drafts/${draft.id}/attachments?filename=report.txt`;
+  const upload = (key: string, datum: Buffer) => request(uploadPath, {
+    method: "POST", headers: { "content-type": "text/plain", "idempotency-key": key, "content-digest": `sha-256=:${digest}:` },
+    body: new Blob([Uint8Array.from(datum)]).stream(),
+  });
+  const invalid = await upload("wrong", Buffer.from("changed"));
+  expect(invalid.status).toBe(400);
+  const first = await upload("right", file);
+  expect(first.status).toBe(201);
+  const uploaded = await first.json() as { attachment: { id: string }; revision: number };
+  const replay = await upload("right", file);
+  expect(replay.headers.get("idempotency-replayed")).toBe("true");
+  expect(await replay.json()).toEqual(uploaded);
+  const fetched = await request(`/inboxes/box-a/attachments/${uploaded.attachment.id}`);
+  expect(fetched.status).toBe(200);
+  expect(fetched.headers.get("content-disposition")).toContain('filename="report.txt"');
+  expect(Buffer.from(await fetched.arrayBuffer())).toEqual(file);
+});
+
+test("returns a subscription secret once and keeps plaintext out of idempotency records", async () => {
+  const path = "/organizations/org-a/subscriptions";
+  const init = json("POST", {
+    inboxId: "box-a", eventTypes: ["message.received"], targetUrl: "https://receiver.example.com/webhook",
+    expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+  }, "subscription-once");
+  const first = await request(path, init);
+  expect(first.status).toBe(201);
+  const subscription = await first.json() as { id: string; signingSecret: string };
+  expect(subscription.signingSecret).toStartWith("whsec_");
+  const repeated = await request(path, init);
+  expect(repeated.status).toBe(409);
+  expect(await repeated.text()).not.toContain(subscription.signingSecret);
+  const [row] = await db.select().from(eventSubscriptions).where(eq(eventSubscriptions.id, subscription.id));
+  expect(row?.encryptedSigningSecret).not.toContain(subscription.signingSecret);
+  const cache = await db.select().from(apiIdempotency);
+  expect(JSON.stringify(cache)).not.toContain(subscription.signingSecret);
+  const list = await request(path);
+  expect(list.status).toBe(200);
+  expect(await list.text()).not.toContain("signingSecret");
+});
+
+test("search filters, message reads, and metrics use the existing tenant-scoped services", async () => {
+  await db.insert(threads).values([
+    { id: "thread-search-a", inboxId: "box-a", organizationId: "org-a", subject: "Transport search" },
+    { id: "thread-search-b", inboxId: "box-b", organizationId: "org-b", subject: "Transport search" },
+  ]);
+  await db.insert(messageTable).values([
+    { id: "search-a", inboxId: "box-a", organizationId: "org-a", threadId: "thread-search-a" },
+    { id: "search-b", inboxId: "box-b", organizationId: "org-b", threadId: "thread-search-b" },
+  ].map((values) => ({
+    ...values, fromAddress: "sender@example.net", subject: "Transport search",
+    textBody: "This contains the exact search keyword rutabaga.", htmlBody: "<script>ignored()</script>",
+    sanitizedHtml: "<p>rutabaga</p>", rawStorageKey: `fixture/${values.id}`, direction: "inbound" as const, status: "received" as const,
+  })));
+  const search = await request("/search?query=rutabaga&enhanced_search=false&limit=1");
+  expect(search.status).toBe(200);
+  expect(await search.json()).toMatchObject({ mode: "lexical", nextCursor: null, items: [{ id: "search-a" }] });
+  const detail = await request("/inboxes/box-a/messages/search-a");
+  expect(detail.status).toBe(200);
+  const payload = await detail.text();
+  expect(payload).toContain("sanitizedHtml");
+  expect(payload).not.toContain("rawStorageKey");
+  expect(payload).not.toContain("<script>");
+  expect((await request("/organizations/org-a/metrics/overview")).status).toBe(200);
+  expect((await request("/organizations/org-a/metrics/timeseries")).status).toBe(200);
+  expect((await request("/organizations/org-a/metrics/breakdowns")).status).toBe(200);
+  expect((await request("/organizations/org-b/metrics/overview")).status).toBe(403);
+});
+
+test("schedules a draft from ISO input and reuses the durable receipt on retry", async () => {
+  const create = await request("/inboxes/box-a/drafts", json("POST", {
+    subject: "Scheduled", textBody: "Send later", recipients: [{ kind: "to", email: "recipient@example.net" }],
+  }));
+  expect(create.status).toBe(201);
+  const draft = await create.json() as { id: string; revision: number };
+  const init = json("POST", { revision: draft.revision, scheduledAt: new Date(Date.now() + 60_000).toISOString() }, "schedule-once");
+  const path = `/inboxes/box-a/drafts/${draft.id}/schedule`;
+  const first = await request(path, init);
+  expect(first.status).toBe(202);
+  const receipt = await first.json() as { messageId: string; scheduledId: string };
+  expect(receipt.scheduledId).toBeString();
+  const duplicate = await request(path, init);
+  expect(duplicate.status).toBe(202);
+  expect(await duplicate.json()).toMatchObject({ ...receipt, duplicate: true });
+  const cancelled = await request(`/inboxes/box-a/schedules/${receipt.scheduledId}`, { method: "DELETE" });
+  expect(cancelled.status).toBe(200);
+  expect(await cancelled.json()).toMatchObject({ status: "cancelled" });
+});
+
+test("generates only the public routes in OpenAPI 3.1 and serves the pinned Scalar reference", async () => {
+  const spec = getOpenApiDocument();
+  expect(spec.openapi).toBe("3.1.0");
+  expect(spec.servers).toEqual([{ url: "/api/v1" }]);
+  expect(spec.paths?.["/inboxes/{inboxId}/messages"]?.post?.security).toEqual([{ ApiKey: [] }, { OAuthBearer: [] }]);
+  expect(spec.paths?.["/search"]?.get).toBeDefined();
+  expect(spec.paths?.["/api/auth"]).toBeUndefined();
+  expect(spec.paths?.["/mcp"]).toBeUndefined();
+  const scalar = renderApiReference();
+  expect(scalar.headers.get("content-security-policy")).toContain("connect-src 'self'");
+  const html = await scalar.text();
+  expect(html).toContain("@scalar/api-reference@1.86.1/esm.js");
+  expect(html).toContain("/api/openapi.json");
+  expect(html).toContain("telemetry: false");
+});

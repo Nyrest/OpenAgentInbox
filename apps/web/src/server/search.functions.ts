@@ -1,0 +1,41 @@
+import { aiProviderInputSchema, searchQuerySchema } from '@openagentinbox/core'
+import { createServerFn } from '@tanstack/react-start'
+import { z } from 'zod'
+import { requireWebSession } from './session.server'
+
+export const searchMessages = createServerFn().validator(searchQuerySchema).handler(async ({ data }) => {
+  const { actor, search } = await requireWebSession()
+  return search.search(actor, data)
+})
+
+export const listAIProviders = createServerFn().handler(async () => {
+  const { actor, search } = await requireWebSession()
+  return search.listAIProviders(actor)
+})
+
+export const saveAIProvider = createServerFn({ method: 'POST' }).validator(aiProviderInputSchema).handler(async ({ data }) => {
+  const { actor, search } = await requireWebSession()
+  return search.saveAIProvider(actor, data)
+})
+
+export const testAIProvider = createServerFn({ method: 'POST' }).validator(aiProviderInputSchema).handler(async ({ data }) => {
+  const { actor, search } = await requireWebSession()
+  return search.testAIProvider(actor, data)
+})
+
+export const removeAIProvider = createServerFn({ method: 'POST' })
+  .validator(z.strictObject({ configId: z.string().min(1).max(128) }))
+  .handler(async ({ data }) => {
+    const { actor, search } = await requireWebSession()
+    return search.removeAIProvider(actor, data.configId)
+  })
+
+export const getSearchIndexStatus = createServerFn().handler(async () => {
+  const { actor, search } = await requireWebSession()
+  return search.getStatus(actor)
+})
+
+export const reindexMail = createServerFn({ method: 'POST' }).handler(async () => {
+  const { actor, search } = await requireWebSession()
+  return search.reindex(actor)
+})

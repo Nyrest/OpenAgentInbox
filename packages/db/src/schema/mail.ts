@@ -181,11 +181,13 @@ export const messageEmbeddings = pgTable("message_embeddings", {
   messageId: text("message_id").notNull().references(() => messages.id, { onDelete: "cascade" }),
   aiProviderConfigId: text("ai_provider_config_id").notNull().references(() => aiProviderConfigs.id, { onDelete: "cascade" }),
   model: text("model").notNull(),
+  sourceRevision: integer("source_revision").notNull().default(0),
   chunkIndex: integer("chunk_index").notNull().default(0),
   // The optional extension migration adds the generated vector projection.
   embedding: real("embedding").array().notNull(),
   createdAt: createdAt(),
 }, (table) => [
   unique("message_embedding_chunk_unique").on(table.messageId, table.aiProviderConfigId, table.model, table.chunkIndex),
+  index("message_embedding_config_messages_idx").on(table.aiProviderConfigId, table.messageId, table.chunkIndex),
   check("message_embedding_chunk_check", sql`${table.chunkIndex} >= 0 and cardinality(${table.embedding}) > 0`),
 ]);

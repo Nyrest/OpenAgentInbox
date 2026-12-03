@@ -64,7 +64,17 @@ Self-service email signup defaults to disabled. Set `AUTH_ALLOW_SIGNUP=true` if 
 
 Optional provider settings supplied in the environment take precedence over stored settings and lock matching fields. Use `INBOUND_PROVIDER`, `OUTBOUND_PROVIDER`, `EMBEDDING_PROVIDER`, and `RERANKER_PROVIDER` to select an explicit driver when more than one driver is configured. The [environment example](../.env.example) includes SMTP, IMAP, embedding, and reranker inputs. Fully configured environment steps are marked complete. Connection tests require a registered provider verification hook.
 
+Enhanced search activates when a platform administrator saves and enables an embedding model. The runtime applies `EMBEDDING_*` and `RERANKER_*` overrides to saved search configurations. `EMBEDDING_DIMENSIONS` can override the saved dimensions. Set the corresponding `*_BASE_URL` when supplying an API key through the environment. An embedding model, endpoint, or dimension change triggers a new index build.
+
 Organization invitations can be created and redeemed by a session with a verified matching email address. Invitation delivery and an email-verification sender will be connected to the mail engine in a later stage. The OAuth provider can issue and verify PKCE access tokens for provisioned clients. The login and consent routes are scaffolds for the later browser experience.
+
+## Public API, MCP, and webhooks
+
+The public REST API is at `/api/v1`. Use an organization key with `X-API-Key` or `Authorization: Bearer` for a key with the `oai_` prefix. OAuth clients use S256 PKCE and request the exact resource URL, such as `https://inbox.example.com/api/v1` or `https://inbox.example.com/mcp`. Register that resource for the client. Configure `BETTER_AUTH_URL` as the external origin so discovery and token audiences match the deployed endpoints. The MCP endpoint uses stateless Streamable HTTP with JSON responses and accepts event tool calls with slash or underscore names.
+
+The OpenAPI 3.1 document is at `/api/openapi.json`. The browser loading `/api/docs` needs access to jsDelivr for the pinned Scalar module. REST idempotency records expire after 24 hours. Attachment uploads using `Idempotency-Key` also require a SHA-256 `Content-Digest` header. The transport applies its per-credential rate limit within each web process.
+
+Webhook destinations must resolve to public addresses. The worker revalidates and pins the destination at connection time, signs metadata with Standard Webhooks, and retries transient delivery failures. Consumers can deduplicate on `webhook-id` and retrieve message bodies and attachments with an authorized API or MCP request.
 
 ## Development checks
 
@@ -73,6 +83,7 @@ bun install --frozen-lockfile
 bun run typecheck
 bun test
 bun run i18n:check
+bun run skills:check
 bun run build
 docker compose --env-file .env.example config --no-env-resolution --quiet
 ```

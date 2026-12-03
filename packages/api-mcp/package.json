@@ -1,0 +1,27 @@
+{
+  "name": "@openagentinbox/api-mcp",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./auth": "./src/auth.ts",
+    "./mcp": "./src/mcp.ts",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@asteasolutions/zod-to-openapi": "9.1.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@openagentinbox/core": "workspace:*",
+    "@openagentinbox/db": "workspace:*",
+    "@openagentinbox/shared": "workspace:*",
+    "drizzle-orm": "0.45.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.1",
+    "@openagentinbox/storage": "workspace:*"
+  }
+}

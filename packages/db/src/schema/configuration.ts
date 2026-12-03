@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { boolean, check, index, jsonb, pgEnum, pgTable, text, unique, uniqueIndex } from "drizzle-orm/pg-core";
+import { boolean, check, index, integer, jsonb, pgEnum, pgTable, text, unique, uniqueIndex } from "drizzle-orm/pg-core";
 import { organization } from "./auth";
 import { createdAt, entityId, time, updatedAt, type JsonObject } from "./common";
 
@@ -74,8 +74,13 @@ export const aiProviderConfigs = pgTable("ai_provider_configs", {
   driver: text("driver").notNull(),
   model: text("model").notNull(),
   endpoint: text("endpoint").notNull(),
+  dimensions: integer("dimensions"),
   encryptedConfig: jsonb("encrypted_config").$type<{ encrypted: string }>().notNull(),
   enabled: boolean("enabled").default(false).notNull(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
-}, (table) => [uniqueIndex("ai_provider_enabled_kind_unique").on(table.kind).where(sql`${table.enabled}`)]);
+}, (table) => [
+  uniqueIndex("ai_provider_enabled_kind_unique").on(table.kind).where(sql`${table.enabled}`),
+  check("ai_provider_dimensions_check", sql`${table.dimensions} is null or
+    (${table.kind} = 'embedding' and ${table.dimensions} between 1 and 4096)`),
+]);

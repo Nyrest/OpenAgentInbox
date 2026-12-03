@@ -1,12 +1,14 @@
 import { draftAttachmentSchema, type AttachmentService, type AuthzService, type ProviderIngressService } from '@openagentinbox/core'
 import { WebhookVerificationError } from '@openagentinbox/providers'
-import { AppError, NotFoundError, ValidationError } from '@openagentinbox/shared'
+import { AppError, NotFoundError, RateLimitedError, UnauthorizedError, ValidationError, type ActorContext } from '@openagentinbox/shared'
 import { getWebRuntime } from './runtime.server'
 
 function endpointError(error: unknown, event: string, fallbackStatus = 500): Response {
   if (error instanceof AppError) {
     const safe = error.status === 403 ? new NotFoundError() : error
-    return Response.json(safe.toEnvelope(), { status: safe.status, headers: { 'Cache-Control': 'no-store' } })
+    const headers = new Headers({ 'Cache-Control': 'no-store' })
+    if (safe instanceof RateLimitedError) headers.set('Retry-After', String(safe.retryAfter))
+    return Response.json(safe.toEnvelope(), { status: safe.status, headers })
   }
   console.error(JSON.stringify({ event }))
   return Response.json({ error: { code: 'internal_error', message: 'Request failed' } }, {
@@ -38,17 +40,23 @@ function attachmentDisposition(filename: string | null, inline: boolean) {
   return `${inline ? 'inline' : 'attachment'}; filename="${ascii}"; filename*=UTF-8''${encoded}`
 }
 
+function verifyAttachmentAudience(actor: ActorContext, origin: string) {
+  if (actor.credential === 'oauth' && !actor.audiences?.includes(origin)) throw new UnauthorizedError()
+}
+
 export async function downloadAttachment(
   { request, params }: { request: Request; params: { attachmentId: string } },
   getServices: () => Promise<{
+    auth: { options: { baseURL?: unknown } }
     authz: Pick<AuthzService, 'authenticate'>
     attachments: Pick<AttachmentService, 'download'>
   }> = getWebRuntime,
 ) {
   try {
     if (params.attachmentId.length > 128) throw new NotFoundError()
-    const { authz, attachments } = await getServices()
+    const { auth, authz, attachments } = await getServices()
     const actor = await authz.authenticate(request.headers)
+    verifyAttachmentAudience(actor, String(auth.options.baseURL))
     const result = await attachments.download(actor, { attachmentId: params.attachmentId })
     const inline = result.inline && new URL(request.url).searchParams.get('inline') === '1'
     return new Response(result.body, {
@@ -76,6 +84,7 @@ export async function uploadAttachment({ request }: { request: Request }) {
       throw new AppError('forbidden', 'Permission denied', 403)
     }
     const actor = await authz.authenticate(request.headers)
+    verifyAttachmentAudience(actor, String(auth.options.baseURL))
     const params = new URL(request.url).searchParams
     const data = draftAttachmentSchema.safeParse({
       inboxId: params.get('inboxId'), draftId: params.get('draftId'), filename: params.get('filename'),

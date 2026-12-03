@@ -15,7 +15,7 @@ import { and, eq } from "drizzle-orm";
 type SessionIdentity = { userId: string; credentialId?: string };
 type CredentialGrants = { scopes: Scope[]; inboxIds?: string[]; credentialId?: string };
 type ApiKeyIdentity = CredentialGrants & { userId?: string | null; organizationId: string };
-type OAuthIdentity = CredentialGrants & { userId: string; organizationId?: string };
+type OAuthIdentity = CredentialGrants & { userId: string; organizationId?: string; audiences?: string[] };
 
 export interface AuthVerifier {
   verifySession(headers: Headers): Promise<SessionIdentity | null>;
@@ -32,6 +32,9 @@ const inboxScopes: Record<InboxPermission, Scope> = {
   send: "messages:send",
   manage: "inboxes:manage",
 };
+const organizationKeyManagementScopes = new Set<Scope>([
+  "inboxes:manage", "domains:manage", "providers:manage", "events:manage",
+]);
 
 export class AuthzService {
   constructor(
@@ -114,7 +117,10 @@ export class AuthzService {
   ): Promise<OrganizationAccess> {
     this.requireScope(actor, scope);
     if (actor.inboxIds !== undefined) throw new ForbiddenError();
-    return this.organizationAccess(actor, organizationId, roles, db);
+    // An organization-owned key receives its authority from the explicit scope granted by an owner or admin.
+    const scopedServiceAccount = actor.credential === "apiKey" && !actor.userId &&
+      roles?.includes("admin") && organizationKeyManagementScopes.has(scope);
+    return this.organizationAccess(actor, organizationId, scopedServiceAccount ? undefined : roles, db);
   }
 
   private async organizationAccess(

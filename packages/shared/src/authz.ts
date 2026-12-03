@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export const API_KEY_PREFIX = "oai_";
+
 export const orgRoleSchema = z.enum(["owner", "admin", "member", "viewer"]);
 export const inboxPermissionSchema = z.enum(["read", "send", "manage"]);
 export const scopeSchema = z.enum([
@@ -17,6 +19,7 @@ export const actorContextSchema = z.object({
   userId: z.string().min(1).nullable(),
   organizationId: z.string().min(1).optional(),
   inboxIds: z.array(z.string().min(1)).optional(),
+  audiences: z.array(z.string().min(1)).optional(),
   scopes: z.array(scopeSchema),
   credentialId: z.string().min(1).optional(),
 });

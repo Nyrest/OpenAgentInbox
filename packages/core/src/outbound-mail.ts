@@ -218,8 +218,8 @@ export async function queueOutbound(
         });
       }
       await tx.insert(outboxEvents).values({
-        organizationId: inbox.organizationId, inboxId: inbox.id, eventType: scheduledId ? "message.scheduled" : "message.queued",
-        metadata: { messageId: id, threadId, ...(scheduledId ? { scheduledId } : {}) },
+        organizationId: inbox.organizationId, inboxId: inbox.id, eventType: scheduledId ? "draft.scheduled" : "message.queued",
+        metadata: { messageId: id, threadId, ...(scheduledId ? { scheduledId } : {}), ...(mail.draft ? { draftId: mail.draft.id } : {}) },
       });
       return { messageId: id, jobId, scheduledId, duplicate: false };
     });
@@ -321,7 +321,8 @@ async function completeSubmission(
       eq(deliveryEvents.providerMessageId, updated.providerMessageId), sql`${deliveryEvents.outboundAttemptId} is null`,
     )).returning({ id: deliveryEvents.id, status: deliveryEvents.status }) : [];
     if (linked.length) await tx.insert(outboxEvents).values(linked.map((event) => ({
-      organizationId: message.organizationId, inboxId: message.inboxId, eventType: `delivery.${event.status}`,
+      organizationId: message.organizationId, inboxId: message.inboxId,
+      eventType: ["delivered", "bounced", "complained"].includes(event.status) ? `message.${event.status}` : `delivery.${event.status}`,
       metadata: { messageId: message.id, deliveryEventIds: [event.id] },
     })));
   }
@@ -333,7 +334,8 @@ async function completeSubmission(
       .where(and(eq(scheduledMessages.id, scheduledId), eq(scheduledMessages.messageId, message.id)));
   }
   await tx.insert(outboxEvents).values({
-    organizationId: message.organizationId, inboxId: message.inboxId, eventType: `submission.${outcome.status}`,
+    organizationId: message.organizationId, inboxId: message.inboxId,
+    eventType: outcome.status === "accepted" ? "message.sent" : `submission.${outcome.status}`,
     metadata: { messageId: message.id, attemptId: attempt.id, status: outcome.status },
   });
 }
@@ -500,7 +502,8 @@ export async function recordDeliveryEvents(context: MailContext, connectionId: s
         providerEventId: event.id, providerEventType: event.type, recipientAddress, status: event.status, occurredAt: event.occurredAt,
       }))).onConflictDoNothing().returning({ id: deliveryEvents.id });
       if (inserted.length && attempt) await tx.insert(outboxEvents).values({
-        organizationId: connection.organizationId, inboxId: attempt.inboxId, eventType: `delivery.${event.status}`,
+        organizationId: connection.organizationId, inboxId: attempt.inboxId,
+        eventType: ["delivered", "bounced", "complained"].includes(event.status) ? `message.${event.status}` : `delivery.${event.status}`,
         metadata: { messageId: attempt.messageId, deliveryEventIds: inserted.map(({ id }) => id) },
       });
     });

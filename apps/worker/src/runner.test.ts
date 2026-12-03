@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
+import { SEARCH_BACKFILL_JOB, SEARCH_INDEX_JOB, WEBHOOK_DELIVERY_JOB } from "@openagentinbox/core";
 import {
-  backgroundJobs, claimBackgroundJob, createDbClient, inboxes, organization, providerConnections, runMigrations,
+  backgroundJobs, claimBackgroundJob, createDbClient, failBackgroundJob, inboxes, organization, providerConnections, runMigrations,
 } from "@openagentinbox/db";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { handleClaim, retryBackoff } from "./runner";
 import { ensureMailboxJobs } from "./mailbox-jobs";
+import { ensurePlatformJobs, WEBHOOK_DISPATCH_JOB } from "./platform-jobs";
 
 const { db, close } = createDbClient({ pglite: new PGlite() });
 beforeAll(async () => runMigrations(db));
@@ -56,4 +58,41 @@ test("discovers active mailbox assignments once and resumes completed assignment
   await ensureMailboxJobs(db);
   expect((await tenantJobs()).map(({ status }) => status)).toEqual(["pending", "pending"]);
   expect(await db.select().from(backgroundJobs).where(eq(backgroundJobs.jobType, "metrics_reconcile"))).toHaveLength(1);
+});
+
+test("restarts only failed platform dispatch and backfill jobs after the cooldown", async () => {
+  const recurringTypes = [WEBHOOK_DISPATCH_JOB, SEARCH_BACKFILL_JOB];
+  const individualTypes = [WEBHOOK_DELIVERY_JOB, SEARCH_INDEX_JOB];
+  const read = (jobTypes: string[]) => db.select().from(backgroundJobs).where(inArray(backgroundJobs.jobType, jobTypes))
+    .orderBy(backgroundJobs.jobType);
+  await ensurePlatformJobs(db);
+  const recurring = await read(recurringTypes);
+  expect(recurring).toHaveLength(2);
+  await db.update(backgroundJobs).set({ maxAttempts: 1 }).where(inArray(backgroundJobs.jobType, recurringTypes));
+
+  for (const jobType of recurringTypes) {
+    const claim = await claimBackgroundJob(db, { jobTypes: [jobType], workerId: "runner", leaseMs: 60_000 });
+    if (!claim?.lockToken) throw new Error("Missing platform claim");
+    await ensurePlatformJobs(db);
+    const [running] = await read([jobType]);
+    expect(running).toMatchObject({ status: "running", attempts: 1, lockToken: claim.lockToken });
+    expect(await failBackgroundJob(db, claim.id, claim.lockToken, { retryAt: new Date(0), safeError: "Fixture failure" })).toBe(true);
+  }
+
+  const expired = new Date(Date.now() - 5 * 60_000);
+  await db.insert(backgroundJobs).values(individualTypes.map((jobType) => ({
+    jobType, idempotencyKey: "individual", payload: {}, status: "failed" as const, attempts: 5, updatedAt: expired,
+  })));
+  await ensurePlatformJobs(db);
+  expect((await read(recurringTypes)).map(({ status }) => status)).toEqual(["failed", "failed"]);
+
+  await db.update(backgroundJobs).set({ updatedAt: expired }).where(inArray(backgroundJobs.jobType, recurringTypes));
+  await Promise.all([ensurePlatformJobs(db), ensurePlatformJobs(db)]);
+  const restarted = await read(recurringTypes);
+  expect(restarted.map(({ id }) => id)).toEqual(recurring.map(({ id }) => id));
+  expect(restarted.map(({ status, attempts, lastError }) => ({ status, attempts, lastError }))).toEqual([
+    { status: "pending", attempts: 0, lastError: null },
+    { status: "pending", attempts: 0, lastError: null },
+  ]);
+  expect((await read(individualTypes)).map(({ status }) => status)).toEqual(["failed", "failed"]);
 });

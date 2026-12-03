@@ -1,10 +1,11 @@
 import type { AuthVerifier } from '@openagentinbox/core'
-import { scopeSchema } from '@openagentinbox/shared'
+import { RateLimitedError, scopeSchema } from '@openagentinbox/shared'
 import { z } from 'zod'
 import type { Auth } from './auth'
 import { API_KEY_CONFIG_ID, API_KEY_PERMISSIONS_NAMESPACE } from './auth-constants'
 
 const inboxRestriction = z.object({ inboxIds: z.array(z.string().min(1)).optional() })
+const limitDetails = z.object({ details: z.object({ tryAgainIn: z.number().nonnegative() }) })
 
 export function createCredentialVerifier(auth: Auth): AuthVerifier {
   return {
@@ -16,6 +17,10 @@ export function createCredentialVerifier(auth: Auth): AuthVerifier {
     },
     async verifyApiKey(key) {
       const result = await auth.api.verifyApiKey({ body: { key, configId: API_KEY_CONFIG_ID } })
+      if (result.error?.code === 'RATE_LIMITED') {
+        const limit = limitDetails.safeParse(result.error)
+        throw new RateLimitedError(limit.success ? Math.max(1, Math.ceil(limit.data.details.tryAgainIn / 1000)) : 60)
+      }
       if (!result.valid || !result.key || result.key.configId !== API_KEY_CONFIG_ID) return null
 
       const metadata = inboxRestriction.safeParse(result.key.metadata ?? {})
@@ -34,8 +39,10 @@ export function createCredentialVerifier(auth: Auth): AuthVerifier {
       const payload = await auth.api.verifyOpenAgentAccessToken({ body: { token } })
       if (!payload?.sub) return null
       const scopes = typeof payload.scope === 'string' ? payload.scope.split(' ') : []
+      const audiences = Array.isArray(payload.aud) ? payload.aud : typeof payload.aud === 'string' ? [payload.aud] : []
       return {
         userId: payload.sub,
+        audiences,
         scopes: scopes.flatMap((scope) => {
           const result = scopeSchema.safeParse(scope)
           return result.success ? [result.data] : []

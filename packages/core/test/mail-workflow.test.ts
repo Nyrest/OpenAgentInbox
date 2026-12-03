@@ -220,7 +220,7 @@ test("correlates an early delivery callback once and avoids a second submission 
   const [linked] = await db.select().from(deliveryEvents).where(eq(deliveryEvents.providerEventId, callback.id));
   expect(linked?.outboundAttemptId).toBe(attempt!.id);
   expect(attempt?.status).toBe("accepted");
-  const published = await db.select().from(outboxEvents).where(eq(outboxEvents.eventType, "delivery.delivered"));
+  const published = await db.select().from(outboxEvents).where(eq(outboxEvents.eventType, "message.delivered"));
   expect(published.filter(({ metadata }) => metadata.messageId === queued.messageId)).toHaveLength(1);
 });
 
