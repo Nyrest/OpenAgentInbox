@@ -271,6 +271,11 @@ export class MetricsService {
           max(source_updated_at) as source_updated_at
         from recipient_states group by kind, key
       ),
+      active_schedules as (
+        select s.inbox_id, s.message_id, s.created_at, s.updated_at, visible.domain_id, visible.outbound_provider_id
+        from scheduled_messages s inner join visible on visible.id = s.inbox_id
+        where s.status = 'scheduled'
+      ),
       other_activity as (
         select visible.id as inbox_id, visible.domain_id,
           case when m.direction = 'outbound' then visible.outbound_provider_id else m.inbound_provider_connection_id end as provider_id,
@@ -278,12 +283,14 @@ export class MetricsService {
           m.direction = 'inbound' as inbound, (m.status in ('queued', 'sending')) as queued, false as scheduled
         from messages m inner join visible on visible.id = m.inbox_id
         where m.message_at >= ${from}::timestamptz and m.message_at < ${to}::timestamptz
-          and (m.direction = 'inbound' or m.status in ('queued', 'sending'))
+          and (m.direction = 'inbound' or (m.status in ('queued', 'sending') and not exists (
+            select 1 from active_schedules s where s.inbox_id = m.inbox_id and s.message_id = m.id
+          )))
         union all
-        select visible.id, visible.domain_id, visible.outbound_provider_id, s.scheduled_at, s.updated_at,
+        select s.inbox_id, s.domain_id, s.outbound_provider_id, s.created_at, s.updated_at,
           false, false, true
-        from scheduled_messages s inner join visible on visible.id = s.inbox_id
-        where s.scheduled_at >= ${from}::timestamptz and s.scheduled_at < ${to}::timestamptz and s.status = 'scheduled'
+        from active_schedules s
+        where s.created_at >= ${from}::timestamptz and s.created_at < ${to}::timestamptz
       ),
       other_counts as (
         select g.kind, g.key, count(*) filter (where o.inbound)::int as inbound,

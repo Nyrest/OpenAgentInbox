@@ -80,9 +80,10 @@ export const uploadDraftAttachment = createServerFn({ method: 'POST' })
     const { actor, attachments } = await requireWebSession()
     const file = data.get('file')
     if (!(file instanceof File)) throw new ValidationError('Attachment file is required')
+    const contentType = file.type.split(';', 1)[0]?.trim() || 'application/octet-stream'
     const input = draftAttachmentSchema.safeParse({
       inboxId: data.get('inboxId'), draftId: data.get('draftId'), filename: file.name,
-      contentType: file.type || 'application/octet-stream', contentId: data.get('contentId') ?? undefined,
+      contentType, contentId: data.get('contentId') ?? undefined,
     })
     if (!input.success) throw new ValidationError('Invalid attachment upload')
     return attachments.uploadDraft(actor, input.data, file.stream())

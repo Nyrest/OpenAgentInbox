@@ -1,7 +1,7 @@
 import { formatDate, formatNumber, formatTime } from '@openagentinbox/i18n'
 import { useHotkey } from '@tanstack/react-hotkeys'
 import { useDebouncedValue } from '@tanstack/react-pacer'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
@@ -101,6 +101,24 @@ type ListRow = {
   snippet?: string
 }
 
+function LoadMore({ query }: { query: {
+  hasNextPage: boolean
+  isFetching: boolean
+  isFetchingNextPage: boolean
+  isFetchNextPageError: boolean
+  fetchNextPage: () => Promise<unknown>
+} }) {
+  const { t } = useTranslation()
+  if (!query.hasNextPage) return null
+  return (
+    <div className="flex justify-center px-4 py-3">
+      <Button variant="outline" size="sm" disabled={query.isFetching} onClick={() => void query.fetchNextPage()}>
+        {query.isFetchingNextPage ? t('common.loading') : query.isFetchNextPageError ? t('common.retry') : t('inbox.loadMore')}
+      </Button>
+    </div>
+  )
+}
+
 function UnifiedInboxPage() {
   const { t } = useTranslation()
   const { notify } = useToast()
@@ -159,10 +177,14 @@ function UnifiedInboxPage() {
 
   const effectiveInboxId = selectedInboxId === 'all' ? undefined : selectedInboxId
 
-  const messagesQuery = useQuery({
+  const isDraftView = view === 'drafts' || view === 'scheduled'
+  const isSearching = !isDraftView && Boolean(debouncedQuery)
+
+  const messagesQuery = useInfiniteQuery({
     queryKey: ['messages', effectiveInboxId, view],
-    enabled: view !== 'drafts' && view !== 'scheduled' && !debouncedQuery,
-    queryFn: () =>
+    enabled: !isDraftView && !isSearching,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
       listMessages({
         data: {
           inboxId: effectiveInboxId,
@@ -170,40 +192,53 @@ function UnifiedInboxPage() {
           starred: view === 'starred' ? true : undefined,
           archived: view === 'archived' ? true : undefined,
           limit: 50,
+          cursor: pageParam,
         },
       }),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
   })
 
-  const searchQuery = useQuery({
+  const searchQuery = useInfiniteQuery({
     queryKey: ['search', organizationId, effectiveInboxId, debouncedQuery],
-    enabled: Boolean(debouncedQuery),
-    queryFn: () =>
+    enabled: isSearching,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
       searchMessages({
         data: {
           query: debouncedQuery,
           inboxId: effectiveInboxId,
           organizationId: organizationId ?? undefined,
           limit: 50,
+          cursor: pageParam,
         },
       }),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
   })
-  const searchFallbackReason = searchQuery.data?.mode === 'lexical' ? searchQuery.data.degradedReason : null
+  const firstSearchPage = searchQuery.data?.pages[0]
+  const searchFallbackReason = firstSearchPage?.mode === 'lexical' ? firstSearchPage.degradedReason : null
+  const messageListQuery = isSearching ? searchQuery : messagesQuery
 
-  const draftsQuery = useQuery({
+  const draftsQuery = useInfiniteQuery({
     queryKey: ['drafts', effectiveInboxId],
     enabled: view === 'drafts' && Boolean(effectiveInboxId),
-    queryFn: () => listDrafts({ data: { inboxId: effectiveInboxId!, limit: 50 } }),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => listDrafts({ data: { inboxId: effectiveInboxId!, limit: 50, cursor: pageParam } }),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
   })
 
-  const scheduledQuery = useQuery({
+  const scheduledQuery = useInfiniteQuery({
     queryKey: ['scheduled', effectiveInboxId],
     enabled: view === 'scheduled' && Boolean(effectiveInboxId),
-    queryFn: () => listScheduledMessages({ data: { inboxId: effectiveInboxId!, limit: 50 } }),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => listScheduledMessages({ data: { inboxId: effectiveInboxId!, limit: 50, cursor: pageParam } }),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
   })
+  const draftItems = draftsQuery.data?.pages.flatMap((page) => page.items) ?? []
+  const scheduledItems = scheduledQuery.data?.pages.flatMap((page) => page.items) ?? []
 
   const rows: ListRow[] = useMemo(() => {
-    if (debouncedQuery) {
-      return (searchQuery.data?.items ?? []).map((hit) => ({
+    if (isSearching) {
+      return (searchQuery.data?.pages.flatMap((page) => page.items) ?? []).map((hit) => ({
         id: hit.id,
         inboxId: hit.inboxId,
         threadId: hit.threadId,
@@ -216,8 +251,8 @@ function UnifiedInboxPage() {
         readAt: hit.messageAt,
       }))
     }
-    return messagesQuery.data?.items ?? []
-  }, [debouncedQuery, searchQuery.data, messagesQuery.data])
+    return messagesQuery.data?.pages.flatMap((page) => page.items) ?? []
+  }, [isSearching, searchQuery.data, messagesQuery.data])
 
   const detailQuery = useQuery({
     queryKey: ['message', selectedLocator?.inboxId, selectedLocator?.messageId],
@@ -371,6 +406,7 @@ function UnifiedInboxPage() {
         bcc: byKind('bcc'),
         textBody: draft.textBody ?? '',
         htmlBody: draft.htmlBody ?? '',
+        attachments: draft.attachments,
       })
       setComposeOpen(true)
     } catch {
@@ -505,7 +541,7 @@ function UnifiedInboxPage() {
           })}
         </div>
 
-        {debouncedQuery && searchFallbackReason && searchFallbackReason !== 'embedding_not_configured' && (
+        {isSearching && searchFallbackReason && searchFallbackReason !== 'embedding_not_configured' && (
           <Alert variant="warning" className="py-2">
             <AlertDescription>
               {t('inbox.searchDegraded', {
@@ -517,16 +553,16 @@ function UnifiedInboxPage() {
       </div>
 
       {/* Main Split Pane */}
-      {view === 'drafts' || view === 'scheduled' ? (
+      {isDraftView ? (
         <div className="flex-1 overflow-y-auto p-4 sm:p-6">
           {!effectiveInboxId ? (
             <EmptyState icon={InboxIcon} tone="indigo" title={t('inbox.selectInboxFirst')} />
           ) : view === 'drafts' ? (
-            (draftsQuery.data?.items.length ?? 0) === 0 ? (
+            draftItems.length === 0 ? (
               <EmptyState icon={FileEdit} tone="cyan" title={t('inbox.noDrafts')} />
             ) : (
               <div className="space-y-2 max-w-3xl">
-                {draftsQuery.data!.items.map((draft) => (
+                {draftItems.map((draft) => (
                   <div key={draft.id} className="card-interactive flex items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3">
                     <div className="min-w-0">
                       <p className="text-sm font-semibold truncate">{draft.subject || t('inbox.noSubject')}</p>
@@ -552,13 +588,14 @@ function UnifiedInboxPage() {
                     </div>
                   </div>
                 ))}
+                <LoadMore query={draftsQuery} />
               </div>
             )
-          ) : (scheduledQuery.data?.items.length ?? 0) === 0 ? (
+          ) : scheduledItems.length === 0 ? (
             <EmptyState icon={Clock} tone="violet" title={t('inbox.noScheduled')} />
           ) : (
             <div className="space-y-2 max-w-3xl">
-              {scheduledQuery.data!.items.map((item) => {
+              {scheduledItems.map((item) => {
                 const when = new Date(item.scheduledAt)
                 return (
                   <div key={item.id} className="card-elevated flex items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3">
@@ -586,6 +623,7 @@ function UnifiedInboxPage() {
                   </div>
                 )
               })}
+              <LoadMore query={scheduledQuery} />
             </div>
           )}
         </div>
@@ -596,7 +634,7 @@ function UnifiedInboxPage() {
             ref={listScrollRef}
             className={`lg:col-span-5 xl:col-span-4 border-r border-border/80 bg-card/35 overflow-y-auto ${selectedLocator ? 'hidden lg:block' : 'block'}`}
           >
-            {messagesQuery.isLoading || searchQuery.isLoading ? (
+            {messageListQuery.isLoading ? (
               <div className="p-3 space-y-2.5">
                 <Skeleton className="h-18 w-full rounded-xl" />
                 <Skeleton className="h-18 w-full rounded-xl" />
@@ -664,6 +702,7 @@ function UnifiedInboxPage() {
                 })}
               </div>
             )}
+            <LoadMore query={messageListQuery} />
           </div>
 
           {/* Detail & Thread Reader */}

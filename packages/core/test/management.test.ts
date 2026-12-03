@@ -263,6 +263,7 @@ test("metrics distinguish recipients, attempts, provider acceptance and known ou
     { ...base, id: "send-tracked", rawStorageKey: "metrics/tracked.eml", status: "sent", direction: "outbound", messageAt: now },
     { ...base, id: "send-smtp", rawStorageKey: "metrics/smtp.eml", status: "sent", direction: "outbound", messageAt: now },
     { ...base, id: "queued", rawStorageKey: "metrics/queued.eml", status: "queued", direction: "outbound", messageAt: now },
+    { ...base, id: "scheduled", rawStorageKey: "metrics/scheduled.eml", status: "queued", direction: "outbound", messageAt: now },
     { ...base, id: "received", rawStorageKey: "metrics/received.eml", status: "received", direction: "inbound", messageAt: now,
       inboundProviderConnectionId: "metrics-imap" },
     { ...base, id: "prior", rawStorageKey: "metrics/prior.eml", status: "sent", direction: "outbound", messageAt: prior },
@@ -297,7 +298,8 @@ test("metrics distinguish recipients, attempts, provider acceptance and known ou
   ]);
   await db.insert(drafts).values({ id: "scheduled-draft", inboxId: "metrics-inbox", subject: "Scheduled" });
   await db.insert(scheduledMessages).values({
-    inboxId: "metrics-inbox", draftId: "scheduled-draft", idempotencyKey: "scheduled", scheduledAt: now,
+    inboxId: "metrics-inbox", draftId: "scheduled-draft", messageId: "scheduled", idempotencyKey: "scheduled",
+    createdAt: now, scheduledAt: new Date("2026-03-08T02:10:00Z"),
   });
   const service = new MetricsService(db, authz);
   expect(await service.reconcile()).toBe(1);
@@ -316,6 +318,8 @@ test("metrics distinguish recipients, attempts, provider acceptance and known ou
   expect(breakdowns.domain[0]?.id).toBe("metrics-domain");
   expect(breakdowns.provider.find(({ id }) => id === "metrics-imap")?.totals.inboundCount).toBe(1);
   expect(breakdowns.provider.find(({ id }) => id === "metrics-smtp")?.totals.deliveryRate).toBeNull();
+  const includesDueTime = await service.overview(owner, "org-a", { ...query, to: "2026-03-09T00:00:00Z" });
+  expect(includesDueTime.totals).toMatchObject({ scheduledCount: 1, queuedCount: 1 });
   expect((await service.overview(mailboxMember, "org-a", query)).totals.uniqueOutboundMessages).toBe(0);
   await expect(service.overview(otherOwner, "org-a", query)).rejects.toBeInstanceOf(ForbiddenError);
 });

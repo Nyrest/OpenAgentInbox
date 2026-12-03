@@ -25,7 +25,7 @@ export const messageLocatorSchema = z.strictObject({ inboxId: mailIdSchema, mess
 const outgoingFields = {
   ...content,
   draftId: mailIdSchema.optional(),
-  attachmentIds: z.array(mailIdSchema).max(50).optional(),
+  attachmentIds: z.array(mailIdSchema).max(100).optional(),
   idempotencyKey: z.string().trim().min(1).max(200),
 };
 export const sendMessageSchema = z.strictObject({ inboxId: mailIdSchema, ...recipientFields, ...outgoingFields });

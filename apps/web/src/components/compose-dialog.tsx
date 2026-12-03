@@ -1,6 +1,6 @@
 import { useForm } from '@tanstack/react-form'
 import { CalendarClock, Clock, Code2, FileText, Forward, Paperclip, Reply, Save, Send, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { TintedIcon } from '@/components/brand-icons'
 import { Button } from '@/components/ui/button'
@@ -43,10 +43,11 @@ export type ComposeMode =
       bcc: string
       textBody: string
       htmlBody: string
+      attachments: DraftAttachment[]
     }
 
 type InboxOption = { id: string; email: string; displayName: string | null }
-type UploadedPart = { id: string; filename: string | null; sizeBytes: number }
+type DraftAttachment = { id: string; filename: string | null; sizeBytes: number }
 
 function parseAddresses(raw: string): { address: string }[] {
   return raw
@@ -59,6 +60,24 @@ function parseAddresses(raw: string): { address: string }[] {
 function toDatetimeLocal(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function composeValues(mode: ComposeMode) {
+  let subject = mode.kind === 'draft' ? mode.subject : ''
+  if (mode.kind === 'reply' || mode.kind === 'forward') {
+    const prefix = mode.kind === 'reply' ? 'Re:' : 'Fwd:'
+    subject = mode.subject.toLowerCase().startsWith(prefix.toLowerCase()) ? mode.subject : `${prefix} ${mode.subject}`
+  }
+
+  return {
+    inboxId: mode.kind === 'new' ? (mode.defaultInboxId ?? '') : mode.inboxId,
+    to: mode.kind === 'draft' ? mode.to : '',
+    cc: mode.kind === 'draft' ? mode.cc : '',
+    bcc: mode.kind === 'draft' ? mode.bcc : '',
+    subject,
+    textBody: mode.kind === 'draft' ? mode.textBody : '',
+    htmlBody: mode.kind === 'draft' ? mode.htmlBody : '',
+  }
 }
 
 export function ComposeDialog({
@@ -81,33 +100,13 @@ export function ComposeDialog({
   const [showSchedule, setShowSchedule] = useState(false)
   const [scheduledAt, setScheduledAt] = useState('')
   const [draftState, setDraftState] = useState<{ id: string; revision: number } | null>(null)
-  const [attachments, setAttachments] = useState<UploadedPart[]>([])
+  const [attachments, setAttachments] = useState<DraftAttachment[]>([])
   const [busy, setBusy] = useState(false)
-
-  const initialInboxId =
-    mode.kind === 'new' ? (mode.defaultInboxId ?? inboxes[0]?.id ?? '') : mode.inboxId
+  const sendKeys = useRef(new Map<string, string>())
+  const firstInboxId = inboxes[0]?.id
 
   const form = useForm({
-    defaultValues: {
-      inboxId: initialInboxId,
-      to: mode.kind === 'draft' ? mode.to : '',
-      cc: mode.kind === 'draft' ? mode.cc : '',
-      bcc: mode.kind === 'draft' ? mode.bcc : '',
-      subject:
-        mode.kind === 'draft'
-          ? mode.subject
-          : mode.kind === 'reply'
-            ? /^re:/i.test(mode.subject)
-              ? mode.subject
-              : `Re: ${mode.subject}`
-            : mode.kind === 'forward'
-              ? /^fwd:/i.test(mode.subject)
-                ? mode.subject
-                : `Fwd: ${mode.subject}`
-              : '',
-      textBody: mode.kind === 'draft' ? mode.textBody : '',
-      htmlBody: mode.kind === 'draft' ? mode.htmlBody : '',
-    },
+    defaultValues: composeValues(mode),
     onSubmit: async ({ value }) => {
       await handleSendNow(value)
     },
@@ -118,33 +117,15 @@ export function ComposeDialog({
     setShowSchedule(false)
     setShowCcBcc(mode.kind === 'draft' && Boolean(mode.cc || mode.bcc))
     setScheduledAt('')
-    setAttachments([])
-    if (mode.kind === 'draft') {
-      setDraftState({ id: mode.draftId, revision: mode.revision })
-    } else {
-      setDraftState(null)
-    }
-    form.reset({
-      inboxId: mode.kind === 'new' ? (mode.defaultInboxId ?? inboxes[0]?.id ?? '') : mode.inboxId,
-      to: mode.kind === 'draft' ? mode.to : '',
-      cc: mode.kind === 'draft' ? mode.cc : '',
-      bcc: mode.kind === 'draft' ? mode.bcc : '',
-      subject:
-        mode.kind === 'draft'
-          ? mode.subject
-          : mode.kind === 'reply'
-            ? /^re:/i.test(mode.subject)
-              ? mode.subject
-              : `Re: ${mode.subject}`
-            : mode.kind === 'forward'
-              ? /^fwd:/i.test(mode.subject)
-                ? mode.subject
-                : `Fwd: ${mode.subject}`
-              : '',
-      textBody: mode.kind === 'draft' ? mode.textBody : '',
-      htmlBody: mode.kind === 'draft' ? mode.htmlBody : '',
-    })
-  }, [open, mode, inboxes])
+    setAttachments(mode.kind === 'draft' ? mode.attachments : [])
+    setDraftState(mode.kind === 'draft' ? { id: mode.draftId, revision: mode.revision } : null)
+    sendKeys.current.clear()
+    form.reset(composeValues(mode))
+  }, [open, mode, form])
+
+  useEffect(() => {
+    if (open && firstInboxId && !form.state.values.inboxId) form.setFieldValue('inboxId', firstInboxId)
+  }, [open, mode, form, firstInboxId])
 
   async function ensureDraft(values: typeof form.state.values) {
     const recipients = [
@@ -182,48 +163,53 @@ export function ComposeDialog({
     return next
   }
 
+  function withSendKey<T extends object>(data: T) {
+    const payload = JSON.stringify(data)
+    const idempotencyKey = sendKeys.current.get(payload) ?? crypto.randomUUID()
+    sendKeys.current.set(payload, idempotencyKey)
+    return { ...data, idempotencyKey }
+  }
+
   async function handleSendNow(values: typeof form.state.values) {
+    if (busy) return
     setBusy(true)
     try {
-      const idempotencyKey = crypto.randomUUID()
       const common = {
         subject: values.subject || undefined,
         textBody: values.textBody || undefined,
         htmlBody: values.htmlBody || undefined,
-        ...(draftState ? { draftId: draftState.id } : {}),
-        ...(attachments.length > 0 ? { attachmentIds: attachments.map((a) => a.id) } : {}),
-        idempotencyKey,
+        ...(draftState ? { draftId: draftState.id, attachmentIds: attachments.map((attachment) => attachment.id) } : {}),
       }
 
       if (mode.kind === 'reply') {
         await replyToMessage({
-          data: {
+          data: withSendKey({
             inboxId: mode.inboxId,
             messageId: mode.messageId,
             replyAll: mode.replyAll,
             ...common,
-          },
+          }),
         })
       } else if (mode.kind === 'forward') {
         await forwardMessage({
-          data: {
+          data: withSendKey({
             inboxId: mode.inboxId,
             messageId: mode.messageId,
             to: parseAddresses(values.to),
             cc: parseAddresses(values.cc),
             bcc: parseAddresses(values.bcc),
             ...common,
-          },
+          }),
         })
       } else {
         await sendMessage({
-          data: {
+          data: withSendKey({
             inboxId: values.inboxId,
             to: parseAddresses(values.to),
             cc: parseAddresses(values.cc),
             bcc: parseAddresses(values.bcc),
             ...common,
-          },
+          }),
         })
       }
       notify(t('inbox.sentToast'), 'success')
@@ -274,7 +260,7 @@ export function ComposeDialog({
   }
 
   async function handleAttachFile(file: File | undefined) {
-    if (!file) return
+    if (!file || busy) return
     setBusy(true)
     try {
       const saved = await ensureDraft(form.state.values)
@@ -284,12 +270,8 @@ export function ComposeDialog({
       data.append('file', file)
       const uploaded = await uploadDraftAttachment({ data })
       setDraftState({ id: saved.id, revision: uploaded.revision })
-      if (uploaded.attachment) {
-        setAttachments((prev) => [
-          ...prev,
-          { id: uploaded.attachment!.id, filename: uploaded.attachment!.filename, sizeBytes: uploaded.attachment!.sizeBytes },
-        ])
-      }
+      const { attachment } = uploaded
+      if (attachment) setAttachments((prev) => [...prev, attachment])
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     } finally {
@@ -298,6 +280,8 @@ export function ComposeDialog({
   }
 
   async function handleRemoveAttachment(attachmentId: string) {
+    if (busy) return
+    setBusy(true)
     try {
       const removed = await deleteDraftAttachment({ data: { inboxId: form.state.values.inboxId, attachmentId } })
       if (draftState && typeof removed.revision === 'number') {
@@ -306,6 +290,8 @@ export function ComposeDialog({
       setAttachments((prev) => prev.filter((a) => a.id !== attachmentId))
     } catch {
       notify(t('common.unexpectedError'), 'error')
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -486,6 +472,7 @@ export function ComposeDialog({
                   <input
                     type="file"
                     className="sr-only"
+                    disabled={busy}
                     onChange={(e) => {
                       void handleAttachFile(e.target.files?.[0])
                       e.target.value = ''
@@ -503,6 +490,7 @@ export function ComposeDialog({
                       <span className="truncate max-w-44 font-medium">{att.filename ?? att.id}</span>
                       <button
                         type="button"
+                        disabled={busy}
                         onClick={() => handleRemoveAttachment(att.id)}
                         className="text-muted-foreground hover:text-destructive cursor-pointer"
                         aria-label={t('common.remove')}
