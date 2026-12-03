@@ -199,9 +199,6 @@ export const es: TranslationCatalog = {
   inbox: {
     title: "Bandeja unificada",
     searchPlaceholder: "Buscar mensajes, remitentes o adjuntos... (/)",
-    enhancedSearch: "Búsqueda mejorada con IA",
-    enhancedSearchTooltip: "Combina coincidencia de palabras clave con relevancia semántica",
-    enhancedUnavailable: "Configura un modelo de embeddings en Configuración para activar la búsqueda mejorada con IA.",
     searchDegraded: "Mostrando resultados estándar por palabras clave ({{reason}}).",
     degradedReasons: {
       embedding_not_configured: "la búsqueda con IA aún no está configurada",

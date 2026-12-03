@@ -197,9 +197,6 @@ export const en = {
   inbox: {
     title: "Unified Inbox",
     searchPlaceholder: "Search messages, senders, or attachments... (/)",
-    enhancedSearch: "Enhanced AI search",
-    enhancedSearchTooltip: "Combines keyword matching with semantic ranking",
-    enhancedUnavailable: "Configure an embedding model in Settings to enable Enhanced AI search.",
     searchDegraded: "Showing standard keyword results ({{reason}}).",
     degradedReasons: {
       embedding_not_configured: "AI search is not configured yet",

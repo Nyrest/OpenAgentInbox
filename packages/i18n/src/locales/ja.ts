@@ -199,9 +199,6 @@ export const ja: TranslationCatalog = {
   inbox: {
     title: "統合受信箱",
     searchPlaceholder: "メッセージ、差出人、添付ファイルを検索… (/)",
-    enhancedSearch: "AI 拡張検索",
-    enhancedSearchTooltip: "キーワード一致と意味的関連度を組み合わせて検索します",
-    enhancedUnavailable: "AI 拡張検索を利用するには、設定画面で埋め込みモデルを構成してください。",
     searchDegraded: "標準キーワード検索の結果を表示しています（{{reason}}）。",
     degradedReasons: {
       embedding_not_configured: "AI 検索モデルが未設定です",

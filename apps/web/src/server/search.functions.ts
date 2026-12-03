@@ -3,10 +3,12 @@ import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
 import { requireWebSession } from './session.server'
 
-export const searchMessages = createServerFn().validator(searchQuerySchema).handler(async ({ data }) => {
-  const { actor, search } = await requireWebSession()
-  return search.search(actor, data)
-})
+export const searchMessages = createServerFn()
+  .validator(searchQuerySchema.omit({ enhanced_search: true }))
+  .handler(async ({ data }) => {
+    const { actor, search } = await requireWebSession()
+    return search.search(actor, { ...data, enhanced_search: true })
+  })
 
 export const listAIProviders = createServerFn().handler(async () => {
   const { actor, search } = await requireWebSession()

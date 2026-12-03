@@ -199,9 +199,6 @@ export const zhCN: TranslationCatalog = {
   inbox: {
     title: "统一收件箱",
     searchPlaceholder: "搜索邮件、发件人或附件… (/)",
-    enhancedSearch: "AI 增强搜索",
-    enhancedSearchTooltip: "结合关键词匹配与语义相关度排序",
-    enhancedUnavailable: "请先在“设置”中配置向量模型以启用 AI 增强搜索。",
     searchDegraded: "当前展示标准关键词搜索结果（{{reason}}）。",
     degradedReasons: {
       embedding_not_configured: "尚未配置 AI 搜索模型",

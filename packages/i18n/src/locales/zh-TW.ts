@@ -199,9 +199,6 @@ export const zhTW: TranslationCatalog = {
   inbox: {
     title: "統一收件匣",
     searchPlaceholder: "搜尋郵件、寄件人或附件… (/)",
-    enhancedSearch: "AI 增強搜尋",
-    enhancedSearchTooltip: "結合關鍵字比對與語意相關度排序",
-    enhancedUnavailable: "請先於「設定」中配置向量模型以啟用 AI 增強搜尋。",
     searchDegraded: "目前顯示標準關鍵字搜尋結果（{{reason}}）。",
     degradedReasons: {
       embedding_not_configured: "尚未設定 AI 搜尋模型",

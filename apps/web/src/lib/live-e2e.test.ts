@@ -96,16 +96,19 @@ function launchApplication(env: Record<string, string | undefined>, webhookPort:
 async function serverFunctionClient(origin: string, cookie: string) {
   const directory = join(repo, 'apps/web/dist/server/assets')
   const files = await readdir(directory)
-  return async function call<T>(module: string, name: string, data: unknown, schema: z.ZodType<T>): Promise<T> {
+  return async function call<T>(module: string, name: string, data: unknown, schema: z.ZodType<T>, method: 'GET' | 'POST' = 'POST'): Promise<T> {
     const filename = files.find((file) => file.startsWith(`${module}.functions-`))
     if (!filename) throw new Error(`Missing compiled Server Function module ${module}`)
     const source = await Bun.file(join(directory, filename)).text()
     // The production client uses TanStack Start's generated ID and serialization protocol.
     const action = [...source.matchAll(/id: "([0-9a-f]+)",\s*name: "([^"]+)"/g)].find((match) => match[2] === name)
     if (!action) throw new Error(`Missing compiled Server Function ${name}`)
-    const response = await realFetch(`${origin}/_serverFn/${action[1]}`, {
-      method: 'POST', headers: { cookie, origin, 'content-type': 'application/json', 'x-tsr-serverfn': 'true' },
-      body: JSON.stringify(toJSON({ data })),
+    const url = new URL(`/_serverFn/${action[1]}`, origin)
+    const payload = JSON.stringify(toJSON({ data }))
+    const headers = { cookie, origin, 'x-tsr-serverfn': 'true' }
+    if (method === 'GET') url.searchParams.set('payload', payload)
+    const response = await realFetch(url, method === 'GET' ? { headers } : {
+      method, headers: { ...headers, 'content-type': 'application/json' }, body: payload,
     })
     expect(response.status).toBe(200)
     const envelope = z.object({ result: schema }).parse(fromCrossJSON(await response.json(), {}))
@@ -243,6 +246,9 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
     const first = listing.items[0]!
     expect(first.subject).toBe(initialSubject)
     expect([...storage.objects.values()]).toEqual([raw])
+    const inboxSearch = await action('search', 'searchMessages', { query: 'eaglemail', inboxId, organizationId },
+      messageList.extend({ mode: z.literal('lexical'), degradedReason: z.literal('embedding_not_configured') }), 'GET')
+    expect(inboxSearch.items.map(({ id }) => id)).toEqual([first.id])
 
     const sendPath = `/api/v1/inboxes/${inboxId}/messages`
     const receipt = z.object({ messageId: id, scheduledId: id.nullable(), duplicate: z.boolean() })

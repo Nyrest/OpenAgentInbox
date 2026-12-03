@@ -23,7 +23,6 @@ import {
   ReplyAll,
   Search,
   SlidersHorizontal,
-  Sparkles,
   Star,
   Tag,
   Trash2,
@@ -115,7 +114,6 @@ function UnifiedInboxPage() {
   const [view, setView] = useState<InboxView>('inbox')
   const [searchInput, setSearchInput] = useState('')
   const [debouncedQuery] = useDebouncedValue(searchInput.trim(), { wait: 300 })
-  const [enhancedSearch, setEnhancedSearch] = useState(false)
   const [selectedLocator, setSelectedLocator] = useState<{ inboxId: string; messageId: string } | null>(
     routeSearch.inboxId && routeSearch.messageId
       ? { inboxId: routeSearch.inboxId, messageId: routeSearch.messageId }
@@ -177,7 +175,7 @@ function UnifiedInboxPage() {
   })
 
   const searchQuery = useQuery({
-    queryKey: ['search', organizationId, effectiveInboxId, debouncedQuery, enhancedSearch],
+    queryKey: ['search', organizationId, effectiveInboxId, debouncedQuery],
     enabled: Boolean(debouncedQuery),
     queryFn: () =>
       searchMessages({
@@ -185,11 +183,11 @@ function UnifiedInboxPage() {
           query: debouncedQuery,
           inboxId: effectiveInboxId,
           organizationId: organizationId ?? undefined,
-          enhanced_search: enhancedSearch,
           limit: 50,
         },
       }),
   })
+  const searchFallbackReason = searchQuery.data?.mode === 'lexical' ? searchQuery.data.degradedReason : null
 
   const draftsQuery = useQuery({
     queryKey: ['drafts', effectiveInboxId],
@@ -455,24 +453,6 @@ function UnifiedInboxPage() {
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={() => setEnhancedSearch((v) => !v)}
-                className={`inline-flex items-center gap-2 rounded-lg border px-3 h-9 text-xs font-medium transition-all cursor-pointer ${
-                  enhancedSearch
-                    ? 'border-violet-500/50 bg-violet-500/14 text-violet-700 dark:text-violet-200 shadow-xs'
-                    : 'border-border bg-background text-muted-foreground hover:text-foreground hover:border-primary/35'
-                }`}
-              >
-                <Sparkles className={`size-3.5 ${enhancedSearch ? 'text-violet-500 animate-pulse' : ''}`} />
-                <span className="hidden sm:inline">{t('inbox.enhancedSearch')}</span>
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>{t('inbox.enhancedSearchTooltip')}</TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
               <Button variant="ghost" size="icon-sm" className="hidden md:inline-flex" aria-label={t('inbox.shortcutsTitle')}>
                 <Keyboard className="size-4" />
               </Button>
@@ -525,11 +505,11 @@ function UnifiedInboxPage() {
           })}
         </div>
 
-        {debouncedQuery && searchQuery.data?.degradedReason && (
+        {debouncedQuery && searchFallbackReason && searchFallbackReason !== 'embedding_not_configured' && (
           <Alert variant="warning" className="py-2">
             <AlertDescription>
               {t('inbox.searchDegraded', {
-                reason: t(`inbox.degradedReasons.${searchQuery.data.degradedReason}`),
+                reason: t(`inbox.degradedReasons.${searchFallbackReason}`),
               })}
             </AlertDescription>
           </Alert>
