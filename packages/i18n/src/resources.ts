@@ -1,10 +1,11 @@
 import type { Locale } from "@openagentinbox/shared";
+import { en, type TranslationCatalog } from "./locales/en";
+import { es } from "./locales/es";
+import { ja } from "./locales/ja";
+import { zhCN } from "./locales/zh-CN";
+import { zhTW } from "./locales/zh-TW";
 
-const en = { app: { name: "OpenAgentInbox" } };
-const zhCN = { app: { name: "OpenAgentInbox" } } satisfies typeof en;
-const zhTW = { app: { name: "OpenAgentInbox" } } satisfies typeof en;
-const ja = { app: { name: "OpenAgentInbox" } } satisfies typeof en;
-const es = { app: { name: "OpenAgentInbox" } } satisfies typeof en;
+export type { TranslationCatalog };
 
 export const resources = {
   en: { translation: en },
@@ -12,7 +13,7 @@ export const resources = {
   "zh-TW": { translation: zhTW },
   ja: { translation: ja },
   es: { translation: es },
-} satisfies Record<Locale, { translation: typeof en }>;
+} satisfies Record<Locale, { translation: TranslationCatalog }>;
 
 declare module "i18next" {
   interface CustomTypeOptions {

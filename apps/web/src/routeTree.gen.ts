@@ -9,9 +9,18 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as IndexRouteImport } from './routes/index'
+import { Route as AppRouteImport } from './routes/_app'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as McpRouteImport } from './routes/mcp'
+import { Route as SetupRouteImport } from './routes/setup'
+import { Route as AppIndexRouteImport } from './routes/_app/index'
+import { Route as AppDeveloperRouteImport } from './routes/_app/developer'
+import { Route as AppDomainsRouteImport } from './routes/_app/domains'
+import { Route as AppInboxRouteImport } from './routes/_app/inbox'
+import { Route as AppInboxesRouteImport } from './routes/_app/inboxes'
+import { Route as AppMetricsRouteImport } from './routes/_app/metrics'
+import { Route as AppProvidersRouteImport } from './routes/_app/providers'
+import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as ApiDocsRouteImport } from './routes/api/docs'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as ApiOpenapiDotjsonRouteImport } from './routes/api/openapi[.]json'
@@ -30,9 +39,8 @@ import { Route as WebhooksInboundCloudflareConnectionIdRouteImport } from './rou
 import { Route as WebhooksInboundResendConnectionIdRouteImport } from './routes/webhooks/inbound/resend/$connectionId'
 import { Route as WebhooksInboundSesConnectionIdRouteImport } from './routes/webhooks/inbound/ses/$connectionId'
 
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
-  path: '/',
+const AppRoute = AppRouteImport.update({
+  id: '/_app',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -44,6 +52,51 @@ const McpRoute = McpRouteImport.update({
   id: '/mcp',
   path: '/mcp',
   getParentRoute: () => rootRouteImport,
+} as any)
+const SetupRoute = SetupRouteImport.update({
+  id: '/setup',
+  path: '/setup',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppIndexRoute = AppIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppDeveloperRoute = AppDeveloperRouteImport.update({
+  id: '/developer',
+  path: '/developer',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppDomainsRoute = AppDomainsRouteImport.update({
+  id: '/domains',
+  path: '/domains',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppInboxRoute = AppInboxRouteImport.update({
+  id: '/inbox',
+  path: '/inbox',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppInboxesRoute = AppInboxesRouteImport.update({
+  id: '/inboxes',
+  path: '/inboxes',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppMetricsRoute = AppMetricsRouteImport.update({
+  id: '/metrics',
+  path: '/metrics',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppProvidersRoute = AppProvidersRouteImport.update({
+  id: '/providers',
+  path: '/providers',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSettingsRoute = AppSettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => AppRoute,
 } as any)
 const ApiDocsRoute = ApiDocsRouteImport.update({
   id: '/api/docs',
@@ -142,9 +195,17 @@ const WebhooksInboundSesConnectionIdRoute =
   } as any)
 
 export interface FileRoutesByFullPath {
-  '/': typeof IndexRoute
+  '/': typeof AppIndexRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
+  '/setup': typeof SetupRoute
+  '/developer': typeof AppDeveloperRoute
+  '/domains': typeof AppDomainsRoute
+  '/inbox': typeof AppInboxRoute
+  '/inboxes': typeof AppInboxesRoute
+  '/metrics': typeof AppMetricsRoute
+  '/providers': typeof AppProvidersRoute
+  '/settings': typeof AppSettingsRoute
   '/api/docs': typeof ApiDocsRoute
   '/api/health': typeof ApiHealthRoute
   '/api/openapi.json': typeof ApiOpenapiDotjsonRoute
@@ -164,13 +225,21 @@ export interface FileRoutesByFullPath {
   '/webhooks/inbound/ses/$connectionId': typeof WebhooksInboundSesConnectionIdRoute
 }
 export interface FileRoutesByTo {
-  '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
+  '/setup': typeof SetupRoute
+  '/developer': typeof AppDeveloperRoute
+  '/domains': typeof AppDomainsRoute
+  '/inbox': typeof AppInboxRoute
+  '/inboxes': typeof AppInboxesRoute
+  '/metrics': typeof AppMetricsRoute
+  '/providers': typeof AppProvidersRoute
+  '/settings': typeof AppSettingsRoute
   '/api/docs': typeof ApiDocsRoute
   '/api/health': typeof ApiHealthRoute
   '/api/openapi.json': typeof ApiOpenapiDotjsonRoute
   '/oauth/consent': typeof OauthConsentRoute
+  '/': typeof AppIndexRoute
   '/.well-known/oauth-protected-resource/mcp': typeof DotwellKnownOauthProtectedResourceMcpRoute
   '/api/attachments/$attachmentId': typeof ApiAttachmentsAttachmentIdRoute
   '/api/attachments/upload': typeof ApiAttachmentsUploadRoute
@@ -187,13 +256,22 @@ export interface FileRoutesByTo {
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
-  '/': typeof IndexRoute
+  '/_app': typeof AppRouteWithChildren
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
+  '/setup': typeof SetupRoute
+  '/_app/developer': typeof AppDeveloperRoute
+  '/_app/domains': typeof AppDomainsRoute
+  '/_app/inbox': typeof AppInboxRoute
+  '/_app/inboxes': typeof AppInboxesRoute
+  '/_app/metrics': typeof AppMetricsRoute
+  '/_app/providers': typeof AppProvidersRoute
+  '/_app/settings': typeof AppSettingsRoute
   '/api/docs': typeof ApiDocsRoute
   '/api/health': typeof ApiHealthRoute
   '/api/openapi.json': typeof ApiOpenapiDotjsonRoute
   '/oauth/consent': typeof OauthConsentRoute
+  '/_app/': typeof AppIndexRoute
   '/.well-known/oauth-protected-resource/mcp': typeof DotwellKnownOauthProtectedResourceMcpRoute
   '/api/attachments/$attachmentId': typeof ApiAttachmentsAttachmentIdRoute
   '/api/attachments/upload': typeof ApiAttachmentsUploadRoute
@@ -214,6 +292,14 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/mcp'
+    | '/setup'
+    | '/developer'
+    | '/domains'
+    | '/inbox'
+    | '/inboxes'
+    | '/metrics'
+    | '/providers'
+    | '/settings'
     | '/api/docs'
     | '/api/health'
     | '/api/openapi.json'
@@ -233,13 +319,21 @@ export interface FileRouteTypes {
     | '/webhooks/inbound/ses/$connectionId'
   fileRoutesByTo: FileRoutesByTo
   to:
-    | '/'
     | '/login'
     | '/mcp'
+    | '/setup'
+    | '/developer'
+    | '/domains'
+    | '/inbox'
+    | '/inboxes'
+    | '/metrics'
+    | '/providers'
+    | '/settings'
     | '/api/docs'
     | '/api/health'
     | '/api/openapi.json'
     | '/oauth/consent'
+    | '/'
     | '/.well-known/oauth-protected-resource/mcp'
     | '/api/attachments/$attachmentId'
     | '/api/attachments/upload'
@@ -255,13 +349,22 @@ export interface FileRouteTypes {
     | '/webhooks/inbound/ses/$connectionId'
   id:
     | '__root__'
-    | '/'
+    | '/_app'
     | '/login'
     | '/mcp'
+    | '/setup'
+    | '/_app/developer'
+    | '/_app/domains'
+    | '/_app/inbox'
+    | '/_app/inboxes'
+    | '/_app/metrics'
+    | '/_app/providers'
+    | '/_app/settings'
     | '/api/docs'
     | '/api/health'
     | '/api/openapi.json'
     | '/oauth/consent'
+    | '/_app/'
     | '/.well-known/oauth-protected-resource/mcp'
     | '/api/attachments/$attachmentId'
     | '/api/attachments/upload'
@@ -278,9 +381,10 @@ export interface FileRouteTypes {
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
-  IndexRoute: typeof IndexRoute
+  AppRoute: typeof AppRouteWithChildren
   LoginRoute: typeof LoginRoute
   McpRoute: typeof McpRoute
+  SetupRoute: typeof SetupRoute
   ApiDocsRoute: typeof ApiDocsRoute
   ApiHealthRoute: typeof ApiHealthRoute
   ApiOpenapiDotjsonRoute: typeof ApiOpenapiDotjsonRoute
@@ -302,11 +406,11 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/': {
-      id: '/'
-      path: '/'
+    '/_app': {
+      id: '/_app'
+      path: ''
       fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
+      preLoaderRoute: typeof AppRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -322,6 +426,69 @@ declare module '@tanstack/react-router' {
       fullPath: '/mcp'
       preLoaderRoute: typeof McpRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/setup': {
+      id: '/setup'
+      path: '/setup'
+      fullPath: '/setup'
+      preLoaderRoute: typeof SetupRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_app/': {
+      id: '/_app/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof AppIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/developer': {
+      id: '/_app/developer'
+      path: '/developer'
+      fullPath: '/developer'
+      preLoaderRoute: typeof AppDeveloperRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/domains': {
+      id: '/_app/domains'
+      path: '/domains'
+      fullPath: '/domains'
+      preLoaderRoute: typeof AppDomainsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/inbox': {
+      id: '/_app/inbox'
+      path: '/inbox'
+      fullPath: '/inbox'
+      preLoaderRoute: typeof AppInboxRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/inboxes': {
+      id: '/_app/inboxes'
+      path: '/inboxes'
+      fullPath: '/inboxes'
+      preLoaderRoute: typeof AppInboxesRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/metrics': {
+      id: '/_app/metrics'
+      path: '/metrics'
+      fullPath: '/metrics'
+      preLoaderRoute: typeof AppMetricsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/providers': {
+      id: '/_app/providers'
+      path: '/providers'
+      fullPath: '/providers'
+      preLoaderRoute: typeof AppProvidersRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/settings': {
+      id: '/_app/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof AppSettingsRouteImport
+      parentRoute: typeof AppRoute
     }
     '/api/docs': {
       id: '/api/docs'
@@ -445,10 +612,35 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface AppRouteChildren {
+  AppDeveloperRoute: typeof AppDeveloperRoute
+  AppDomainsRoute: typeof AppDomainsRoute
+  AppInboxRoute: typeof AppInboxRoute
+  AppInboxesRoute: typeof AppInboxesRoute
+  AppMetricsRoute: typeof AppMetricsRoute
+  AppProvidersRoute: typeof AppProvidersRoute
+  AppSettingsRoute: typeof AppSettingsRoute
+  AppIndexRoute: typeof AppIndexRoute
+}
+
+const AppRouteChildren: AppRouteChildren = {
+  AppDeveloperRoute: AppDeveloperRoute,
+  AppDomainsRoute: AppDomainsRoute,
+  AppInboxRoute: AppInboxRoute,
+  AppInboxesRoute: AppInboxesRoute,
+  AppMetricsRoute: AppMetricsRoute,
+  AppProvidersRoute: AppProvidersRoute,
+  AppSettingsRoute: AppSettingsRoute,
+  AppIndexRoute: AppIndexRoute,
+}
+
+const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
+
 const rootRouteChildren: RootRouteChildren = {
-  IndexRoute: IndexRoute,
+  AppRoute: AppRouteWithChildren,
   LoginRoute: LoginRoute,
   McpRoute: McpRoute,
+  SetupRoute: SetupRoute,
   ApiDocsRoute: ApiDocsRoute,
   ApiHealthRoute: ApiHealthRoute,
   ApiOpenapiDotjsonRoute: ApiOpenapiDotjsonRoute,

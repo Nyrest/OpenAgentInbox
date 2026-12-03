@@ -2,30 +2,21 @@ import { createI18n, resources } from '@openagentinbox/i18n'
 import { HeadContent, Scripts, createRootRoute } from '@tanstack/react-router'
 import { useMemo, type ReactNode } from 'react'
 import { I18nextProvider } from 'react-i18next'
-import { getShellPreferences } from '../server/auth.functions'
+import { ToastProvider } from '@/components/ui/toast'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { PreferencesProvider } from '@/lib/preferences'
+import { getShellPreferences } from '@/server/auth.functions'
 import appCss from '../styles/app.css?url'
 
 export const Route = createRootRoute({
   loader: () => getShellPreferences(),
   head: () => ({
     meta: [
-      {
-        charSet: 'utf-8',
-      },
-      {
-        name: 'viewport',
-        content: 'width=device-width, initial-scale=1',
-      },
-      {
-        title: resources.en.translation.app.name,
-      },
+      { charSet: 'utf-8' },
+      { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+      { title: resources.en.translation.app.name },
     ],
-    links: [
-      {
-        rel: 'stylesheet',
-        href: appCss,
-      },
-    ],
+    links: [{ rel: 'stylesheet', href: appCss }],
   }),
   shellComponent: RootDocument,
 })
@@ -33,15 +24,23 @@ export const Route = createRootRoute({
 function RootDocument({ children }: { children: ReactNode }) {
   const preferences = Route.useLoaderData()
   const locale = preferences?.locale ?? 'en'
+  const theme = preferences?.theme ?? 'system'
+  const timezone = preferences?.timezone ?? 'UTC'
   const i18n = useMemo(() => createI18n(locale), [locale])
+
   return (
-    <html lang={locale} data-theme={preferences?.theme ?? 'system'}>
+    <html lang={locale} data-theme={theme}>
       <head>
         <HeadContent />
       </head>
-      <body>
-        <I18nextProvider i18n={i18n}>{children}</I18nextProvider>
-
+      <body className="min-h-screen bg-background text-foreground antialiased">
+        <I18nextProvider i18n={i18n}>
+          <PreferencesProvider initialLocale={locale} initialTheme={theme} initialTimezone={timezone}>
+            <TooltipProvider>
+              <ToastProvider>{children}</ToastProvider>
+            </TooltipProvider>
+          </PreferencesProvider>
+        </I18nextProvider>
         <Scripts />
       </body>
     </html>

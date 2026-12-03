@@ -1,11 +1,34 @@
 import { userPreferencesUpdateSchema } from '@openagentinbox/core'
 import { localeCookie, resolveLocale } from '@openagentinbox/i18n'
-import { themeSchema } from '@openagentinbox/shared'
+import { themeSchema, type Theme } from '@openagentinbox/shared'
 import { createServerFn } from '@tanstack/react-start'
 import { getRequest, setResponseHeader } from '@tanstack/react-start/server'
 import { createOrganizationApiKeySchema, issueOrganizationApiKey } from '../lib/api-keys.server'
 import { getWebRuntime } from '../lib/runtime.server'
 import { requireWebSession } from './session.server'
+
+const THEME_COOKIE_NAME = 'oai_theme'
+
+function readThemeCookie(cookieHeader: string | null): Theme | undefined {
+  if (!cookieHeader) return undefined
+  for (const item of cookieHeader.split(';')) {
+    const [name, value] = item.trim().split('=', 2)
+    if (name === THEME_COOKIE_NAME) return themeSchema.safeParse(value).data
+  }
+  return undefined
+}
+
+function themeCookie(theme: Theme, secure: boolean): string {
+  return `${THEME_COOKIE_NAME}=${theme}; Path=/; Max-Age=31536000; SameSite=Lax${secure ? '; Secure' : ''}`
+}
+
+export const getAuthCapabilities = createServerFn().handler(async () => {
+  return {
+    allowSignUp: process.env.AUTH_ALLOW_SIGNUP === 'true',
+    twoFactorEnabled: process.env.AUTH_ENABLE_TWO_FACTOR === 'true',
+    passkeyEnabled: process.env.AUTH_ENABLE_PASSKEY === 'true',
+  }
+})
 
 export const getCurrentSession = createServerFn().handler(async () => {
   setResponseHeader('Cache-Control', 'private, no-store')
@@ -15,20 +38,34 @@ export const getCurrentSession = createServerFn().handler(async () => {
     query: { disableCookieCache: true },
   })
   if (!result || result.user.banned) return null
-  const { id, name, email, image, locale, theme, timezone } = result.user
-  return { user: { id, name, email, image, locale, theme, timezone }, expiresAt: result.session.expiresAt }
+  const { id, name, email, image, locale, theme, timezone, role } = result.user
+  return {
+    user: {
+      id,
+      name,
+      email,
+      image,
+      locale,
+      theme,
+      timezone,
+      role: typeof role === 'string' ? role : null,
+    },
+    expiresAt: result.session.expiresAt,
+  }
 })
 
 export const getShellPreferences = createServerFn().handler(async () => {
   const headers = getRequest().headers
   const session = await getCurrentSession()
+  const cookieHeader = headers.get('cookie')
   return {
     locale: resolveLocale({
       profileLocale: session?.user.locale,
-      cookieHeader: headers.get('cookie') ?? undefined,
+      cookieHeader: cookieHeader ?? undefined,
       acceptLanguage: headers.get('accept-language') ?? undefined,
     }),
-    theme: themeSchema.safeParse(session?.user.theme).data ?? 'system',
+    theme: themeSchema.safeParse(session?.user.theme).data ?? readThemeCookie(cookieHeader) ?? 'system',
+    timezone: session?.user.timezone ?? 'UTC',
   }
 })
 
@@ -47,10 +84,18 @@ export const updateUserPreferences = createServerFn({ method: 'POST' })
   .handler(async ({ data }) => {
     const { actor, preferences, auth } = await requireWebSession()
     const updated = await preferences.update(actor, data)
+    const secure = String(auth.options.baseURL).startsWith('https:')
+    const cookies: string[] = []
     if (data.locale !== undefined) {
-      setResponseHeader('Set-Cookie', localeCookie(updated.locale, {
-        secure: String(auth.options.baseURL).startsWith('https:'),
-      }))
+      cookies.push(localeCookie(updated.locale, { secure }))
+    }
+    if (data.theme !== undefined) {
+      cookies.push(themeCookie(updated.theme, secure))
+    }
+    if (cookies.length === 1) {
+      setResponseHeader('Set-Cookie', cookies[0]!)
+    } else if (cookies.length > 1) {
+      setResponseHeader('Set-Cookie', cookies)
     }
     return updated
   })
