@@ -21,12 +21,12 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import {
-  LetterAvatar,
   ProviderBrandIcon,
   StatusPulse,
   TintedIcon,
   type IconTone,
 } from '@/components/brand-icons'
+import { EmailAvatar } from '@/components/email-avatar'
 import { EmptyState, PageHeader } from '@/components/page-header'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -329,7 +329,7 @@ function DashboardPage() {
                       search={{ inboxId: msg.inboxId, messageId: msg.id }}
                       className="flex items-center gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
-                      <LetterAvatar text={msg.fromName || msg.fromAddress} size="sm" />
+                      <EmailAvatar email={msg.fromAddress} text={msg.fromName || msg.fromAddress} size="sm" />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
                           {!msg.readAt && <span className="size-2 rounded-full bg-primary shrink-0" />}

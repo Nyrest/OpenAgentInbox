@@ -30,7 +30,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
-import { LetterAvatar } from '@/components/brand-icons'
+import { EmailAvatar } from '@/components/email-avatar'
 import { ComposeDialog, type ComposeMode } from '@/components/compose-dialog'
 import { EmptyState } from '@/components/page-header'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -461,7 +461,7 @@ function UnifiedInboxPage() {
                 {selectedInboxId === 'all' ? (
                   <Layers className="size-3.5 text-primary shrink-0" />
                 ) : (
-                  <LetterAvatar text={inboxMap.get(selectedInboxId)?.displayName || inboxMap.get(selectedInboxId)?.email || 'M'} size="xs" />
+                  <EmailAvatar email={inboxMap.get(selectedInboxId)?.email} text={inboxMap.get(selectedInboxId)?.displayName || inboxMap.get(selectedInboxId)?.email || 'M'} size="xs" />
                 )}
                 <span className="truncate whitespace-nowrap">
                   <SelectValue />
@@ -700,7 +700,7 @@ function UnifiedInboxPage() {
                       }`}
                     >
                       {active && <span aria-hidden="true" className="absolute left-0 top-0 bottom-0 w-0.5 bg-primary" />}
-                      <LetterAvatar text={row.fromName || row.fromAddress} size="sm" />
+                      <EmailAvatar email={row.fromAddress} text={row.fromName || row.fromAddress} size="sm" />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
                           <span className={`text-sm truncate ${!row.readAt ? 'font-semibold text-foreground' : 'font-medium text-foreground/85'}`}>
@@ -854,7 +854,7 @@ function UnifiedInboxPage() {
                   <div className="card-elevated rounded-xl border bg-card p-5 space-y-4">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="flex items-start gap-3 min-w-0">
-                        <LetterAvatar text={detail.fromName || detail.fromAddress} size="md" />
+                        <EmailAvatar email={detail.fromAddress} text={detail.fromName || detail.fromAddress} size="md" />
                         <div className="min-w-0">
                           <h2 className="text-lg leading-snug">
                             {detail.subject || t('inbox.noSubject')}
@@ -990,7 +990,7 @@ function UnifiedInboxPage() {
                             }`}
                           >
                             <div className="flex items-center gap-2 min-w-0">
-                              <LetterAvatar text={item.fromName || item.fromAddress} size="xs" />
+                              <EmailAvatar email={item.fromAddress} text={item.fromName || item.fromAddress} size="xs" />
                               <span className="truncate">{item.fromName || item.fromAddress}</span>
                             </div>
                             <span className="text-muted-foreground tabular-nums shrink-0">

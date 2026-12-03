@@ -1,7 +1,7 @@
-import { Readable } from "node:stream";
+import { addAbortSignal, Readable } from "node:stream";
 import {
   CreateBucketCommand, DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command,
-  S3Client, S3ServiceException, type BucketLocationConstraint,
+  PutObjectCommand, S3Client, S3ServiceException, type BucketLocationConstraint,
 } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
 import { NotFoundError } from "@openagentinbox/shared";
@@ -9,6 +9,24 @@ import { infrastructureEnvSchema } from "@openagentinbox/shared/infrastructure";
 
 export type AttachmentBody = Readable | ReadableStream<Uint8Array>;
 export const INBOUND_STAGING_PREFIX = "incoming/";
+export const STORAGE_CACHE_PREFIX = "cache/";
+export const STORAGE_CACHE_MAX_BYTES = 512 * 1024;
+export const STORAGE_CACHE_TTL_MS = {
+  avatars: 7 * 24 * 60 * 60_000,
+  "avatar-misses": 6 * 60 * 60_000,
+} as const;
+export type StorageCacheType = keyof typeof STORAGE_CACHE_TTL_MS;
+
+const cacheFolders: Record<StorageCacheType, string> = {
+  avatars: "avatars/images/",
+  "avatar-misses": "avatars/misses/",
+};
+const cacheIdPattern = /^[0-9a-f]{64}$/;
+
+function cacheKey(type: StorageCacheType, id: string): string {
+  if (!cacheIdPattern.test(id)) throw new Error("Invalid object storage cache ID");
+  return `${STORAGE_CACHE_PREFIX}${cacheFolders[type]}${id}`;
+}
 
 export interface StorageMetadata {
   key: string;
@@ -162,12 +180,55 @@ export class S3AttachmentStorage implements AttachmentStorage {
     }
   }
 
-  async deleteExpiredInboundStaging(cutoff: Date, startAfter?: string, signal?: AbortSignal): Promise<{ next?: string; failures: number }> {
+  async readCache(
+    type: StorageCacheType, id: string, signal = AbortSignal.timeout(4000),
+  ): Promise<{ bytes: Uint8Array; contentType: string; expiresAt: number } | null> {
+    try {
+      const { Body, ContentLength, ContentType, LastModified } = await this.#client.send(new GetObjectCommand({
+        Bucket: this.#bucket, Key: cacheKey(type, id),
+      }), { abortSignal: signal });
+      if (!Body) return null;
+      const expiresAt = (LastModified?.getTime() ?? 0) + STORAGE_CACHE_TTL_MS[type];
+      if (!(expiresAt > Date.now()) || ContentLength === undefined || ContentLength > STORAGE_CACHE_MAX_BYTES || !ContentType) {
+        if (Body instanceof Readable) Body.destroy();
+        else await Body.transformToWebStream().cancel();
+        return null;
+      }
+      if (Body instanceof Readable) addAbortSignal(signal, Body);
+      const bytes = await Body.transformToByteArray();
+      return bytes.byteLength === ContentLength && expiresAt > Date.now() ? { bytes, contentType: ContentType, expiresAt } : null;
+    } catch (error) {
+      if (isMissingObject(error)) return null;
+      throw error;
+    }
+  }
+
+  async writeCache(
+    type: StorageCacheType, id: string, bytes: Uint8Array, contentType: string, signal = AbortSignal.timeout(4000),
+  ): Promise<void> {
+    if (bytes.byteLength > STORAGE_CACHE_MAX_BYTES) throw new Error("Object storage cache entry is too large");
+    await this.#client.send(new PutObjectCommand({
+      Bucket: this.#bucket, Key: cacheKey(type, id), Body: bytes, ContentType: contentType, ContentLength: bytes.byteLength,
+    }), { abortSignal: signal });
+  }
+
+  deleteExpiredCache(type: StorageCacheType, startAfter?: string, signal?: AbortSignal): Promise<{ next?: string; failures: number }> {
+    const cutoff = new Date(Date.now() - STORAGE_CACHE_TTL_MS[type]);
+    return this.#deleteExpiredObjects(`${STORAGE_CACHE_PREFIX}${cacheFolders[type]}`, cutoff, cacheIdPattern, startAfter, signal);
+  }
+
+  deleteExpiredInboundStaging(cutoff: Date, startAfter?: string, signal?: AbortSignal): Promise<{ next?: string; failures: number }> {
+    return this.#deleteExpiredObjects(INBOUND_STAGING_PREFIX, cutoff, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.eml$/, startAfter, signal);
+  }
+
+  async #deleteExpiredObjects(
+    prefix: string, cutoff: Date, namePattern: RegExp, startAfter?: string, signal?: AbortSignal,
+  ): Promise<{ next?: string; failures: number }> {
     const page = await this.#client.send(new ListObjectsV2Command({
-      Bucket: this.#bucket, Prefix: INBOUND_STAGING_PREFIX, MaxKeys: 100, StartAfter: startAfter,
+      Bucket: this.#bucket, Prefix: prefix, MaxKeys: 100, StartAfter: startAfter,
     }), { abortSignal: signal });
     const expired = (page.Contents ?? []).flatMap(({ Key, LastModified }) =>
-      Key?.startsWith(INBOUND_STAGING_PREFIX) && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.eml$/.test(Key.slice(INBOUND_STAGING_PREFIX.length))
+      Key?.startsWith(prefix) && namePattern.test(Key.slice(prefix.length))
         && LastModified && LastModified < cutoff ? [{ Key }] : []);
     const deleted = expired.length
       ? await this.#client.send(new DeleteObjectsCommand({

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,6 +8,7 @@ import { PGLiteSocketServer } from '@electric-sql/pglite-socket'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { LOCALE_COOKIE_NAME, resources, SUPPORTED_LOCALES, type Locale } from '@openagentinbox/i18n'
+import { createAttachmentStorage, STORAGE_CACHE_PREFIX } from '@openagentinbox/storage'
 import { fromCrossJSON, toJSON } from 'seroval'
 import { Webhook } from 'standardwebhooks'
 import { z } from 'zod'
@@ -145,6 +146,10 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
     cleanup.push(() => pg.stop())
     const storage = startS3Fixture()
     cleanup.push(() => storage.server.stop(true))
+    const storageEnv = {
+      S3_ENDPOINT: storage.server.url.origin, S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'fixture-access-key', S3_SECRET_ACCESS_KEY: 'fixture-secret-key', S3_FORCE_PATH_STYLE: 'true', S3_BUCKET: storageBucket,
+    }
     const smtp = await startSmtpFixture()
     cleanup.push(() => smtp.close())
     const webhook = startWebhookFixture()
@@ -157,8 +162,7 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
       NODE_ENV: 'production', PORT: String(port),
       DATABASE_URL: `postgresql://postgres:postgres@${pg.getServerConn()}/postgres?sslmode=disable`,
       BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: randomBytes(32).toString('hex'), APP_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
-      ADMIN_EMAIL: email, ADMIN_PASSWORD: password, S3_ENDPOINT: storage.server.url.origin, S3_REGION: 'us-east-1',
-      S3_ACCESS_KEY_ID: 'fixture-access-key', S3_SECRET_ACCESS_KEY: 'fixture-secret-key', S3_FORCE_PATH_STYLE: 'true', S3_BUCKET: storageBucket,
+      ADMIN_EMAIL: email, ADMIN_PASSWORD: password, ...storageEnv,
     }, webhook.server.port!)
     appOutputs = app.outputs
     cleanup.push(() => app.stop())
@@ -203,6 +207,29 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
     const organizations = await json('/api/auth/organization/list', z.array(identified.extend({ slug: z.string() })), 200, { headers: { cookie } })
     const organizationId = id.parse(organizations.find(({ slug }) => slug === 'default')?.id)
     const action = await serverFunctionClient(origin, cookie)
+    const systemSettings = z.object({ enhancedAvatar: z.boolean() })
+    const readSystemSettings = () => action('system-settings', 'getSystemSettings', undefined, systemSettings, 'GET')
+    const updateSystemSettings = (enabled: boolean) =>
+      action('system-settings', 'updateSystemSettings', { enhancedAvatar: enabled }, systemSettings)
+    const avatarCache = createAttachmentStorage(storageEnv)
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jp9sAAAAASUVORK5CYII='
+    for (const address of [sender, inboxAddress]) {
+      const hash = createHash('sha256').update(address).digest('hex')
+      await avatarCache.writeCache('avatars', hash, Buffer.from(png, 'base64'), 'image/png')
+    }
+    const readAvatar = (address: string) =>
+      action('avatars', 'getEnhancedAvatar', { email: address }, z.object({ src: z.string().nullable(), expiresAt: z.number() }))
+    expect(await readSystemSettings()).toEqual({ enhancedAvatar: true })
+    const avatar = await readAvatar(sender)
+    expect(avatar.src).toBe(`data:image/png;base64,${png}`)
+    expect(avatar.expiresAt).toBeGreaterThan(Date.now())
+    expect(await updateSystemSettings(false)).toEqual({ enhancedAvatar: false })
+    expect(await readSystemSettings()).toEqual({ enhancedAvatar: false })
+    expect(await readAvatar(inboxAddress)).toEqual({ src: null, expiresAt: 0 })
+    expect(await updateSystemSettings(true)).toEqual({ enhancedAvatar: true })
+    expect(await readSystemSettings()).toEqual({ enhancedAvatar: true })
+    expect((await readAvatar(inboxAddress)).src).toBe(avatar.src)
+
     const secret = randomBytes(32).toString('hex')
     const inbound = await action('providers', 'createProviderConnection', {
       organizationId, connection: { name: 'Live Cloudflare', driver: 'cloudflare', direction: 'inbound', fields: { webhookSecret: secret } },
@@ -245,7 +272,8 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
     expect(listing.items).toHaveLength(1)
     const first = listing.items[0]!
     expect(first.subject).toBe(initialSubject)
-    expect([...storage.objects.values()]).toEqual([raw])
+    const archived = [...storage.objects].filter(([key]) => !key.startsWith(STORAGE_CACHE_PREFIX))
+    expect(archived.map(([, body]) => body)).toEqual([raw])
     const inboxSearch = await action('search', 'searchMessages', { query: 'eaglemail', inboxId, organizationId },
       messageList.extend({ mode: z.literal('lexical'), degradedReason: z.literal('embedding_not_configured') }), 'GET')
     expect(inboxSearch.items.map(({ id }) => id)).toEqual([first.id])

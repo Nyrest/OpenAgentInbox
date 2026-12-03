@@ -101,6 +101,19 @@ describe("AuthzService", () => {
 });
 
 describe("ConfigService", () => {
+  test("defaults to enhanced avatars and persists platform administrator changes", async () => {
+    const service = new ConfigService(db, authz, { env: {} });
+    expect(await service.getSystemSettings()).toEqual({ enhancedAvatar: true });
+    await expect(service.updateSystemSettings(outsider, { enhancedAvatar: false })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(service.updateSystemSettings({ credential: "oauth", userId: "admin", scopes: [] }, { enhancedAvatar: false }))
+      .rejects.toBeInstanceOf(UnauthorizedError);
+    await expect(service.updateSystemSettings(admin, { enhancedAvatar: false })).resolves.toEqual({ enhancedAvatar: false });
+    const restarted = new ConfigService(db, authz, { env: {} });
+    expect(await restarted.getSystemSettings()).toEqual({ enhancedAvatar: false });
+    await restarted.updateSystemSettings(admin, { enhancedAvatar: true });
+    expect(await service.getSystemSettings()).toEqual({ enhancedAvatar: true });
+  });
+
   test("auto-completes fully configured providers and locks fields without exposing infrastructure or credentials", async () => {
     const env = {
         APP_ENCRYPTION_KEY: configurationKey,
@@ -143,9 +156,10 @@ describe("ConfigService", () => {
       service.skipStep(admin, "reranker"),
     ]);
     const [stored] = await db.select().from(platformSettings).where(eq(platformSettings.key, "setup.outbound"));
-    expect(stored?.value.encrypted).toBeString();
+    if (!stored || typeof stored.value === "boolean") throw new Error("Expected stored provider settings");
+    expect(stored.value.encrypted).toBeString();
     expect(JSON.stringify(stored)).not.toContain("stored-password");
-    expect(decryptSecret(stored!.value.encrypted, configurationKey)).toContain("stored-password");
+    expect(decryptSecret(stored.value.encrypted, configurationKey)).toContain("stored-password");
     const [connection] = await db.select().from(providerConnections).where(eq(providerConnections.direction, "outbound"));
     expect(connection).toMatchObject({ organizationId: alphaId, enabled: true, driver: "smtp" });
 

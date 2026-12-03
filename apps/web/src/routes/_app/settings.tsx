@@ -1,6 +1,6 @@
 import { formatNumber, SUPPORTED_LOCALES, type Locale } from '@openagentinbox/i18n'
 import type { Theme } from '@openagentinbox/shared'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import {
   BookOpen,
@@ -33,6 +33,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -40,6 +41,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useToast } from '@/components/ui/toast'
 import { authClient } from '@/lib/auth-client'
 import { usePreferences } from '@/lib/preferences'
+import { systemSettingsQuery } from '@/lib/system-settings'
 import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/lib/workspace'
 import { getAuthCapabilities } from '@/server/auth.functions'
@@ -61,6 +63,7 @@ import {
   saveAIProvider,
   testAIProvider,
 } from '@/server/search.functions'
+import { updateSystemSettings } from '@/server/system-settings.functions'
 
 export const Route = createFileRoute('/_app/settings')({
   loader: () => getAuthCapabilities(),
@@ -96,8 +99,17 @@ function SettingsPage() {
   const { notify } = useToast()
   const capabilities = Route.useLoaderData()
   const { locale, theme, timezone, setLocale, setTheme, setTimezone } = usePreferences()
-  const { organizationId, activeOrganization, refreshOrganizations, isPlatformAdmin } = useWorkspace()
+  const { organizationId, activeOrganization, refreshOrganizations, isPlatformAdmin, enhancedAvatar } = useWorkspace()
   const queryClient = useQueryClient()
+  const setEnhancedAvatar = useMutation({
+    mutationFn: (enabled: boolean) => updateSystemSettings({ data: { enhancedAvatar: enabled } }),
+    onSuccess: async (settings) => {
+      await queryClient.cancelQueries({ queryKey: systemSettingsQuery.queryKey })
+      queryClient.setQueryData(systemSettingsQuery.queryKey, settings)
+      notify(t('common.savedSuccessfully'), 'success')
+    },
+    onError: () => notify(t('common.unexpectedError'), 'error'),
+  })
 
   // Workspace form
   const [wsName, setWsName] = useState(activeOrganization?.name ?? '')
@@ -292,7 +304,36 @@ function SettingsPage() {
             <ShieldCheck className="size-3.5" />
             <span>{t('settings.tabs.security')}</span>
           </TabsTrigger>
+          {isPlatformAdmin && (
+            <TabsTrigger value="system" className="gap-1.5">
+              <Settings className="size-3.5" />
+              <span>{t('settings.tabs.system')}</span>
+            </TabsTrigger>
+          )}
         </TabsList>
+
+        {isPlatformAdmin && (
+          <TabsContent value="system">
+            <Card>
+              <CardContent className="flex items-start gap-3 py-5">
+                <Checkbox
+                  id="enhanced-avatar"
+                  aria-describedby="enhanced-avatar-description"
+                  checked={enhancedAvatar}
+                  disabled={setEnhancedAvatar.isPending}
+                  onCheckedChange={(checked) => setEnhancedAvatar.mutate(checked === true)}
+                  className="mt-0.5"
+                />
+                <div className="space-y-1">
+                  <Label htmlFor="enhanced-avatar">{t('settings.enhancedAvatar')}</Label>
+                  <p id="enhanced-avatar-description" className="text-sm text-muted-foreground">
+                    {t('settings.enhancedAvatarDescription')}
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+        )}
 
         {/* Appearance, Language & Timezone */}
         <TabsContent value="preferences" className="space-y-5">

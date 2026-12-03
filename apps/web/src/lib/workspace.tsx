@@ -28,6 +28,7 @@ export type WorkspaceContextValue = {
   setOrganizationId: (id: string) => void
   refreshOrganizations: () => Promise<void>
   isPlatformAdmin: boolean
+  enhancedAvatar: boolean
 }
 
 export const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)

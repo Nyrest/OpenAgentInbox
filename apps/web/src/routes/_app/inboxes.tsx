@@ -18,6 +18,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
 import { LetterAvatar, ProviderBrandIcon, StatusPulse, TintedIcon } from '@/components/brand-icons'
+import { EmailAvatar } from '@/components/email-avatar'
 import { EmptyState, PageHeader } from '@/components/page-header'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -243,7 +244,7 @@ function InboxesPage() {
                   >
                     <TableCell className="pl-5 py-3.5">
                       <div className="flex items-center gap-3 min-w-0">
-                        <LetterAvatar text={inbox.displayName || inbox.email} size="sm" />
+                        <EmailAvatar email={inbox.email} text={inbox.displayName || inbox.email} size="sm" />
                         <div className="min-w-0">
                           <p className="text-sm font-medium text-foreground truncate">
                             {inbox.displayName || inbox.email}
@@ -632,7 +633,7 @@ function InboxSettingsModalContent({
   return (
     <>
       <div className="border-b px-6 py-4">
-        <DialogHeader icon={<LetterAvatar text={inbox.displayName || inbox.email} size="md" />}>
+        <DialogHeader icon={<EmailAvatar email={inbox.email} text={inbox.displayName || inbox.email} size="md" />}>
           <DialogTitle className="font-mono text-base">{inbox.email}</DialogTitle>
           <DialogDescription>{inbox.displayName || t('inboxes.displayNamePlaceholder')}</DialogDescription>
         </DialogHeader>

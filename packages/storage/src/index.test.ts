@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { Readable } from "node:stream";
 import { NotFoundError } from "@openagentinbox/shared";
-import { createAttachmentStorage, MemoryStreamingStorage, S3AttachmentStorage } from "./index";
+import { createAttachmentStorage, MemoryStreamingStorage, S3AttachmentStorage, STORAGE_CACHE_TTL_MS } from "./index";
 
 const storageEnvironment = (endpoint: string) => ({
   S3_ENDPOINT: endpoint, S3_REGION: "us-east-1", S3_BUCKET: "attachments",
@@ -67,6 +67,59 @@ test("sweeps a bounded staging page without removing recent, unrelated, or malfo
     expect(deleteBody).toContain(`<Key>${expired}</Key>`);
     for (const key of [current, ...extra]) expect(deleteBody).not.toContain(key);
     expect(await storage.deleteExpiredInboundStaging(cutoff, next)).toEqual({ next: undefined, failures: 0 });
+  } finally {
+    await server.stop(true);
+  }
+});
+
+test("stores avatar images and misses separately and expires them without touching mail objects", async () => {
+  const id = "a".repeat(64);
+  const other = "b".repeat(64);
+  const image = `cache/avatars/images/${id}`;
+  const miss = `cache/avatars/misses/${id}`;
+  const archive = "mail/org/inbox/raw/original.eml";
+  const now = new Date();
+  const objects = new Map([[archive, { body: Buffer.from("mail"), type: "message/rfc822", modified: new Date(0) }]]);
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      const { pathname, searchParams } = new URL(request.url);
+      const key = pathname.slice("/attachments/".length);
+      if (request.method === "PUT") {
+        objects.set(key, { body: Buffer.from(await request.arrayBuffer()), type: request.headers.get("content-type")!, modified: now });
+        return new Response(null);
+      }
+      if (searchParams.has("delete")) {
+        const body = await request.text();
+        for (const name of objects.keys()) if (body.includes(`<Key>${name}</Key>`)) objects.delete(name);
+        return new Response("<DeleteResult />");
+      }
+      if (searchParams.has("list-type")) {
+        const contents = [...objects].map(([name, object]) =>
+          `<Contents><Key>${name}</Key><LastModified>${object.modified.toISOString()}</LastModified></Contents>`);
+        return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${contents.join("")}</ListBucketResult>`);
+      }
+      const object = objects.get(key);
+      if (!object) return new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
+      return new Response(object.body, { headers: {
+        "content-type": object.type, "content-length": String(object.body.byteLength), "last-modified": object.modified.toUTCString(),
+      } });
+    },
+  });
+  try {
+    const storage = createAttachmentStorage(storageEnvironment(server.url.origin));
+    await storage.writeCache("avatars", id, Uint8Array.of(1, 2), "image/png");
+    await storage.writeCache("avatar-misses", id, new Uint8Array(), "application/octet-stream");
+    expect([...objects.keys()]).toEqual([archive, image, miss]);
+    const imageEntry = await storage.readCache("avatars", id);
+    expect(imageEntry?.bytes).toEqual(Uint8Array.of(1, 2));
+    expect(imageEntry?.expiresAt).toBe(Math.floor(now.getTime() / 1000) * 1000 + STORAGE_CACHE_TTL_MS.avatars);
+    expect((await storage.readCache("avatar-misses", id))?.bytes.byteLength).toBe(0);
+    expect(await storage.readCache("avatars", other)).toBeNull();
+    objects.get(miss)!.modified = new Date(now.getTime() - STORAGE_CACHE_TTL_MS["avatar-misses"] - 1000);
+    expect(await storage.readCache("avatar-misses", id)).toBeNull();
+    expect(await storage.deleteExpiredCache("avatar-misses")).toEqual({ failures: 0, next: undefined });
+    expect([...objects.keys()]).toEqual([archive, image]);
   } finally {
     await server.stop(true);
   }

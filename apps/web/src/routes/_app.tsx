@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, Outlet, redirect, useNavigate, useRouterState } from '@tanstack/react-router'
 import {
   BarChart3,
@@ -22,6 +22,7 @@ import {
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { BrandLogo, LetterAvatar, TintedIcon } from '@/components/brand-icons'
+import { EmailAvatar } from '@/components/email-avatar'
 import { LanguageSwitcher, ThemeSwitcher } from '@/components/preference-controls'
 import { Button } from '@/components/ui/button'
 import {
@@ -47,10 +48,12 @@ import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { useToast } from '@/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { authClient } from '@/lib/auth-client'
+import { systemSettingsQuery } from '@/lib/system-settings'
 import { cn } from '@/lib/utils'
 import { WorkspaceContext, type WorkspaceSummary } from '@/lib/workspace'
 import { getCurrentOrganizations, getCurrentSession } from '@/server/auth.functions'
 import { createOrganization } from '@/server/org.functions'
+import { getSystemSettings } from '@/server/system-settings.functions'
 
 export const Route = createFileRoute('/_app')({
   beforeLoad: async () => {
@@ -59,8 +62,8 @@ export const Route = createFileRoute('/_app')({
     return { session }
   },
   loader: async ({ context }) => {
-    const organizations = await getCurrentOrganizations()
-    return { session: context.session, organizations }
+    const [organizations, systemSettings] = await Promise.all([getCurrentOrganizations(), getSystemSettings()])
+    return { session: context.session, organizations, systemSettings }
   },
   component: AuthenticatedApp,
 })
@@ -127,7 +130,8 @@ function AppShell() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  const { session, organizations: initialOrgs } = Route.useLoaderData()
+  const { session, organizations: initialOrgs, systemSettings } = Route.useLoaderData()
+  const { data: { enhancedAvatar } } = useQuery({ ...systemSettingsQuery, initialData: systemSettings, refetchInterval: 30_000 })
 
   const [organizations, setOrganizations] = useState<WorkspaceSummary[]>(initialOrgs)
   const [organizationId, setOrganizationIdState] = useState<string | null>(() => initialOrgs[0]?.id ?? null)
@@ -430,7 +434,7 @@ function AppShell() {
           ) : (
             <div className="flex items-center justify-between gap-2 rounded-lg px-1.5 py-1">
               <div className="flex items-center gap-2.5 min-w-0">
-                <LetterAvatar text={session.user.name || session.user.email} size="sm" />
+                <EmailAvatar email={session.user.email} text={session.user.name || session.user.email} size="sm" />
                 <div className="min-w-0">
                   <p className="text-xs font-medium truncate">{session.user.name}</p>
                   <p className="text-2xs text-muted-foreground truncate">{session.user.email}</p>
@@ -461,8 +465,9 @@ function AppShell() {
       setOrganizationId,
       refreshOrganizations,
       isPlatformAdmin,
+      enhancedAvatar,
     }),
-    [session.user, organizations, activeOrganization, setOrganizationId, refreshOrganizations, isPlatformAdmin],
+    [session.user, organizations, activeOrganization, setOrganizationId, refreshOrganizations, isPlatformAdmin, enhancedAvatar],
   )
 
   return (

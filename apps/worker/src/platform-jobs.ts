@@ -1,12 +1,14 @@
 import { pruneWorkflowHistory, SEARCH_BACKFILL_JOB } from "@openagentinbox/core";
 import { backgroundJobs, type Db } from "@openagentinbox/db";
-import type { S3AttachmentStorage } from "@openagentinbox/storage";
+import { STORAGE_CACHE_TTL_MS, type S3AttachmentStorage, type StorageCacheType } from "@openagentinbox/storage";
 import { and, eq, gt, isNull, lte, sql } from "drizzle-orm";
-import type { JobHandler } from "./runner";
+import type { ClaimedJob, JobHandler } from "./runner";
 
 export const WEBHOOK_DISPATCH_JOB = "webhook.dispatch";
 const WORKFLOW_RETENTION_JOB = "workflow.retention";
 const INBOUND_STAGING_SWEEP_JOB = "storage.inbound-staging.sweep";
+const STORAGE_CACHE_SWEEP_JOB = "storage.cache.sweep";
+const storageCacheTypes = Object.keys(STORAGE_CACHE_TTL_MS) as StorageCacheType[];
 const hourMs = 60 * 60_000;
 
 export async function ensurePlatformJobs(db: Db): Promise<void> {
@@ -15,12 +17,21 @@ export async function ensurePlatformJobs(db: Db): Promise<void> {
     { jobType: SEARCH_BACKFILL_JOB, idempotencyKey: "embeddings", payload: {} },
     { jobType: WORKFLOW_RETENTION_JOB, idempotencyKey: "retention", payload: {} },
     { jobType: INBOUND_STAGING_SWEEP_JOB, idempotencyKey: "staging", payload: {} },
+    ...storageCacheTypes.map((type) => ({ jobType: STORAGE_CACHE_SWEEP_JOB, idempotencyKey: type, payload: {} })),
   ]).onConflictDoUpdate({
     target: [backgroundJobs.jobType, backgroundJobs.idempotencyKey],
     targetWhere: isNull(backgroundJobs.organizationId),
     set: { status: "pending", attempts: 0, lastError: null, runAt: sql`now()`, updatedAt: sql`now()` },
     setWhere: and(eq(backgroundJobs.status, "failed"), lte(backgroundJobs.updatedAt, sql`now() - interval '1 minute'`)),
   });
+}
+
+async function advanceSweep(db: Db, job: ClaimedJob, next?: string): Promise<{ repeatAt: Date }> {
+  await db.update(backgroundJobs).set({ payload: next ? { startAfter: next } : {} }).where(and(
+    eq(backgroundJobs.id, job.id), eq(backgroundJobs.lockToken, job.lockToken),
+    eq(backgroundJobs.status, "running"), gt(backgroundJobs.leaseExpiresAt, sql`now()`),
+  ));
+  return { repeatAt: new Date(Date.now() + (next ? 1000 : hourMs)) };
 }
 
 export function createMaintenanceHandlers(db: Db, storage: S3AttachmentStorage): Record<string, JobHandler> {
@@ -35,11 +46,16 @@ export function createMaintenanceHandlers(db: Db, storage: S3AttachmentStorage):
       const { next, failures } = await storage.deleteExpiredInboundStaging(cutoff, typeof startAfter === "string" ? startAfter : undefined, signal);
       signal.throwIfAborted();
       if (failures) console.error(JSON.stringify({ event: "worker.inbound_stage_cleanup_partial_failure", failures }));
-      await db.update(backgroundJobs).set({ payload: next ? { startAfter: next } : {} }).where(and(
-        eq(backgroundJobs.id, job.id), eq(backgroundJobs.lockToken, job.lockToken),
-        eq(backgroundJobs.status, "running"), gt(backgroundJobs.leaseExpiresAt, sql`now()`),
-      ));
-      return { repeatAt: new Date(Date.now() + (next ? 1000 : hourMs)) };
+      return advanceSweep(db, job, next);
+    },
+    [STORAGE_CACHE_SWEEP_JOB]: async (job, signal) => {
+      const type = storageCacheTypes.find((cacheType) => cacheType === job.idempotencyKey);
+      if (!type) throw new Error("Invalid storage cache cleanup job");
+      const { startAfter } = job.payload;
+      const { next, failures } = await storage.deleteExpiredCache(type, typeof startAfter === "string" ? startAfter : undefined, signal);
+      signal.throwIfAborted();
+      if (failures) console.error(JSON.stringify({ event: "worker.storage_cache_cleanup_partial_failure", type, failures }));
+      return advanceSweep(db, job, next);
     },
   };
 }

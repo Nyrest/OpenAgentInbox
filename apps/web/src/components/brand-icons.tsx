@@ -12,7 +12,7 @@ import {
   Sparkles,
   type LucideIcon,
 } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
 /**
@@ -163,19 +163,26 @@ const AVATAR_TONES = [
   'bg-secondary text-secondary-foreground',
 ]
 
-export function LetterAvatar({ text, size = 'sm' }: { text: string; size?: 'xs' | 'sm' | 'md' }) {
+export function LetterAvatar({ text, size = 'sm', imageSrc }: { text: string; size?: 'xs' | 'sm' | 'md'; imageSrc?: string | null }) {
   const clean = text.trim() || '?'
   let hash = 0
   for (let i = 0; i < clean.length; i++) hash = (hash * 31 + clean.charCodeAt(i)) >>> 0
   const tone = AVATAR_TONES[hash % AVATAR_TONES.length]!
-  const letter = clean[0]!.toUpperCase()
+  const letter = String.fromCodePoint(clean.codePointAt(0)!).toUpperCase()
   const dims = size === 'xs' ? 'size-6 text-2xs' : size === 'md' ? 'size-9 text-sm' : 'size-8 text-xs'
   return (
     <div
       aria-hidden="true"
-      className={cn('inline-flex items-center justify-center rounded-full font-semibold shrink-0', tone, dims)}
+      className={cn('relative inline-flex items-center justify-center overflow-hidden rounded-full font-semibold shrink-0', tone, dims)}
     >
       {letter}
+      {imageSrc && <AvatarImage key={imageSrc} src={imageSrc} />}
     </div>
   )
+}
+
+function AvatarImage({ src }: { src: string }) {
+  const [failed, setFailed] = useState(false)
+  if (failed) return null
+  return <img alt="" src={src} className="absolute inset-0 size-full bg-background object-cover" onError={() => setFailed(true)} />
 }

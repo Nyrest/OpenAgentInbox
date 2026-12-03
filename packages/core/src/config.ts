@@ -12,6 +12,7 @@ import {
 } from "@openagentinbox/shared";
 import type { HostResolver } from "@openagentinbox/shared/ssrf";
 import { and, asc, eq, inArray } from "drizzle-orm";
+import { z } from "zod";
 import { AIProviderSettings, type SearchServiceOptions } from "./ai-search-provider";
 import type { AuthzService } from "./authz";
 import { ProviderService, setupMailConnectionId } from "./provider-service";
@@ -25,6 +26,9 @@ type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type SetupReader = Pick<Db, "select">;
 const platformId = "platform";
 const settingsKeys = SETUP_STEPS.map(settingsKey);
+const enhancedAvatarKey = "system.enhancedAvatar";
+
+export const systemSettingsSchema = z.strictObject({ enhancedAvatar: z.boolean() });
 
 function settingsKey(step: SetupStep): string {
   return `setup.${step}`;
@@ -78,6 +82,23 @@ export class ConfigService {
   async getSetup(actor: ActorContext): Promise<SetupState> {
     await this.authz.requirePlatformAdmin(actor);
     return this.readSetup(this.db, await this.setupOrganization(this.db, actor));
+  }
+
+  async getSystemSettings(): Promise<z.infer<typeof systemSettingsSchema>> {
+    const [setting] = await this.db.select({ value: platformSettings.value }).from(platformSettings)
+      .where(eq(platformSettings.key, enhancedAvatarKey));
+    return systemSettingsSchema.parse({ enhancedAvatar: setting ? setting.value : true });
+  }
+
+  async updateSystemSettings(actor: ActorContext, input: z.infer<typeof systemSettingsSchema>) {
+    await this.authz.requirePlatformAdmin(actor);
+    const parsed = systemSettingsSchema.safeParse(input);
+    if (!parsed.success) throw new ValidationError("Invalid system settings");
+    const value = parsed.data.enhancedAvatar;
+    const updatedAt = new Date();
+    await this.db.insert(platformSettings).values({ key: enhancedAvatarKey, value, updatedAt })
+      .onConflictDoUpdate({ target: platformSettings.key, set: { value, updatedAt } });
+    return parsed.data;
   }
 
   /** Startup runs after migrations and administrator bootstrap in both runtime processes. */
@@ -213,14 +234,15 @@ export class ConfigService {
     return current.steps;
   }
 
-  private decode(encrypted: string): ProviderSettingsInput {
-    return parseConfig(JSON.parse(decryptSecret(encrypted, this.env.APP_ENCRYPTION_KEY)));
+  private decode(value: typeof platformSettings.$inferSelect.value): ProviderSettingsInput {
+    if (typeof value === "boolean") throw new ValidationError("Invalid stored provider configuration");
+    return parseConfig(JSON.parse(decryptSecret(value.encrypted, this.env.APP_ENCRYPTION_KEY)));
   }
 
   private async readStoredStep(db: SetupReader, step: SetupStep): Promise<ProviderSettingsInput> {
     const [existing] = await db.select({ value: platformSettings.value }).from(platformSettings)
       .where(eq(platformSettings.key, settingsKey(step)));
-    return existing ? this.decode(existing.value.encrypted) : {};
+    return existing ? this.decode(existing.value) : {};
   }
 
   private async readSetup(db: SetupReader, organizationId: string | null): Promise<SetupState> {
@@ -232,7 +254,7 @@ export class ConfigService {
       .from(providerConnections).where(eq(providerConnections.organizationId, organizationId)) : [];
     const steps = Object.fromEntries(await Promise.all(SETUP_STEPS.map(async (step) => {
       const stored = rows.find((row) => row.key === settingsKey(step))?.value;
-      const selected = resolveProviderSettings(step, this.env, stored ? this.decode(stored.encrypted) : {});
+      const selected = resolveProviderSettings(step, this.env, stored == null ? {} : this.decode(stored));
       const { driver } = selected;
       let ready = false;
       if (driver && selected.effectiveComplete) {
