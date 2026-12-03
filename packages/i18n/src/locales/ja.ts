@@ -396,8 +396,12 @@ export const ja: TranslationCatalog = {
       customHeaders: "カスタムヘッダー",
     },
     webhookEndpoint: "Webhook エンドポイント",
-    workerTemplate: "Cloudflare Email Worker スクリプト",
+    workerTemplate: "Cloudflare Email Worker デプロイ設定",
     copyWorker: "Worker スクリプトをコピー",
+    workerScriptTab: "Worker スクリプト",
+    workerWranglerTab: "wrangler.jsonc",
+    workerCliTab: "CLI デプロイ手順",
+    workerDeployHint: "integrations/cloudflare-email-worker の独立プロジェクトをそのままデプロイするか、Cloudflare Workers にスクリプトを貼り付けて利用できます。",
     setupGuideLink: "手順ガイドを開く",
     drivers: {
       cloudflare: "Cloudflare Email",

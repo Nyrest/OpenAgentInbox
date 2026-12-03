@@ -3,8 +3,8 @@ import {
   MessageService, MetricsService, ProviderService, SearchService, SEARCH_BACKFILL_JOB, SEARCH_INDEX_JOB, STORAGE_DELETE_JOB,
   WEBHOOK_DELIVERY_JOB, WebhookDeliveryService,
 } from "@openagentinbox/core";
-import { bootstrapInitialAdmin, createDbClient, runMigrations } from "@openagentinbox/db";
-import { createOutboundProvider } from "@openagentinbox/providers";
+import { bootstrapInitialAdmin, createDbClient, runMigrations, type DbClient } from "@openagentinbox/db";
+import { createOutboundProvider, type ProviderOptions } from "@openagentinbox/providers";
 import { createAttachmentStorage } from "@openagentinbox/storage";
 import { createAuth } from "@openagentinbox/web/auth";
 import { createMailboxHandlers, ensureMailboxJobs } from "./mailbox-jobs";
@@ -17,12 +17,16 @@ const noExternalCredentials = {
   verifyOAuthToken: async () => null,
 };
 
-async function run() {
-  const client = createDbClient();
-  const shutdown = new AbortController();
-  const stop = () => shutdown.abort();
-  process.once("SIGINT", stop);
-  process.once("SIGTERM", stop);
+type WorkerOptions = {
+  signal: AbortSignal;
+  /** The caller owns any supplied database connection. */
+  dbClient?: Pick<DbClient, "db">;
+  outboundMailConnection?: ProviderOptions["mailConnection"];
+  webhooks?: ConstructorParameters<typeof WebhookDeliveryService>[1];
+};
+
+export async function runWorker({ signal: shutdown, dbClient, outboundMailConnection, webhooks: webhookOptions }: WorkerOptions) {
+  const client = dbClient ? { db: dbClient.db, close: async () => {} } : createDbClient();
 
   try {
     const { db } = client;
@@ -36,12 +40,13 @@ async function run() {
     const attachments = new AttachmentService(db, authz, storage);
     const metrics = new MetricsService(db, authz);
     const search = new SearchService(db, authz);
-    const webhooks = new WebhookDeliveryService(db);
+    const webhooks = new WebhookDeliveryService(db, webhookOptions);
     const general: Record<string, JobHandler> = {
       [MAIL_SEND_JOB]: (job, signal) => messages.processSend(job, async (connection) => {
         const settings = await providers.getRuntimeConnection(connection.organizationId, connection.id, "outbound");
         if (settings.direction !== "outbound") throw new Error("Outbound provider unavailable");
-        return createOutboundProvider(settings.driver, settings.fields);
+        return createOutboundProvider(settings.driver, settings.fields,
+          settings.driver === "smtp" ? { mailConnection: outboundMailConnection } : undefined);
       }, signal),
       [MAIL_AUTOMATION_JOB]: (job) => messages.processAutomation(job),
       [ATTACHMENT_EXTRACT_JOB]: (job) => attachments.processExtraction(job),
@@ -68,9 +73,9 @@ async function run() {
     console.log(JSON.stringify({ event: "worker.ready" }));
 
     const refreshMailboxJobs = async () => {
-      while (!shutdown.signal.aborted) {
-        await wait(10_000, shutdown.signal);
-        if (!shutdown.signal.aborted) await discover();
+      while (!shutdown.aborted) {
+        await wait(10_000, shutdown);
+        if (!shutdown.aborted) await discover();
       }
     };
     const workerId = crypto.randomUUID();
@@ -88,19 +93,28 @@ async function run() {
     };
     await Promise.all([
       refreshMailboxJobs(),
-      runJobs(db, workerId, general, shutdown.signal),
-      runJobs(db, workerId, createMailboxHandlers(db, providers, messages), shutdown.signal),
-      runJobs(db, workerId, background, shutdown.signal),
+      runJobs(db, workerId, general, shutdown),
+      runJobs(db, workerId, createMailboxHandlers(db, providers, messages), shutdown),
+      runJobs(db, workerId, background, shutdown),
     ]);
     console.log(JSON.stringify({ event: "worker.stopped" }));
   } finally {
-    process.off("SIGINT", stop);
-    process.off("SIGTERM", stop);
     await client.close();
   }
 }
 
-await run().catch(() => {
-  console.error(JSON.stringify({ event: "worker.startup_failed" }));
-  process.exitCode = 1;
-});
+if (import.meta.main) {
+  const shutdown = new AbortController();
+  const stop = () => shutdown.abort();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  try {
+    await runWorker({ signal: shutdown.signal });
+  } catch {
+    console.error(JSON.stringify({ event: "worker.startup_failed" }));
+    process.exitCode = 1;
+  } finally {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+  }
+}

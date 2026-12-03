@@ -396,8 +396,12 @@ export const zhCN: TranslationCatalog = {
       customHeaders: "自定义邮件头",
     },
     webhookEndpoint: "Webhook 接收地址",
-    workerTemplate: "Cloudflare Email Worker 脚本",
+    workerTemplate: "Cloudflare Email Worker 部署配置",
     copyWorker: "复制 Worker 脚本",
+    workerScriptTab: "Worker 脚本",
+    workerWranglerTab: "wrangler.jsonc",
+    workerCliTab: "快速部署命令",
+    workerDeployHint: "可直接部署仓库中的 integrations/cloudflare-email-worker 独立项目，或将脚本粘贴至 Cloudflare Workers。",
     setupGuideLink: "查看分步配置指南",
     drivers: {
       cloudflare: "Cloudflare Email",

@@ -50,4 +50,6 @@ bun run dev
 - [Architecture Blueprint](docs/architecture.md)
 - [Provider Capabilities & Limitations](docs/provider-capabilities.md)
 - [Self-Hosting & Infrastructure Guide](docs/self-hosting.md)
+- [Cloudflare Email Worker](integrations/cloudflare-email-worker/README.md)
+- [Amazon SES inbound CloudFormation stack](integrations/aws-ses-inbound/README.md)
 - [Development Agent Skills (TanStack Intent)](skills/)

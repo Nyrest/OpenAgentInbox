@@ -3,7 +3,7 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { GetAccountCommand, SendEmailCommand } from "@aws-sdk/client-sesv2";
 import { Webhook } from "standardwebhooks";
 import {
-  CloudflareDnsService, createInboundProvider, createOutboundProvider, generateCloudflareEmailWorker,
+  CloudflareDnsService, cloudflareEmailWorkerDeployment, createInboundProvider, createOutboundProvider, generateCloudflareEmailWorker,
   getOutboundCapabilities, ProviderError, WebhookVerificationError,
   type CloudflareDnsRecord, type OutboundMessage, type ProviderFetch,
 } from "../src";
@@ -45,6 +45,20 @@ test("generated Cloudflare Worker transfers raw bytes and authenticates envelope
   });
   await worker.email({ from: "sender@example.com", to: "box@example.com", raw: new Blob([original]).stream() }, { OAI_WEBHOOK_SECRET: secret });
   expect(read).toBe(true);
+});
+
+test("Cloudflare deployment helper keeps the source and provides copyable standalone configuration", () => {
+  const deployment = cloudflareEmailWorkerDeployment({ endpoint });
+  expect(deployment.endpoint).toBe(endpoint);
+  expect(deployment.source).toBe(generateCloudflareEmailWorker({ endpoint }));
+  expect(JSON.parse(deployment.wranglerConfig)).toMatchObject({
+    name: "openagentinbox-email-worker", main: "src/index.ts",
+    vars: { OAI_WEBHOOK_URL: endpoint, MAX_MESSAGE_BYTES: "26214400" },
+    secrets: { required: ["OAI_WEBHOOK_SECRET"] },
+  });
+  expect(deployment.cliCommands).toContain(`npm run configure -- '${endpoint}'`);
+  expect(deployment.cliCommands).toEndWith("npx wrangler secret put OAI_WEBHOOK_SECRET\nnpx wrangler deploy");
+  expect(() => cloudflareEmailWorkerDeployment({ endpoint: "http://127.0.0.1/webhook" })).toThrow();
 });
 
 test("Cloudflare REST reads recipient delivery evidence and keeps queued separate", async () => {

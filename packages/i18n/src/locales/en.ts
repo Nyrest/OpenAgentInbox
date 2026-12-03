@@ -394,8 +394,12 @@ export const en = {
       customHeaders: "Custom headers",
     },
     webhookEndpoint: "Webhook endpoint",
-    workerTemplate: "Cloudflare Email Worker script",
+    workerTemplate: "Cloudflare Email Worker deployment",
     copyWorker: "Copy Worker script",
+    workerScriptTab: "Worker script",
+    workerWranglerTab: "wrangler.jsonc",
+    workerCliTab: "Quick deploy CLI",
+    workerDeployHint: "Deploy the standalone Worker project in integrations/cloudflare-email-worker or paste the script directly in Cloudflare Workers.",
     setupGuideLink: "Step-by-step setup guide",
     drivers: {
       cloudflare: "Cloudflare Email",

@@ -12,7 +12,7 @@ export type DbClient = {
   close(): Promise<void>;
 };
 
-export function createDbClient(options: { databaseUrl?: string; pglite?: PGlite } = {}): DbClient {
+export function createDbClient(options: { databaseUrl?: string; pglite?: PGlite; maxConnections?: number } = {}): DbClient {
   if (options.pglite) {
     if (options.databaseUrl) throw new Error("Choose a PostgreSQL URL or a PGlite instance");
     const client = options.pglite;
@@ -21,7 +21,7 @@ export function createDbClient(options: { databaseUrl?: string; pglite?: PGlite 
 
   const connectionString = options.databaseUrl ?? process.env.DATABASE_URL;
   if (!connectionString) throw new Error("DATABASE_URL is required");
-  const pool = new Pool({ connectionString, connectionTimeoutMillis: 5_000 });
+  const pool = new Pool({ connectionString, connectionTimeoutMillis: 5_000, max: options.maxConnections });
   // node-postgres emits errors for idle clients after a network interruption.
   // Connections are evicted by the pool, and subsequent health checks detect outages.
   pool.on("error", () => console.error(JSON.stringify({ event: "database_idle_connection_error" })));

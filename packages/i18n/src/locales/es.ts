@@ -396,8 +396,12 @@ export const es: TranslationCatalog = {
       customHeaders: "Cabeceras personalizadas",
     },
     webhookEndpoint: "URL del webhook",
-    workerTemplate: "Script de Cloudflare Email Worker",
+    workerTemplate: "Despliegue de Cloudflare Email Worker",
     copyWorker: "Copiar script del Worker",
+    workerScriptTab: "Script del Worker",
+    workerWranglerTab: "wrangler.jsonc",
+    workerCliTab: "Despliegue por CLI",
+    workerDeployHint: "Despliega el proyecto independiente en integrations/cloudflare-email-worker o pega el script directamente en Cloudflare Workers.",
     setupGuideLink: "Guía paso a paso",
     drivers: {
       cloudflare: "Cloudflare Email",

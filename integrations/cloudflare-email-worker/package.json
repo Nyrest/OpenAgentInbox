@@ -1,0 +1,27 @@
+{
+  "name": "openagentinbox-email-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.12.0" },
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test src/index.test.ts",
+    "configure": "node scripts/configure.mjs"
+  },
+  "devDependencies": {
+    "jsonc-parser": "3.3.1",
+    "typescript": "5.9.3",
+    "wrangler": "4.170.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "OAI_WEBHOOK_URL": { "description": "Paste the HTTPS webhook URL from your OpenAgentInbox Cloudflare inbound connection." },
+      "OAI_WEBHOOK_SECRET": { "description": "Use the same secret of at least 32 bytes as your OpenAgentInbox Cloudflare inbound connection." },
+      "ALLOWED_RECIPIENT_DOMAINS": { "description": "Optional comma-separated list of exact recipient domains." },
+      "MAX_MESSAGE_BYTES": { "description": "Maximum raw MIME message size in bytes, up to 26214400." }
+    }
+  }
+}

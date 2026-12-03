@@ -49,7 +49,7 @@ function ProvidersPage() {
   const [fields, setFields] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [guideKey, setGuideKey] = useState<GuideKey | null>(null)
-  const [workerModal, setWorkerModal] = useState<{ endpoint: string; source: string } | null>(null)
+  const [workerModal, setWorkerModal] = useState<Awaited<ReturnType<typeof getCloudflareEmailWorker>> | null>(null)
 
   const providersQuery = useQuery({
     queryKey: ['providers', organizationId],
@@ -227,8 +227,12 @@ function ProvidersPage() {
                         size="sm"
                         onClick={async () => {
                           if (!organizationId) return
-                          const res = await getCloudflareEmailWorker({ data: { organizationId, connectionId: p.id } })
-                          setWorkerModal(res)
+                          try {
+                            const res = await getCloudflareEmailWorker({ data: { organizationId, connectionId: p.id } })
+                            setWorkerModal(res)
+                          } catch (err) {
+                            notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+                          }
                         }}
                       >
                         <Code2 className="size-3.5" />
@@ -419,22 +423,45 @@ function ProvidersPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Cloudflare Email Worker Script Modal */}
+      {/* Cloudflare Email Worker Deployment Modal */}
       <Dialog open={Boolean(workerModal)} onOpenChange={(o) => !o && setWorkerModal(null)}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>{t('providers.workerTemplate')}</DialogTitle>
-            <DialogDescription className="font-mono text-xs break-all">{workerModal?.endpoint}</DialogDescription>
+            <DialogDescription>{t('providers.workerDeployHint')}</DialogDescription>
           </DialogHeader>
           {workerModal && (
-            <div className="space-y-3">
-              <pre className="rounded-md border bg-muted/50 p-3 text-xs font-mono overflow-x-auto max-h-96">
-                {workerModal.source}
-              </pre>
-              <div className="flex justify-end">
-                <CopyButton value={workerModal.source} label={t('providers.copyWorker')} />
-              </div>
-            </div>
+            <Tabs defaultValue="cli">
+              <TabsList>
+                <TabsTrigger value="cli">{t('providers.workerCliTab')}</TabsTrigger>
+                <TabsTrigger value="wrangler">{t('providers.workerWranglerTab')}</TabsTrigger>
+                <TabsTrigger value="script">{t('providers.workerScriptTab')}</TabsTrigger>
+              </TabsList>
+              <TabsContent value="cli" className="space-y-2.5">
+                <pre className="rounded-md border bg-muted/50 p-3 text-xs font-mono overflow-x-auto max-h-80">
+                  {workerModal.cliCommands}
+                </pre>
+                <div className="flex justify-end">
+                  <CopyButton value={workerModal.cliCommands} />
+                </div>
+              </TabsContent>
+              <TabsContent value="wrangler" className="space-y-2.5">
+                <pre className="rounded-md border bg-muted/50 p-3 text-xs font-mono overflow-x-auto max-h-80">
+                  {workerModal.wranglerConfig}
+                </pre>
+                <div className="flex justify-end">
+                  <CopyButton value={workerModal.wranglerConfig} />
+                </div>
+              </TabsContent>
+              <TabsContent value="script" className="space-y-2.5">
+                <pre className="rounded-md border bg-muted/50 p-3 text-xs font-mono overflow-x-auto max-h-80">
+                  {workerModal.source}
+                </pre>
+                <div className="flex justify-end">
+                  <CopyButton value={workerModal.source} label={t('providers.copyWorker')} />
+                </div>
+              </TabsContent>
+            </Tabs>
           )}
         </DialogContent>
       </Dialog>

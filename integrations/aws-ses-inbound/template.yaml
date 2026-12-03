@@ -1,0 +1,194 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Receive Amazon SES mail in private S3 storage and notify OpenAgentInbox over HTTPS.
+
+Parameters:
+  DomainName:
+    Type: String
+    Description: Verified DNS domain to receive mail for in this AWS Region.
+    MaxLength: 253
+    AllowedPattern: '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$'
+  OpenAgentInboxWebhookUrl:
+    Type: String
+    Description: Public HTTPS URL of the OpenAgentInbox SES inbound connection.
+    MaxLength: 2048
+    AllowedPattern: '^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/webhooks/inbound/ses/[A-Za-z0-9_-]+$'
+  ObjectPrefix:
+    Type: String
+    Description: S3 key prefix ending with a slash.
+    Default: inbound/
+    MaxLength: 256
+    AllowedPattern: '^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*/$'
+  RetentionDays:
+    Type: Number
+    Default: 30
+    MinValue: 1
+    MaxValue: 3650
+  CreateReceiptRuleSet:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: Create the named rule set or add the receipt rule to an existing set.
+  ReceiptRuleSetName:
+    Type: String
+    Default: openagentinbox
+    AllowedPattern: '^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62}[A-Za-z0-9])?$'
+  ReceiptRuleName:
+    Type: String
+    Default: openagentinbox-inbound
+    AllowedPattern: '^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62}[A-Za-z0-9])?$'
+  CreateIamUser:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Create an IAM user with the stack policy attached.
+  CreateWebhookSubscription:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: Set to false to provision the stack with the receipt rule disabled and the subscription deferred.
+
+Conditions:
+  CreateNewRuleSet: !Equals [!Ref CreateReceiptRuleSet, 'true']
+  CreateReaderUser: !Equals [!Ref CreateIamUser, 'true']
+  SubscribeWebhook: !Equals [!Ref CreateWebhookSubscription, 'true']
+
+Resources:
+  InboundBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireInboundMail
+            Prefix: !Ref ObjectPrefix
+            Status: Enabled
+            ExpirationInDays: !Ref RetentionDays
+
+  InboundBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref InboundBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowReceiptRuleWrites
+            Effect: Allow
+            Principal:
+              Service: ses.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub '${InboundBucket.Arn}/${ObjectPrefix}*'
+            Condition:
+              StringEquals:
+                'AWS:SourceAccount': !Ref AWS::AccountId
+                'AWS:SourceArn': !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:receipt-rule-set/${ReceiptRuleSetName}:receipt-rule/${ReceiptRuleName}'
+
+  InboundTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${AWS::StackName}-inbound'
+      SignatureVersion: '2'
+
+  InboundTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref InboundTopic
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowReceiptRuleNotifications
+            Effect: Allow
+            Principal:
+              Service: ses.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref InboundTopic
+            Condition:
+              StringEquals:
+                'AWS:SourceAccount': !Ref AWS::AccountId
+                'AWS:SourceArn': !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:receipt-rule-set/${ReceiptRuleSetName}:receipt-rule/${ReceiptRuleName}'
+
+  InboundSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: SubscribeWebhook
+    DependsOn: InboundTopicPolicy
+    Properties:
+      TopicArn: !Ref InboundTopic
+      Protocol: https
+      Endpoint: !Ref OpenAgentInboxWebhookUrl
+      RawMessageDelivery: false
+
+  InboundRuleSet:
+    Type: AWS::SES::ReceiptRuleSet
+    Condition: CreateNewRuleSet
+    Properties:
+      RuleSetName: !Ref ReceiptRuleSetName
+
+  InboundReceiptRule:
+    Type: AWS::SES::ReceiptRule
+    DependsOn:
+      - InboundBucketPolicy
+      - InboundTopicPolicy
+    Properties:
+      RuleSetName: !If [CreateNewRuleSet, !Ref InboundRuleSet, !Ref ReceiptRuleSetName]
+      Rule:
+        Name: !Ref ReceiptRuleName
+        Enabled: !If [SubscribeWebhook, true, false]
+        ScanEnabled: true
+        Recipients:
+          - !Ref DomainName
+        Actions:
+          - S3Action:
+              BucketName: !Ref InboundBucket
+              ObjectKeyPrefix: !Ref ObjectPrefix
+              TopicArn: !Ref InboundTopic
+
+  InboundReadPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Read SES MIME objects under the configured prefix and confirm the inbound SNS subscription.
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ReadInboundMime
+            Effect: Allow
+            Action: s3:GetObject
+            Resource: !Sub '${InboundBucket.Arn}/${ObjectPrefix}*'
+          - Sid: ConfirmInboundSubscription
+            Effect: Allow
+            Action: sns:ConfirmSubscription
+            Resource: !Ref InboundTopic
+
+  InboundReaderUser:
+    Type: AWS::IAM::User
+    Condition: CreateReaderUser
+    Properties:
+      ManagedPolicyArns:
+        - !Ref InboundReadPolicy
+
+Outputs:
+  BucketName:
+    Value: !Ref InboundBucket
+  ObjectPrefix:
+    Value: !Ref ObjectPrefix
+  TopicArn:
+    Value: !Ref InboundTopic
+  ReadPolicyArn:
+    Value: !Ref InboundReadPolicy
+  ReceiptRuleSet:
+    Value: !Ref ReceiptRuleSetName
+  ReaderUserName:
+    Condition: CreateReaderUser
+    Value: !Ref InboundReaderUser

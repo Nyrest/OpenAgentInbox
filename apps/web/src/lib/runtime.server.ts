@@ -3,15 +3,24 @@ import {
   EventService, LabelService, MetricsService, OrganizationService, ProviderIngressService, ProviderService,
   SearchService, UserPreferenceService,
 } from '@openagentinbox/core'
-import { bootstrapInitialAdmin, createDbClient, runMigrations } from '@openagentinbox/db'
+import { bootstrapInitialAdmin, createDbClient, runMigrations, type DbClient } from '@openagentinbox/db'
 import { CloudflareDnsService, createInboundProvider, createOutboundProvider } from '@openagentinbox/providers'
 import { inboundDriverSchema, outboundDriverSchema } from '@openagentinbox/shared'
+import type { HostResolver } from '@openagentinbox/shared/ssrf'
 import { createAttachmentStorage } from '@openagentinbox/storage'
 import { createAuth } from './auth'
 import { createCredentialVerifier } from './credentials.server'
 
-async function startWebRuntime() {
-  const connection = createDbClient({ databaseUrl: process.env.DATABASE_URL })
+export type WebRuntimeOptions = {
+  eventResolver?: HostResolver
+  /** The caller owns any supplied database connection. */
+  dbClient?: Pick<DbClient, 'db'>
+}
+
+async function startWebRuntime({ eventResolver, dbClient }: WebRuntimeOptions = {}) {
+  const connection = dbClient
+    ? { db: dbClient.db, close: async () => {} }
+    : createDbClient({ databaseUrl: process.env.DATABASE_URL })
   try {
     await runMigrations(connection.db)
     const auth = createAuth(connection.db)
@@ -50,7 +59,7 @@ async function startWebRuntime() {
       drafts: new DraftService(db, authz, messages),
       attachments: new AttachmentService(db, authz, storage),
       metrics: new MetricsService(db, authz),
-      events: new EventService(db, authz),
+      events: new EventService(db, authz, { resolveHostname: eventResolver }),
       search: new SearchService(db, authz),
       providerIngress: new ProviderIngressService(db, storage, providers, messages),
       storage,
@@ -64,8 +73,8 @@ async function startWebRuntime() {
 export type WebRuntime = Awaited<ReturnType<typeof startWebRuntime>>
 let runtime: ReturnType<typeof startWebRuntime> | undefined
 
-export function getWebRuntime(): Promise<WebRuntime> {
-  runtime ??= startWebRuntime().catch((error: unknown) => {
+export function getWebRuntime(options?: WebRuntimeOptions): Promise<WebRuntime> {
+  runtime ??= startWebRuntime(options).catch((error: unknown) => {
     runtime = undefined
     throw error
   })

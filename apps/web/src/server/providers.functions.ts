@@ -1,5 +1,5 @@
 import { createProviderConnectionSchema, testProviderConnectionSchema, updateProviderConnectionSchema } from '@openagentinbox/core'
-import { generateCloudflareEmailWorker } from '@openagentinbox/providers'
+import { cloudflareEmailWorkerDeployment } from '@openagentinbox/providers'
 import { NotFoundError } from '@openagentinbox/shared'
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
@@ -56,5 +56,5 @@ export const getCloudflareEmailWorker = createServerFn().validator(connection).h
   const provider = await providers.get(actor, data.organizationId, data.connectionId)
   if (provider.direction !== 'inbound' || provider.driver !== 'cloudflare') throw new NotFoundError()
   const endpoint = new URL(`/webhooks/inbound/cloudflare/${encodeURIComponent(provider.id)}`, String(auth.options.baseURL))
-  return { endpoint: endpoint.href, source: generateCloudflareEmailWorker({ endpoint: endpoint.href }) }
+  return cloudflareEmailWorkerDeployment({ endpoint: endpoint.href })
 })
