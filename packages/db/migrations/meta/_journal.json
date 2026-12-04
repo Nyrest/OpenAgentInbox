@@ -78,6 +78,20 @@
       "when": 1796303767758,
       "tag": "0010_saved_inbox_filters",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796307500000,
+      "tag": "0011_default_providers",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796307600000,
+      "tag": "0012_catch_all_inbox",
+      "breakpoints": true
     }
   ]
 }

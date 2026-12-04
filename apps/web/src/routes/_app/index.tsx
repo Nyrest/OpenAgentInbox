@@ -49,7 +49,7 @@ export const Route = createFileRoute('/_app/')({
 function DashboardPage() {
   const { t } = useTranslation()
   const { locale, timezone } = usePreferences()
-  const { user, organizationId, isPlatformAdmin } = useWorkspace()
+  const { organizationId, isPlatformAdmin } = useWorkspace()
 
   const metricsQuery = useQuery({
     queryKey: ['metrics', organizationId, '7d'],
@@ -133,8 +133,7 @@ function DashboardPage() {
     <div className="workspace-page animate-page-in" data-route="dashboard">
       <PageHeader
         icon={LayoutDashboard}
-        title={t('dashboard.greeting', { name: user.name || user.email })}
-        description={t('dashboard.subtitle')}
+        title={t('nav.dashboard')}
         badge={
           allProvidersHealthy ? (
             <StatusPulse tone="healthy" label={t('common.healthy')} />

@@ -21,13 +21,13 @@ type StoredProvider = typeof providerConnections.$inferSelect;
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type ProviderAdapter = Pick<ReturnType<typeof createInboundProvider> | ReturnType<typeof createOutboundProvider>, "testConnection">;
 
-const createFields = { name, fields: fieldValues, enabled: z.boolean().optional() };
+const createFields = { name, fields: fieldValues, enabled: z.boolean().optional(), isDefault: z.boolean().optional() };
 export const createProviderConnectionSchema = z.discriminatedUnion("direction", [
   z.strictObject({ ...createFields, direction: z.literal("inbound"), driver: inboundDriverSchema }),
   z.strictObject({ ...createFields, direction: z.literal("outbound"), driver: outboundDriverSchema }),
 ]);
 export const updateProviderConnectionSchema = z.strictObject({
-  name: name.optional(), fields: fieldValues.optional(), enabled: z.boolean().optional(),
+  name: name.optional(), fields: fieldValues.optional(), enabled: z.boolean().optional(), isDefault: z.boolean().optional(),
 }).refine((input) => Object.keys(input).length > 0);
 export const testProviderConnectionSchema = z.strictObject({
   direction: directionSchema.optional(), driver: z.string().min(1).max(60).optional(), fields: fieldValues.optional(),
@@ -117,9 +117,24 @@ export class ProviderService {
       await this.lockOrganization(tx, organizationId);
       await this.authz.requireOrganization(actor, organizationId, managers, "providers:manage", tx);
       await this.assertExclusiveMailbox(tx, organizationId, settings.driver, effective);
+      const [existingDefault] = await tx.select({ id: providerConnections.id }).from(providerConnections).where(and(
+        eq(providerConnections.organizationId, organizationId),
+        eq(providerConnections.direction, settings.direction),
+        eq(providerConnections.isDefault, true),
+      ));
+      const makeDefault = settings.isDefault === true
+        || (settings.isDefault !== false && settings.enabled !== false && !existingDefault);
+      if (makeDefault && existingDefault) {
+        await tx.update(providerConnections).set({ isDefault: false, updatedAt: new Date() }).where(and(
+          eq(providerConnections.organizationId, organizationId),
+          eq(providerConnections.direction, settings.direction),
+          eq(providerConnections.isDefault, true),
+        ));
+      }
       const [row] = await tx.insert(providerConnections).values({
         organizationId, direction: settings.direction, driver: settings.driver, enabled: settings.enabled,
-        name: settings.name, encryptedConfig: this.encrypt(organizationId, settings.direction, settings.driver, effective),
+        isDefault: makeDefault, name: settings.name,
+        encryptedConfig: this.encrypt(organizationId, settings.direction, settings.driver, effective),
         capabilities: capabilities(settings.direction, settings.driver, effective),
       }).onConflictDoNothing().returning();
       if (!row) throw new ConflictError("Provider name is already in use");
@@ -145,11 +160,17 @@ export class ProviderService {
     if (current) {
       await tx.update(providerConnections).set(values).where(this.scope(organizationId, id));
     } else {
+      const [existingDefault] = await tx.select({ id: providerConnections.id }).from(providerConnections).where(and(
+        eq(providerConnections.organizationId, organizationId),
+        eq(providerConnections.direction, direction),
+        eq(providerConnections.isDefault, true),
+      ));
+      const isDefault = !existingDefault;
       const name = `Setup ${driver.toUpperCase()}`;
-      const [created] = await tx.insert(providerConnections).values({ ...values, id, organizationId, direction, name })
+      const [created] = await tx.insert(providerConnections).values({ ...values, id, organizationId, direction, name, isDefault })
         .onConflictDoNothing().returning({ id: providerConnections.id });
       if (!created) await tx.insert(providerConnections).values({
-        ...values, id, organizationId, direction, name: `${name} (${crypto.randomUUID().slice(0, 8)})`,
+        ...values, id, organizationId, direction, isDefault, name: `${name} (${crypto.randomUUID().slice(0, 8)})`,
       });
     }
   }
@@ -171,8 +192,16 @@ export class ProviderService {
           capabilities: capabilities(row.direction, row.driver, effective),
           health: "unknown" as const, lastHealthCheckAt: null,
         } : {};
+        if (changes.isDefault === true) {
+          await tx.update(providerConnections).set({ isDefault: false, updatedAt: new Date() }).where(and(
+            eq(providerConnections.organizationId, organizationId),
+            eq(providerConnections.direction, row.direction),
+            eq(providerConnections.isDefault, true),
+            ne(providerConnections.id, row.id),
+          ));
+        }
         const [updated] = await tx.update(providerConnections).set({
-          ...configUpdate, name: changes.name, enabled: changes.enabled, updatedAt: new Date(),
+          ...configUpdate, name: changes.name, enabled: changes.enabled, isDefault: changes.isDefault, updatedAt: new Date(),
         }).where(this.scope(organizationId, providerId)).returning();
         if (!updated) throw new NotFoundError();
         return this.view(updated);
@@ -186,8 +215,23 @@ export class ProviderService {
   async remove(actor: ActorContext, organizationId: string, providerId: string): Promise<void> {
     await this.authorize(actor, organizationId);
     try {
-      const removed = await this.db.delete(providerConnections).where(this.scope(organizationId, providerId)).returning({ id: providerConnections.id });
-      if (!removed.length) throw new NotFoundError();
+      await this.db.transaction(async (tx) => {
+        await this.lockOrganization(tx, organizationId);
+        const [removed] = await tx.delete(providerConnections).where(this.scope(organizationId, providerId))
+          .returning({ id: providerConnections.id, direction: providerConnections.direction, isDefault: providerConnections.isDefault });
+        if (!removed) throw new NotFoundError();
+        if (removed.isDefault) {
+          const [replacement] = await tx.select({ id: providerConnections.id }).from(providerConnections).where(and(
+            eq(providerConnections.organizationId, organizationId),
+            eq(providerConnections.direction, removed.direction),
+            eq(providerConnections.enabled, true),
+          )).orderBy(providerConnections.createdAt, providerConnections.id).limit(1);
+          if (replacement) {
+            await tx.update(providerConnections).set({ isDefault: true, updatedAt: new Date() })
+              .where(this.scope(organizationId, replacement.id));
+          }
+        }
+      });
     } catch (error) {
       if (sqlCode(error) === "23503") throw new ConflictError("Provider is in use and can be disabled instead");
       throw error;

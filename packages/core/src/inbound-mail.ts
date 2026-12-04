@@ -4,7 +4,7 @@ import {
 } from "@openagentinbox/db";
 import { limitMimeSource, normalizeSubject, parseMime, sanitizeEmailHtml, type MimeSource, type ParsedMessage } from "@openagentinbox/mail-engine";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@openagentinbox/shared";
-import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { ATTACHMENT_EXTRACT_JOB } from "./attachment-service";
 import { inboxAutomationRuleSchema, isInboxAddressAllowed, matchesInboxAddress } from "./inbox-service";
 import { mailAddressSchema } from "./mail-input";
@@ -28,7 +28,11 @@ async function getInboundInbox(
   db: Pick<MailTransaction, "select">, mail: InboundMail, lock = false,
 ) {
   const query = db.select({ inbox: inboxes }).from(inboxes).innerJoin(providerConnections, and(
-    eq(providerConnections.id, inboxes.inboundProviderId), eq(providerConnections.organizationId, inboxes.organizationId),
+    eq(providerConnections.organizationId, inboxes.organizationId),
+    or(
+      eq(providerConnections.id, inboxes.inboundProviderId),
+      and(isNull(inboxes.inboundProviderId), eq(providerConnections.isDefault, true)),
+    ),
   )).where(and(
     eq(inboxes.id, mail.inboxId), eq(inboxes.active, true), eq(providerConnections.id, mail.providerConnectionId),
     eq(providerConnections.direction, "inbound"), eq(providerConnections.enabled, true),

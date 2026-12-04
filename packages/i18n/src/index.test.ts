@@ -15,7 +15,7 @@ test("each SSR request owns its locale and can change it without affecting other
   const instances = await Promise.all(SUPPORTED_LOCALES.map(createI18n));
   expect(instances.map((instance) => instance.language)).toEqual([...SUPPORTED_LOCALES]);
   await instances[0]?.changeLanguage("ja");
-  expect(instances[0]?.t("app.name")).toBe("OpenAgentInbox");
+  expect(instances[0]?.t("app.name")).toBe("Open Agent Inbox");
   expect(instances[1]?.language).toBe("zh-CN");
 });
 

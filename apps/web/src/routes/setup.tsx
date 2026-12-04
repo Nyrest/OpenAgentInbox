@@ -610,7 +610,7 @@ function SetupWizardPage() {
             <div className="lg:col-span-6 space-y-5">
               {renderAiSectionCard('embedding')}
               {renderAiSectionCard('reranker')}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border/80 bg-card card-elevated px-4 py-3">
                 <div className="flex items-center gap-1.5">
                   <Button variant="ghost" size="sm" onClick={() => setActiveIndex(activeIndex - 1)} disabled={busy}>
                     <ArrowLeft className="size-3.5" />
@@ -643,7 +643,7 @@ function SetupWizardPage() {
                     className={cn(
                       'inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                       aiGuideFocus === focusKey
-                        ? 'bg-card text-foreground shadow-xs'
+                        ? 'bg-card text-foreground ring-1 ring-border/75 font-semibold'
                         : 'text-muted-foreground hover:text-foreground',
                     )}
                   >

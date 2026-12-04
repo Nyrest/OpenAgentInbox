@@ -14,11 +14,13 @@ export const inboxes = pgTable("inboxes", {
   inboundProviderId: text("inbound_provider_id"),
   outboundProviderId: text("outbound_provider_id"),
   active: boolean("active").notNull().default(true),
+  isCatchAll: boolean("is_catch_all").notNull().default(false),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, (table) => [
   uniqueIndex("inbox_org_email_unique").on(table.organizationId, sql`lower(${table.email})`),
   unique("inbox_org_id_unique").on(table.organizationId, table.id),
+  uniqueIndex("inbox_org_catch_all_unique").on(table.organizationId).where(sql`${table.isCatchAll}`),
   index("inbox_active_inbound_provider_idx").on(table.organizationId, table.inboundProviderId)
     .where(sql`${table.active} and ${table.inboundProviderId} is not null`),
   foreignKey({

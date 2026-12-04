@@ -3,7 +3,6 @@ import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import {
   ArrowRight,
   AtSign,
-  Globe,
   Inbox,
   Layers,
   Mail,
@@ -13,11 +12,12 @@ import {
   Sparkles,
   Trash2,
   Users,
+  Wand2,
 } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
-import { LetterAvatar, ProviderBrandIcon, StatusPulse, TintedIcon } from '@/components/brand-icons'
+import { LetterAvatar, StatusPulse, TintedIcon } from '@/components/brand-icons'
 import { EmailAvatar } from '@/components/email-avatar'
 import { EmptyState, PageHeader } from '@/components/page-header'
 import { Badge } from '@/components/ui/badge'
@@ -37,6 +37,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
@@ -74,6 +75,75 @@ export const Route = createFileRoute('/_app/inboxes')({
   component: InboxesPage,
 })
 
+type DomainChoice = {
+  value: string
+  domainId: string | null
+  name: string
+  isCurrent?: boolean
+}
+
+const RANDOM_FIRST_NAMES = [
+  'Atlas', 'Nova', 'Clara', 'Orion', 'Iris', 'Milo', 'Sora', 'Elena',
+  'Theo', 'Maya', 'Leo', 'Aria', 'Julian', 'Nora', 'Kai', 'Lina',
+] as const
+const RANDOM_LAST_NAMES = [
+  'Reid', 'Chen', 'Vega', 'Sato', 'Brooks', 'Park', 'Quinn', 'Lin',
+  'Hayes', 'Kim', 'Cole', 'Ross', 'Shaw', 'Lane', 'Cruz', 'Ward',
+] as const
+
+function generateRandomDisplayName(): string {
+  const bytes = new Uint8Array(2)
+  crypto.getRandomValues(bytes)
+  const first = RANDOM_FIRST_NAMES[bytes[0]! % RANDOM_FIRST_NAMES.length]!
+  const last = RANDOM_LAST_NAMES[bytes[1]! % RANDOM_LAST_NAMES.length]!
+  return `${first} ${last}`
+}
+
+function resolveCurrentSiteDomain(): string {
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname.trim().toLowerCase().replace(/\.$/, '')
+    if (host && host.includes('.') && !/^\d+(?:\.\d+)*$/.test(host)) return host
+  }
+  return 'openagentinbox.local'
+}
+
+function buildDomainChoices(domains: Awaited<ReturnType<typeof listDomains>>, extraDomain?: string | null): DomainChoice[] {
+  const currentHost = resolveCurrentSiteDomain()
+  const choices: DomainChoice[] = []
+  const seen = new Set<string>()
+
+  const currentRegistered = domains.find((d) => d.name.toLowerCase() === currentHost)
+  if (currentRegistered) {
+    choices.push({ value: currentRegistered.id, domainId: currentRegistered.id, name: currentRegistered.name, isCurrent: true })
+    seen.add(currentRegistered.name.toLowerCase())
+  } else {
+    choices.push({ value: '__current__', domainId: null, name: currentHost, isCurrent: true })
+    seen.add(currentHost)
+  }
+
+  for (const d of domains) {
+    const key = d.name.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    choices.push({ value: d.id, domainId: d.id, name: d.name })
+  }
+
+  if (extraDomain) {
+    const normalized = extraDomain.trim().toLowerCase()
+    if (normalized && !seen.has(normalized)) {
+      choices.push({ value: `__extra__:${normalized}`, domainId: null, name: normalized })
+    }
+  }
+
+  return choices
+}
+
+function sanitizeLocalPart(raw: string): string {
+  const trimmed = raw.trim()
+  const atIndex = trimmed.indexOf('@')
+  return (atIndex >= 0 ? trimmed.slice(0, atIndex) : trimmed).replace(/\s+/g, '')
+}
+
 function InboxesPage() {
   const { t } = useTranslation()
   const { notify } = useToast()
@@ -84,12 +154,13 @@ function InboxesPage() {
 
   const [manageId, setManageId] = useState<string | null>(routeSearch.manage ?? null)
   const [createOpen, setCreateOpen] = useState(false)
-  const [newEmail, setNewEmail] = useState('')
+  const [newLocalPart, setNewLocalPart] = useState('')
   const [newDisplayName, setNewDisplayName] = useState('')
   const [newSignature, setNewSignature] = useState('')
-  const [newDomainId, setNewDomainId] = useState<string>('none')
-  const [newInboundId, setNewInboundId] = useState<string>('none')
-  const [newOutboundId, setNewOutboundId] = useState<string>('none')
+  const [newDomainValue, setNewDomainValue] = useState<string>('__current__')
+  const [newInboundId, setNewInboundId] = useState<string>('default')
+  const [newOutboundId, setNewOutboundId] = useState<string>('default')
+  const [newIsCatchAll, setNewIsCatchAll] = useState(false)
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -125,10 +196,19 @@ function InboxesPage() {
   const providers = providersQuery.data ?? []
   const inboundProviders = providers.filter((p) => p.direction === 'inbound')
   const outboundProviders = providers.filter((p) => p.direction === 'outbound')
-
-  const domainMap = useMemo(() => new Map(domains.map((d) => [d.id, d.name])), [domains])
-  const providerMap = useMemo(() => new Map(providers.map((p) => [p.id, p])), [providers])
+  const defaultInbound = inboundProviders.find((p) => p.isDefault)
+  const defaultOutbound = outboundProviders.find((p) => p.isDefault)
   const managedInbox = inboxes.find((i) => i.id === manageId) ?? null
+
+  const domainChoices = useMemo(() => buildDomainChoices(domains), [domains])
+  const selectedCreateDomain =
+    domainChoices.find((c) => c.value === newDomainValue) ?? domainChoices[0]!
+
+  useEffect(() => {
+    if (!domainChoices.some((c) => c.value === newDomainValue) && domainChoices[0]) {
+      setNewDomainValue(domainChoices[0].value)
+    }
+  }, [domainChoices, newDomainValue])
 
   function closeManage() {
     setManageId(null)
@@ -140,26 +220,35 @@ function InboxesPage() {
   async function handleCreate(event: FormEvent) {
     event.preventDefault()
     if (!organizationId) return
+    const localPart = sanitizeLocalPart(newLocalPart).toLowerCase()
+    if (!localPart) return
+    const fullEmail = `${localPart}@${selectedCreateDomain.name}`
+    const resolvedDisplayName = newDisplayName.trim() || generateRandomDisplayName()
+
     setBusy(true)
     try {
       await createInbox({
         data: {
           organizationId,
           inbox: {
-            email: newEmail.trim(),
-            displayName: newDisplayName.trim() || null,
+            email: fullEmail,
+            displayName: resolvedDisplayName,
             signature: newSignature.trim() || null,
-            domainId: newDomainId === 'none' ? null : newDomainId,
-            inboundProviderId: newInboundId === 'none' ? null : newInboundId,
-            outboundProviderId: newOutboundId === 'none' ? null : newOutboundId,
+            domainId: selectedCreateDomain.domainId,
+            inboundProviderId: newInboundId === 'default' ? null : newInboundId,
+            outboundProviderId: newOutboundId === 'default' ? null : newOutboundId,
+            isCatchAll: newIsCatchAll,
           },
         },
       })
       void queryClient.invalidateQueries({ queryKey: ['inboxes', organizationId] })
       setCreateOpen(false)
-      setNewEmail('')
+      setNewLocalPart('')
       setNewDisplayName('')
       setNewSignature('')
+      setNewInboundId('default')
+      setNewOutboundId('default')
+      setNewIsCatchAll(false)
       notify(t('common.savedSuccessfully'), 'success')
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
@@ -224,102 +313,72 @@ function InboxesPage() {
             <TableHeader>
               <TableRow className="bg-muted/50 hover:bg-muted/50">
                 <TableHead className="pl-5">{t('inboxes.emailAddress')}</TableHead>
-                <TableHead>{t('inboxes.domain')}</TableHead>
-                <TableHead>{t('nav.providers')}</TableHead>
                 <TableHead>{t('common.status')}</TableHead>
                 <TableHead className="text-right pr-5">{t('common.actions')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {inboxes.map((inbox) => {
-                const inProv = inbox.inboundProviderId ? providerMap.get(inbox.inboundProviderId) : null
-                const outProv = inbox.outboundProviderId ? providerMap.get(inbox.outboundProviderId) : null
-                const domainName = inbox.domainId ? domainMap.get(inbox.domainId) : null
-
-                return (
-                  <TableRow
-                    key={inbox.id}
-                    onClick={() => void navigate({ to: '/inbox', search: { inboxId: inbox.id } })}
-                    className="group cursor-pointer"
-                  >
-                    <TableCell className="pl-5 py-3.5">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <EmailAvatar email={inbox.email} text={inbox.displayName || inbox.email} size="sm" />
-                        <div className="min-w-0">
+              {inboxes.map((inbox) => (
+                <TableRow
+                  key={inbox.id}
+                  onClick={() => void navigate({ to: '/inbox', search: { inboxId: inbox.id } })}
+                  className="group cursor-pointer"
+                >
+                  <TableCell className="pl-5 py-3.5">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <EmailAvatar email={inbox.email} text={inbox.displayName || inbox.email} size="sm" />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 min-w-0">
                           <p className="text-sm font-medium text-foreground truncate">
                             {inbox.displayName || inbox.email}
                           </p>
-                          <p className="font-mono text-xs text-muted-foreground truncate">{inbox.email}</p>
+                          {inbox.isCatchAll && (
+                            <Badge variant="default" className="shrink-0">
+                              {t('inboxes.catchAllBadge')}
+                            </Badge>
+                          )}
                         </div>
+                        <p className="font-mono text-xs text-muted-foreground truncate">{inbox.email}</p>
                       </div>
-                    </TableCell>
-                    <TableCell>
-                      {domainName ? (
-                        <Badge variant="outline" className="gap-1 font-mono">
-                          <Globe className="size-3" />
-                          <span>{domainName}</span>
-                        </Badge>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">—</span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {inProv && (
-                          <span className="inline-flex items-center gap-1.5 rounded-md border py-0.5 pl-0.5 pr-2 text-2xs font-medium">
-                            <ProviderBrandIcon driver={inProv.driver} size="sm" />
-                            <span className="truncate max-w-28">{inProv.name}</span>
-                          </span>
-                        )}
-                        {outProv && (
-                          <span className="inline-flex items-center gap-1.5 rounded-md border py-0.5 pl-0.5 pr-2 text-2xs font-medium">
-                            <ProviderBrandIcon driver={outProv.driver} size="sm" />
-                            <span className="truncate max-w-28">{outProv.name}</span>
-                          </span>
-                        )}
-                        {!inProv && !outProv && (
-                          <span className="text-xs text-muted-foreground">{t('inboxes.noProviderAssigned')}</span>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <StatusPulse
-                        tone={inbox.active ? 'healthy' : 'neutral'}
-                        label={inbox.active ? t('common.active') : t('common.inactive')}
-                      />
-                    </TableCell>
-                    <TableCell className="text-right pr-5">
-                      <div className="inline-flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
-                        <Button variant="outline" size="sm" className="h-8 gap-1" asChild>
-                          <Link to="/inbox" search={{ inboxId: inbox.id }}>
-                            <span>{t('inboxes.openMailbox')}</span>
-                            <ArrowRight className="size-3.5" />
-                          </Link>
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          title={t('inboxes.manageSettings')}
-                          aria-label={t('inboxes.manageSettings')}
-                          onClick={() => setManageId(inbox.id)}
-                        >
-                          <SlidersHorizontal className="size-3.5" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          className="hover:bg-destructive/10"
-                          title={t('common.delete')}
-                          aria-label={t('common.delete')}
-                          onClick={() => void handleQuickDelete(inbox.id, inbox.email)}
-                        >
-                          <Trash2 className="size-3.5 text-destructive" />
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <StatusPulse
+                      tone={inbox.active ? 'healthy' : 'neutral'}
+                      label={inbox.active ? t('common.active') : t('common.inactive')}
+                    />
+                  </TableCell>
+                  <TableCell className="text-right pr-5">
+                    <div className="inline-flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+                      <Button variant="outline" size="sm" className="h-8 gap-1" asChild>
+                        <Link to="/inbox" search={{ inboxId: inbox.id }}>
+                          <span>{t('inboxes.openMailbox')}</span>
+                          <ArrowRight className="size-3.5" />
+                        </Link>
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        title={t('inboxes.manageSettings')}
+                        aria-label={t('inboxes.manageSettings')}
+                        onClick={() => setManageId(inbox.id)}
+                      >
+                        <SlidersHorizontal className="size-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className="hover:bg-destructive-soft"
+                        title={t('common.delete')}
+                        aria-label={t('common.delete')}
+                        onClick={() => void handleQuickDelete(inbox.id, inbox.email)}
+                      >
+                        <Trash2 className="size-3.5 text-destructive" />
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
             </TableBody>
           </Table>
         </Card>
@@ -362,61 +421,79 @@ function InboxesPage() {
           <form onSubmit={handleCreate}>
             <DialogBody>
               {/* Live Sender Preview Pill */}
-              <div className="flex items-center gap-3 rounded-xl border border-primary/20 bg-primary/5 px-3.5 py-2.5">
-                <LetterAvatar text={newDisplayName || newEmail || 'A'} size="sm" />
+              <div className="flex items-center gap-3 rounded-xl border border-primary/20 bg-accent/40 px-3.5 py-2.5">
+                <LetterAvatar text={newDisplayName || newLocalPart || 'A'} size="sm" />
                 <div className="min-w-0">
                   <p className="text-xs font-semibold truncate">
-                    {newDisplayName.trim() || t('inboxes.displayNamePlaceholder')}
+                    {newDisplayName.trim() || t('inboxes.displayNameAutoPlaceholder')}
                   </p>
                   <p className="font-mono text-2xs text-muted-foreground truncate">
-                    &lt;{newEmail.trim() || t('inboxes.emailPlaceholder')}&gt;
+                    &lt;{sanitizeLocalPart(newLocalPart) || t('inboxes.emailLocalPartPlaceholder')}@{selectedCreateDomain.name}&gt;
                   </p>
                 </div>
               </div>
 
               <div className="grid gap-3.5 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="inbox-email">
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor="inbox-local-part">
                     {t('inboxes.emailAddress')}
                     <span className="text-destructive ml-0.5">*</span>
                   </Label>
-                  <Input
-                    id="inbox-email"
-                    type="email"
-                    value={newEmail}
-                    onChange={(e) => setNewEmail(e.target.value)}
-                    placeholder={t('inboxes.emailPlaceholder')}
-                    required
-                  />
+                  <div className="flex items-center rounded-xl border border-input bg-card overflow-hidden focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/25">
+                    <input
+                      id="inbox-local-part"
+                      value={newLocalPart}
+                      onChange={(e) => setNewLocalPart(sanitizeLocalPart(e.target.value))}
+                      placeholder={t('inboxes.emailLocalPartPlaceholder')}
+                      className="h-9 flex-1 min-w-0 bg-transparent px-3.5 text-sm outline-none placeholder:text-muted-foreground/75"
+                      required
+                    />
+                    <span className="h-9 inline-flex items-center border-l border-border/70 bg-muted/50 px-3 font-mono text-xs text-muted-foreground shrink-0 max-w-[55%] truncate">
+                      @{selectedCreateDomain.name}
+                    </span>
+                  </div>
                 </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="inbox-display">{t('inboxes.displayName')}</Label>
-                  <Input
-                    id="inbox-display"
-                    value={newDisplayName}
-                    onChange={(e) => setNewDisplayName(e.target.value)}
-                    placeholder={t('inboxes.displayNamePlaceholder')}
-                  />
-                </div>
-              </div>
 
-              <div className="grid gap-3 sm:grid-cols-3">
                 <div className="space-y-1.5">
                   <Label>{t('inboxes.domain')}</Label>
-                  <Select value={newDomainId} onValueChange={setNewDomainId}>
+                  <Select value={selectedCreateDomain.value} onValueChange={setNewDomainValue}>
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">{t('common.none')}</SelectItem>
-                      {domains.map((d) => (
-                        <SelectItem key={d.id} value={d.id}>
-                          {d.name}
+                      {domainChoices.map((choice) => (
+                        <SelectItem key={choice.value} value={choice.value}>
+                          {choice.isCurrent ? `${choice.name} (${t('inboxes.currentDomainTag')})` : choice.name}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
                 </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="inbox-display">{t('inboxes.displayName')}</Label>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-2 text-2xs text-primary"
+                      onClick={() => setNewDisplayName(generateRandomDisplayName())}
+                    >
+                      <Wand2 className="size-3" />
+                      <span>{t('inboxes.generateName')}</span>
+                    </Button>
+                  </div>
+                  <Input
+                    id="inbox-display"
+                    value={newDisplayName}
+                    onChange={(e) => setNewDisplayName(e.target.value)}
+                    placeholder={t('inboxes.displayNameAutoPlaceholder')}
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label>{t('inboxes.inboundProvider')}</Label>
                   <Select value={newInboundId} onValueChange={setNewInboundId}>
@@ -424,7 +501,11 @@ function InboxesPage() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">{t('inboxes.noProviderAssigned')}</SelectItem>
+                      <SelectItem value="default">
+                        {defaultInbound
+                          ? t('inboxes.defaultProviderNamed', { name: defaultInbound.name })
+                          : t('inboxes.defaultProvider')}
+                      </SelectItem>
                       {inboundProviders.map((p) => (
                         <SelectItem key={p.id} value={p.id}>
                           {p.name}
@@ -440,7 +521,11 @@ function InboxesPage() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">{t('inboxes.noProviderAssigned')}</SelectItem>
+                      <SelectItem value="default">
+                        {defaultOutbound
+                          ? t('inboxes.defaultProviderNamed', { name: defaultOutbound.name })
+                          : t('inboxes.defaultProvider')}
+                      </SelectItem>
                       {outboundProviders.map((p) => (
                         <SelectItem key={p.id} value={p.id}>
                           {p.name}
@@ -449,6 +534,21 @@ function InboxesPage() {
                     </SelectContent>
                   </Select>
                 </div>
+              </div>
+
+              <div className="flex items-start justify-between gap-4 rounded-xl border border-border/80 bg-muted/25 px-4 py-3">
+                <div className="space-y-0.5">
+                  <Label htmlFor="inbox-catch-all" className="text-sm font-medium">
+                    {t('inboxes.catchAll')}
+                  </Label>
+                  <p className="text-xs text-muted-foreground">{t('inboxes.catchAllHint')}</p>
+                </div>
+                <Switch
+                  id="inbox-catch-all"
+                  checked={newIsCatchAll}
+                  onCheckedChange={setNewIsCatchAll}
+                  className="mt-0.5 shrink-0"
+                />
               </div>
 
               <div className="space-y-1.5">
@@ -500,11 +600,25 @@ function InboxSettingsModalContent({
   const { notify } = useToast()
   const queryClient = useQueryClient()
 
+  const inboxEmailParts = inbox.email.split('@')
+  const inboxLocalPart = inboxEmailParts[0] ?? ''
+  const inboxDomainPart = inboxEmailParts[1] ?? resolveCurrentSiteDomain()
+
+  const domainChoices = useMemo(() => buildDomainChoices(domains, inboxDomainPart), [domains, inboxDomainPart])
+  const initialDomainChoice =
+    (inbox.domainId && domainChoices.find((c) => c.domainId === inbox.domainId)) ||
+    domainChoices.find((c) => c.name.toLowerCase() === inboxDomainPart.toLowerCase()) ||
+    domainChoices[0]!
+
+  const defaultInbound = inboundProviders.find((p) => p.isDefault)
+  const defaultOutbound = outboundProviders.find((p) => p.isDefault)
+
   const [displayName, setDisplayName] = useState(inbox.displayName ?? '')
   const [signature, setSignature] = useState(inbox.signature ?? '')
-  const [domainId, setDomainId] = useState(inbox.domainId ?? 'none')
-  const [inboundProviderId, setInboundProviderId] = useState(inbox.inboundProviderId ?? 'none')
-  const [outboundProviderId, setOutboundProviderId] = useState(inbox.outboundProviderId ?? 'none')
+  const [domainValue, setDomainValue] = useState(initialDomainChoice.value)
+  const [inboundProviderId, setInboundProviderId] = useState(inbox.inboundProviderId ?? 'default')
+  const [outboundProviderId, setOutboundProviderId] = useState(inbox.outboundProviderId ?? 'default')
+  const [isCatchAll, setIsCatchAll] = useState(Boolean(inbox.isCatchAll))
   const [saving, setSaving] = useState(false)
 
   const membersQuery = useQuery({
@@ -530,7 +644,8 @@ function InboxSettingsModalContent({
 
   const [memberUserId, setMemberUserId] = useState('')
   const [memberPerm, setMemberPerm] = useState<'read' | 'send' | 'manage'>('send')
-  const [aliasEmail, setAliasEmail] = useState('')
+  const [aliasLocalPart, setAliasLocalPart] = useState('')
+  const [aliasDomainValue, setAliasDomainValue] = useState(initialDomainChoice.value)
   const [accessAction, setAccessAction] = useState<'allow' | 'block'>('block')
   const [accessOp, setAccessOp] = useState<'receive' | 'send' | 'reply'>('receive')
   const [accessPattern, setAccessPattern] = useState('')
@@ -546,19 +661,25 @@ function InboxSettingsModalContent({
   const [filterRead, setFilterRead] = useState(true)
   const [filterArchive, setFilterArchive] = useState(false)
 
+  const selectedDomainChoice = domainChoices.find((c) => c.value === domainValue) ?? domainChoices[0]!
+  const selectedAliasDomain = domainChoices.find((c) => c.value === aliasDomainValue) ?? domainChoices[0]!
+
   async function saveGeneral(event: FormEvent) {
     event.preventDefault()
     setSaving(true)
     try {
+      const nextEmail = `${inboxLocalPart}@${selectedDomainChoice.name}`
       await updateInbox({
         data: {
           inboxId: inbox.id,
           changes: {
+            ...(nextEmail.toLowerCase() !== inbox.email.toLowerCase() ? { email: nextEmail } : {}),
             displayName: displayName.trim() || null,
             signature: signature.trim() || null,
-            domainId: domainId === 'none' ? null : domainId,
-            inboundProviderId: inboundProviderId === 'none' ? null : inboundProviderId,
-            outboundProviderId: outboundProviderId === 'none' ? null : outboundProviderId,
+            domainId: selectedDomainChoice.domainId,
+            inboundProviderId: inboundProviderId === 'default' ? null : inboundProviderId,
+            outboundProviderId: outboundProviderId === 'default' ? null : outboundProviderId,
+            isCatchAll,
           },
         },
       })
@@ -673,15 +794,14 @@ function InboxSettingsModalContent({
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="space-y-1.5">
                   <Label>{t('inboxes.domain')}</Label>
-                  <Select value={domainId} onValueChange={setDomainId}>
+                  <Select value={selectedDomainChoice.value} onValueChange={setDomainValue}>
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">{t('common.none')}</SelectItem>
-                      {domains.map((d) => (
-                        <SelectItem key={d.id} value={d.id}>
-                          {d.name}
+                      {domainChoices.map((choice) => (
+                        <SelectItem key={choice.value} value={choice.value}>
+                          {choice.isCurrent ? `${choice.name} (${t('inboxes.currentDomainTag')})` : choice.name}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -694,7 +814,11 @@ function InboxSettingsModalContent({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">{t('inboxes.noProviderAssigned')}</SelectItem>
+                      <SelectItem value="default">
+                        {defaultInbound
+                          ? t('inboxes.defaultProviderNamed', { name: defaultInbound.name })
+                          : t('inboxes.defaultProvider')}
+                      </SelectItem>
                       {inboundProviders.map((p) => (
                         <SelectItem key={p.id} value={p.id}>
                           {p.name}
@@ -710,7 +834,11 @@ function InboxSettingsModalContent({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">{t('inboxes.noProviderAssigned')}</SelectItem>
+                      <SelectItem value="default">
+                        {defaultOutbound
+                          ? t('inboxes.defaultProviderNamed', { name: defaultOutbound.name })
+                          : t('inboxes.defaultProvider')}
+                      </SelectItem>
                       {outboundProviders.map((p) => (
                         <SelectItem key={p.id} value={p.id}>
                           {p.name}
@@ -719,6 +847,20 @@ function InboxSettingsModalContent({
                     </SelectContent>
                   </Select>
                 </div>
+              </div>
+              <div className="flex items-start justify-between gap-4 rounded-xl border border-border/80 bg-muted/25 px-4 py-3">
+                <div className="space-y-0.5">
+                  <Label htmlFor="edit-inbox-catch-all" className="text-sm font-medium">
+                    {t('inboxes.catchAll')}
+                  </Label>
+                  <p className="text-xs text-muted-foreground">{t('inboxes.catchAllHint')}</p>
+                </div>
+                <Switch
+                  id="edit-inbox-catch-all"
+                  checked={isCatchAll}
+                  onCheckedChange={setIsCatchAll}
+                  className="mt-0.5 shrink-0"
+                />
               </div>
               <div className="space-y-1.5">
                 <Label>{t('inboxes.signature')}</Label>
@@ -803,20 +945,40 @@ function InboxSettingsModalContent({
 
           <TabsContent value="aliases" className="space-y-4">
             <p className="text-xs text-muted-foreground">{t('inboxes.aliasesHint')}</p>
-            <div className="flex gap-2">
-              <Input
-                type="email"
-                value={aliasEmail}
-                onChange={(e) => setAliasEmail(e.target.value)}
-                placeholder={t('inboxes.aliasPlaceholder')}
-              />
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="flex flex-1 items-center rounded-xl border border-input bg-card overflow-hidden focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/25">
+                <input
+                  value={aliasLocalPart}
+                  onChange={(e) => setAliasLocalPart(sanitizeLocalPart(e.target.value))}
+                  placeholder={t('inboxes.aliasNamePlaceholder')}
+                  className="h-9 flex-1 min-w-0 bg-transparent px-3.5 text-sm outline-none placeholder:text-muted-foreground/75"
+                />
+                <span className="text-xs font-mono text-muted-foreground px-1.5 shrink-0">@</span>
+                <Select value={selectedAliasDomain.value} onValueChange={setAliasDomainValue}>
+                  <SelectTrigger className="h-9 w-auto max-w-48 border-0 border-l border-border/70 rounded-none bg-muted/40 font-mono text-xs focus-visible:ring-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {domainChoices.map((choice) => (
+                      <SelectItem key={choice.value} value={choice.value}>
+                        {choice.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
               <Button
                 size="sm"
-                disabled={!aliasEmail.trim()}
+                className="h-9 rounded-xl shrink-0"
+                disabled={!sanitizeLocalPart(aliasLocalPart)}
                 onClick={async () => {
+                  const prefix = sanitizeLocalPart(aliasLocalPart).toLowerCase()
+                  if (!prefix) return
                   try {
-                    await addInboxAlias({ data: { inboxId: inbox.id, alias: { email: aliasEmail.trim() } } })
-                    setAliasEmail('')
+                    await addInboxAlias({
+                      data: { inboxId: inbox.id, alias: { email: `${prefix}@${selectedAliasDomain.name}` } },
+                    })
+                    setAliasLocalPart('')
                     void queryClient.invalidateQueries({ queryKey: ['inbox-aliases', inbox.id] })
                     notify(t('common.savedSuccessfully'), 'success')
                   } catch (err) {
@@ -829,7 +991,7 @@ function InboxSettingsModalContent({
             </div>
             <div className="space-y-1.5">
               {(aliasesQuery.data ?? []).map((alias) => (
-                <div key={alias.id} className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
+                <div key={alias.id} className="flex items-center justify-between gap-2 rounded-xl border border-border/80 px-3.5 py-2 text-xs">
                   <span className="font-mono font-medium">{alias.email}</span>
                   <Button
                     variant="ghost"

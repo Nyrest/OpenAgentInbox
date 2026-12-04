@@ -2,7 +2,7 @@ import {
   attachments, backgroundJobs, drafts, inboxAliases, inboxes, labels, messageLabels, messageRecipients, messageSearchDocuments,
   messages, threads, type Db,
 } from "@openagentinbox/db";
-import type { MailAddress } from "@openagentinbox/mail-engine";
+import { countRemoteImages, sanitizeEmailHtml, type MailAddress } from "@openagentinbox/mail-engine";
 import type { DeliveryEvent } from "@openagentinbox/providers";
 import { ConflictError, NotFoundError, ValidationError, type ActorContext } from "@openagentinbox/shared";
 import type { AttachmentStorage } from "@openagentinbox/storage";
@@ -17,7 +17,7 @@ import {
   decodeMailCursor, forwardMessageSchema, mailAddressSchema, mailPage, messageLabelSchema, messageListSchema, messageLocatorSchema,
   messageStateSchema, parseMailInput, replyMessageSchema, sendMessageSchema, threadListSchema, threadLocatorSchema,
 } from "./mail-input";
-import { attachmentMetadata, type MailContext, type StoredAttachment } from "./mail-storage";
+import { attachmentMetadata, inlineAttachmentPath, type MailContext, type StoredAttachment } from "./mail-storage";
 import {
   mailFingerprint, processOutboundJob, queueOutbound, reconcileFailedOutboundJobs, recordDeliveryEvents,
   type OutboundProviderResolver, type OutgoingMail,
@@ -116,10 +116,12 @@ export class MessageService {
     return mailPage(rows.map(({ thread }) => thread), data.limit, (row) => row.lastMessageAt);
   }
 
-  async getMessage(actor: ActorContext, input: Locator) {
-    const { inboxId, messageId } = parseMailInput(messageLocatorSchema, input);
+  async getMessage(actor: ActorContext, input: Locator & { allowRemoteImages?: boolean }) {
+    const { inboxId, messageId } = parseMailInput(messageLocatorSchema, {
+      inboxId: input.inboxId, messageId: input.messageId,
+    });
     await this.authz.requireInbox(actor, inboxId, "read", "messages:read");
-    const [message] = await this.db.select(detailFields).from(messages)
+    const [message] = await this.db.select({ ...detailFields, htmlBody: messages.htmlBody }).from(messages)
       .where(and(eq(messages.inboxId, inboxId), eq(messages.id, messageId)));
     if (!message) throw new NotFoundError();
     const [recipients, parts, assignedLabels] = await Promise.all([
@@ -129,7 +131,81 @@ export class MessageService {
         .innerJoin(labels, and(eq(labels.id, messageLabels.labelId), eq(labels.inboxId, inboxId)))
         .where(eq(messageLabels.messageId, message.id)).orderBy(labels.name, labels.id),
     ]);
-    return { ...message, recipients, attachments: parts, labels: assignedLabels };
+    const { htmlBody, ...publicMessage } = message;
+    const remoteImageCount = htmlBody ? countRemoteImages(htmlBody) : 0;
+    let sanitizedHtml = publicMessage.sanitizedHtml;
+    const remoteImagesLoaded = Boolean(input.allowRemoteImages && htmlBody && remoteImageCount > 0);
+    if (remoteImagesLoaded && htmlBody) {
+      const inlineMap = new Map<string, string>();
+      for (const part of parts) {
+        if (part.contentId) {
+          const path = inlineAttachmentPath(part.id, part.contentType);
+          if (path) inlineMap.set(part.contentId, path);
+        }
+      }
+      sanitizedHtml = sanitizeEmailHtml(htmlBody, (cid) => inlineMap.get(cid), { allowRemoteImages: true });
+    }
+    return {
+      ...publicMessage,
+      sanitizedHtml,
+      remoteImageCount,
+      remoteImagesLoaded,
+      recipients,
+      attachments: parts,
+      labels: assignedLabels,
+    };
+  }
+
+  async getRawMessage(actor: ActorContext, input: Locator) {
+    const { inboxId, messageId } = parseMailInput(messageLocatorSchema, input);
+    await this.authz.requireInbox(actor, inboxId, "read", "messages:read");
+    const [message] = await this.db.select({ rawStorageKey: messages.rawStorageKey }).from(messages)
+      .where(and(eq(messages.inboxId, inboxId), eq(messages.id, messageId)));
+    if (!message) throw new NotFoundError();
+    if (!message.rawStorageKey) {
+      return { raw: "", truncated: false, sizeBytes: 0, available: false };
+    }
+    const maxBytes = 512 * 1024;
+    let stream: ReadableStream<Uint8Array>;
+    try {
+      stream = await this.context.storage.download(message.rawStorageKey);
+    } catch {
+      return { raw: "", truncated: false, sizeBytes: 0, available: false };
+    }
+    const reader = stream.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    let truncated = false;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (totalBytes + value.byteLength > maxBytes) {
+          const remaining = maxBytes - totalBytes;
+          if (remaining > 0) chunks.push(value.subarray(0, remaining));
+          totalBytes += value.byteLength;
+          truncated = true;
+          await reader.cancel();
+          break;
+        }
+        chunks.push(value);
+        totalBytes += value.byteLength;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return {
+      raw: new TextDecoder("utf-8", { fatal: false }).decode(merged),
+      truncated,
+      sizeBytes: totalBytes,
+      available: true,
+    };
   }
 
   async getThread(actor: ActorContext, input: z.input<typeof threadLocatorSchema>) {

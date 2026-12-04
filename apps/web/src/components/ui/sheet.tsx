@@ -19,7 +19,7 @@ export function SheetContent({
       <DialogPrimitive.Content
         className={cn(
           'fixed inset-y-0 z-50 flex w-72 max-w-[85vw] flex-col bg-sidebar text-sidebar-foreground dialog-elevated transition ease-in-out border-sidebar-border',
-          side === 'left' ? 'left-0 border-r rounded-r-2xl' : 'right-0 border-l rounded-l-2xl',
+          side === 'left' ? 'left-0 border-r sm:rounded-r-2xl' : 'right-0 border-l sm:rounded-l-2xl',
           className,
         )}
         {...props}

@@ -9,6 +9,7 @@ import { requireWebSession } from './session.server'
 
 const THEME_COOKIE_NAME = 'oai_theme'
 const ACCENT_COOKIE_NAME = 'oai_accent'
+const REMOTE_IMAGES_COOKIE_NAME = 'oai_remote_images'
 const VALID_ACCENTS = new Set(['indigo', 'blue', 'violet', 'emerald', 'rose', 'amber'] as const)
 type ShellAccent = 'indigo' | 'blue' | 'violet' | 'emerald' | 'rose' | 'amber'
 
@@ -32,6 +33,15 @@ function readAccentCookie(cookieHeader: string | null): ShellAccent | undefined 
   return undefined
 }
 
+function readRemoteImagesCookie(cookieHeader: string | null): boolean {
+  if (!cookieHeader) return false
+  for (const item of cookieHeader.split(';')) {
+    const [name, value] = item.trim().split('=', 2)
+    if (name === REMOTE_IMAGES_COOKIE_NAME) return value === '1'
+  }
+  return false
+}
+
 function themeCookie(theme: Theme, secure: boolean): string {
   return `${THEME_COOKIE_NAME}=${theme}; Path=/; Max-Age=31536000; SameSite=Lax${secure ? '; Secure' : ''}`
 }
@@ -39,8 +49,8 @@ function themeCookie(theme: Theme, secure: boolean): string {
 export const getAuthCapabilities = createServerFn().handler(async () => {
   return {
     allowSignUp: process.env.AUTH_ALLOW_SIGNUP === 'true',
-    twoFactorEnabled: process.env.AUTH_ENABLE_TWO_FACTOR === 'true',
-    passkeyEnabled: process.env.AUTH_ENABLE_PASSKEY === 'true',
+    twoFactorEnabled: true,
+    passkeyEnabled: true,
   }
 })
 
@@ -52,7 +62,7 @@ export const getCurrentSession = createServerFn().handler(async () => {
     query: { disableCookieCache: true },
   })
   if (!result || result.user.banned) return null
-  const { id, name, email, image, locale, theme, timezone, role } = result.user
+  const { id, name, email, image, locale, theme, timezone, role, twoFactorEnabled } = result.user
   return {
     user: {
       id,
@@ -63,6 +73,7 @@ export const getCurrentSession = createServerFn().handler(async () => {
       theme,
       timezone,
       role: typeof role === 'string' ? role : null,
+      twoFactorEnabled: Boolean(twoFactorEnabled),
     },
     expiresAt: result.session.expiresAt,
   }
@@ -80,6 +91,7 @@ export const getShellPreferences = createServerFn().handler(async () => {
     }),
     theme: themeSchema.safeParse(session?.user.theme).data ?? readThemeCookie(cookieHeader) ?? 'system',
     accent: readAccentCookie(cookieHeader) ?? 'indigo',
+    loadRemoteImages: readRemoteImagesCookie(cookieHeader),
     timezone: session?.user.timezone ?? 'UTC',
   }
 })

@@ -25,10 +25,19 @@ export const listThreads = createServerFn().validator(threadListSchema).handler(
   return messages.listThreads(actor, data)
 })
 
-export const getMessage = createServerFn().validator(messageLocatorSchema).handler(async ({ data }) => {
-  const { actor, messages } = await requireWebSession()
-  return messages.getMessage(actor, data)
-})
+export const getMessage = createServerFn()
+  .validator(messageLocatorSchema.extend({ allowRemoteImages: z.boolean().optional() }))
+  .handler(async ({ data }) => {
+    const { actor, messages } = await requireWebSession()
+    return messages.getMessage(actor, data)
+  })
+
+export const getMessageRawSource = createServerFn()
+  .validator(messageLocatorSchema)
+  .handler(async ({ data }) => {
+    const { actor, messages } = await requireWebSession()
+    return messages.getRawMessage(actor, data)
+  })
 
 export const getThread = createServerFn().validator(threadLocatorSchema).handler(async ({ data }) => {
   const { actor, messages } = await requireWebSession()

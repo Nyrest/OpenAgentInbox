@@ -1,4 +1,4 @@
-import { formatNumber, SUPPORTED_LOCALES, type Locale } from '@openagentinbox/i18n'
+import { formatDate, formatNumber, SUPPORTED_LOCALES, type Locale } from '@openagentinbox/i18n'
 import type { Theme } from '@openagentinbox/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
@@ -6,9 +6,11 @@ import {
   BookOpen,
   Building2,
   Check,
+  Copy,
   Database,
   Fingerprint,
   Globe,
+  Image as ImageIcon,
   KeyRound,
   Languages,
   Lock,
@@ -48,7 +50,6 @@ import { ACCENT_PRESETS, usePreferences, type AccentColor } from '@/lib/preferen
 import { systemSettingsQuery } from '@/lib/system-settings'
 import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/lib/workspace'
-import { getAuthCapabilities } from '@/server/auth.functions'
 import {
   createOrganizationInvitation,
   listOrganizationInvitations,
@@ -76,7 +77,6 @@ export const Route = createFileRoute('/_app/settings')({
   validateSearch: z.object({
     tab: settingsTabSchema.optional(),
   }),
-  loader: () => getAuthCapabilities(),
   component: SettingsPage,
 })
 
@@ -105,14 +105,32 @@ const ACCENT_SWATCHES: Record<AccentColor, string> = {
   amber: 'oklch(0.65 0.175 55)',
 }
 
+function extractTotpSecret(uri: string): string {
+  try {
+    return new URL(uri).searchParams.get('secret') ?? ''
+  } catch {
+    return ''
+  }
+}
+
 function SettingsPage() {
   const { t } = useTranslation()
   const { notify } = useToast()
   const navigate = useNavigate()
-  const capabilities = Route.useLoaderData()
   const routeSearch = Route.useSearch()
-  const { locale, theme, accent, timezone, setLocale, setTheme, setAccent, setTimezone } = usePreferences()
-  const { organizationId, activeOrganization, refreshOrganizations, isPlatformAdmin, enhancedAvatar } = useWorkspace()
+  const {
+    locale,
+    theme,
+    accent,
+    timezone,
+    loadRemoteImages,
+    setLocale,
+    setTheme,
+    setAccent,
+    setTimezone,
+    setLoadRemoteImages,
+  } = usePreferences()
+  const { user, organizationId, activeOrganization, refreshOrganizations, isPlatformAdmin, enhancedAvatar } = useWorkspace()
   const queryClient = useQueryClient()
 
   const canManageWorkspace =
@@ -164,6 +182,142 @@ function SettingsPage() {
     },
     onError: () => notify(t('common.unexpectedError'), 'error'),
   })
+
+  // Security: Two-Factor Authentication & Passkeys (always available)
+  const [twoFactorEnabled, setTwoFactorEnabled] = useState(Boolean(user.twoFactorEnabled))
+  const [twoFactorPassword, setTwoFactorPassword] = useState('')
+  const [twoFactorCode, setTwoFactorCode] = useState('')
+  const [totpSetup, setTotpSetup] = useState<{ totpURI: string; secret: string; backupCodes: string[] } | null>(null)
+  const [backupCodesNotice, setBackupCodesNotice] = useState<string[] | null>(null)
+  const [securityBusy, setSecurityBusy] = useState(false)
+  const [passkeyName, setPasskeyName] = useState('')
+
+  useEffect(() => {
+    setTwoFactorEnabled(Boolean(user.twoFactorEnabled))
+  }, [user.twoFactorEnabled])
+
+  const passkeysQuery = useQuery({
+    queryKey: ['user-passkeys'],
+    enabled: activeTab === 'security',
+    queryFn: async () => {
+      const res = await authClient.passkey.listUserPasskeys()
+      if (res?.error) throw new Error(res.error.message || 'Failed to load passkeys')
+      return res?.data ?? []
+    },
+  })
+
+  async function copySecurityText(value: string) {
+    try {
+      await navigator.clipboard.writeText(value)
+      notify(t('common.copied'), 'success')
+    } catch {
+      notify(t('common.unexpectedError'), 'error')
+    }
+  }
+
+  async function handleStartTwoFactor(event: FormEvent) {
+    event.preventDefault()
+    if (!twoFactorPassword) return
+    setSecurityBusy(true)
+    try {
+      const res = await authClient.twoFactor.enable({ password: twoFactorPassword })
+      if (res.error || !res.data || !('totpURI' in res.data)) {
+        notify(res.error?.message || t('common.unexpectedError'), 'error')
+        return
+      }
+      setTotpSetup({
+        totpURI: res.data.totpURI,
+        secret: extractTotpSecret(res.data.totpURI),
+        backupCodes: res.data.backupCodes ?? [],
+      })
+      setTwoFactorPassword('')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+    } finally {
+      setSecurityBusy(false)
+    }
+  }
+
+  async function handleVerifyTwoFactor(event: FormEvent) {
+    event.preventDefault()
+    if (!twoFactorCode.trim()) return
+    setSecurityBusy(true)
+    try {
+      const res = await authClient.twoFactor.verifyTotp({ code: twoFactorCode.trim() })
+      if (res.error) {
+        notify(res.error.message || t('common.unexpectedError'), 'error')
+        return
+      }
+      setTwoFactorEnabled(true)
+      setBackupCodesNotice(totpSetup?.backupCodes ?? null)
+      setTotpSetup(null)
+      setTwoFactorCode('')
+      notify(t('settings.twoFactorEnabledToast'), 'success')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+    } finally {
+      setSecurityBusy(false)
+    }
+  }
+
+  async function handleDisableTwoFactor(event: FormEvent) {
+    event.preventDefault()
+    if (!twoFactorPassword) return
+    setSecurityBusy(true)
+    try {
+      const res = await authClient.twoFactor.disable({ password: twoFactorPassword })
+      if (res.error) {
+        notify(res.error.message || t('common.unexpectedError'), 'error')
+        return
+      }
+      setTwoFactorEnabled(false)
+      setBackupCodesNotice(null)
+      setTwoFactorPassword('')
+      notify(t('settings.twoFactorDisabledToast'), 'success')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+    } finally {
+      setSecurityBusy(false)
+    }
+  }
+
+  async function handleAddPasskey(event: FormEvent) {
+    event.preventDefault()
+    setSecurityBusy(true)
+    try {
+      const res = await authClient.passkey.addPasskey(
+        passkeyName.trim() ? { name: passkeyName.trim() } : undefined,
+      )
+      if (res?.error) {
+        notify(res.error.message || t('common.unexpectedError'), 'error')
+        return
+      }
+      setPasskeyName('')
+      void queryClient.invalidateQueries({ queryKey: ['user-passkeys'] })
+      notify(t('settings.passkeyAdded'), 'success')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+    } finally {
+      setSecurityBusy(false)
+    }
+  }
+
+  async function handleDeletePasskey(id: string) {
+    setSecurityBusy(true)
+    try {
+      const res = await authClient.passkey.deletePasskey({ id })
+      if (res?.error) {
+        notify(res.error.message || t('common.unexpectedError'), 'error')
+        return
+      }
+      void queryClient.invalidateQueries({ queryKey: ['user-passkeys'] })
+      notify(t('settings.passkeyDeleted'), 'success')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+    } finally {
+      setSecurityBusy(false)
+    }
+  }
 
   // Workspace form
   const [wsName, setWsName] = useState(activeOrganization?.name ?? '')
@@ -558,60 +712,247 @@ function SettingsPage() {
                     </SelectContent>
                   </Select>
                 </div>
+
+                {/* External Images Privacy Toggle */}
+                <div className="flex items-start justify-between gap-4 px-6 py-4">
+                  <div className="min-w-0 space-y-0.5">
+                    <Label htmlFor="pref-remote-images" className="text-sm font-medium inline-flex items-center gap-1.5">
+                      <ImageIcon className="size-3.5 text-muted-foreground" />
+                      <span>{t('settings.remoteImagesLabel')}</span>
+                    </Label>
+                    <p id="pref-remote-images-hint" className="text-xs text-muted-foreground">
+                      {t('settings.remoteImagesHint')}
+                    </p>
+                  </div>
+                  <Switch
+                    id="pref-remote-images"
+                    aria-describedby="pref-remote-images-hint"
+                    checked={loadRemoteImages}
+                    onCheckedChange={setLoadRemoteImages}
+                    className="mt-0.5 shrink-0"
+                  />
+                </div>
               </CardContent>
             </Card>
           )}
 
-          {/* USER SETTINGS: Account Security */}
+          {/* USER SETTINGS: Account Security (Always available — no env gate) */}
           {activeTab === 'security' && (
-            <Card>
-              <CardHeader className="pb-4 border-b border-border/70">
-                <div className="flex items-start gap-3">
-                  <TintedIcon icon={ShieldCheck} tone="primary" />
-                  <div>
-                    <CardTitle>{t('settings.securityTitle')}</CardTitle>
-                    <CardDescription>{t('settings.securitySubtitle')}</CardDescription>
-                  </div>
-                </div>
-              </CardHeader>
-              <CardContent className="pt-5 space-y-4">
-                <Alert variant="info">
-                  <ShieldCheck className="size-4" />
-                  <AlertDescription>{t('settings.securityEnvNote')}</AlertDescription>
-                </Alert>
-
-                <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border/80 bg-muted/25 p-4">
+            <>
+              {/* Two-Factor Authentication */}
+              <Card>
+                <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-4 border-b border-border/70">
                   <div className="flex items-start gap-3">
-                    <TintedIcon icon={Fingerprint} tone="neutral" />
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <p className="text-sm font-medium">{t('settings.managePasskeys')}</p>
-                        <StatusPulse
-                          tone={capabilities.passkeyEnabled ? 'healthy' : 'neutral'}
-                          label={capabilities.passkeyEnabled ? t('common.enabled') : t('common.disabled')}
-                        />
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        {capabilities.passkeyEnabled ? t('common.enabled') : t('settings.passkeyUnavailable')}
-                      </p>
+                    <TintedIcon icon={ShieldCheck} tone="primary" />
+                    <div>
+                      <CardTitle>{t('settings.twoFactorTitle')}</CardTitle>
+                      <CardDescription>{t('settings.twoFactorSubtitle')}</CardDescription>
                     </div>
                   </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={!capabilities.passkeyEnabled}
-                    onClick={async () => {
-                      const res = await authClient.passkey.addPasskey()
-                      if (res?.error) notify(res.error.message || t('common.unexpectedError'), 'error')
-                      else notify(t('settings.passkeyAdded'), 'success')
-                    }}
-                  >
-                    <KeyRound className="size-3.5" />
-                    <span>{t('settings.addPasskey')}</span>
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
+                  <StatusPulse
+                    tone={twoFactorEnabled ? 'healthy' : 'neutral'}
+                    label={twoFactorEnabled ? t('common.enabled') : t('common.disabled')}
+                  />
+                </CardHeader>
+                <CardContent className="pt-5 space-y-4">
+                  {!twoFactorEnabled && !totpSetup && (
+                    <form onSubmit={handleStartTwoFactor} className="flex flex-col sm:flex-row gap-2 max-w-md">
+                      <Input
+                        type="password"
+                        value={twoFactorPassword}
+                        onChange={(e) => setTwoFactorPassword(e.target.value)}
+                        placeholder={t('settings.twoFactorPasswordPlaceholder')}
+                        aria-label={t('settings.twoFactorPasswordPlaceholder')}
+                        autoComplete="current-password"
+                        required
+                      />
+                      <Button type="submit" size="sm" disabled={securityBusy || !twoFactorPassword} className="shrink-0">
+                        {t('settings.enableTwoFactor')}
+                      </Button>
+                    </form>
+                  )}
+
+                  {totpSetup && (
+                    <div className="space-y-4 max-w-xl">
+                      <p className="text-xs text-muted-foreground">{t('settings.twoFactorSetupHint')}</p>
+
+                      {totpSetup.secret && (
+                        <div className="space-y-1.5">
+                          <Label className="text-xs">{t('settings.twoFactorSecret')}</Label>
+                          <div className="flex items-center gap-2">
+                            <code className="flex-1 rounded-xl border border-border/80 bg-muted/40 px-3 py-2 font-mono text-xs break-all select-all">
+                              {totpSetup.secret}
+                            </code>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="icon-sm"
+                              onClick={() => void copySecurityText(totpSetup.secret)}
+                              aria-label={t('common.copy')}
+                            >
+                              <Copy className="size-3.5" />
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="space-y-1.5">
+                        <Label className="text-xs">{t('settings.twoFactorUri')}</Label>
+                        <div className="flex items-center gap-2">
+                          <code className="flex-1 rounded-xl border border-border/80 bg-muted/40 px-3 py-2 font-mono text-[11px] break-all select-all">
+                            {totpSetup.totpURI}
+                          </code>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="icon-sm"
+                            onClick={() => void copySecurityText(totpSetup.totpURI)}
+                            aria-label={t('common.copy')}
+                          >
+                            <Copy className="size-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+
+                      <form onSubmit={handleVerifyTwoFactor} className="flex flex-col sm:flex-row gap-2 pt-1">
+                        <Input
+                          value={twoFactorCode}
+                          onChange={(e) => setTwoFactorCode(e.target.value)}
+                          placeholder={t('settings.twoFactorVerifyCode')}
+                          aria-label={t('settings.twoFactorVerifyCode')}
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          maxLength={8}
+                          className="sm:w-48 font-mono tracking-widest"
+                          required
+                        />
+                        <Button type="submit" size="sm" disabled={securityBusy || !twoFactorCode.trim()}>
+                          {t('settings.verifyTwoFactor')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setTotpSetup(null)
+                            setTwoFactorCode('')
+                          }}
+                        >
+                          {t('common.cancel')}
+                        </Button>
+                      </form>
+                    </div>
+                  )}
+
+                  {twoFactorEnabled && (
+                    <div className="space-y-4">
+                      {backupCodesNotice && backupCodesNotice.length > 0 && (
+                        <div className="rounded-xl border border-border/80 bg-muted/35 p-4 space-y-2.5 max-w-xl">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-semibold">{t('settings.twoFactorBackupCodes')}</p>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => void copySecurityText(backupCodesNotice.join('\n'))}
+                            >
+                              <Copy className="size-3.5" />
+                              <span>{t('common.copy')}</span>
+                            </Button>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 font-mono text-xs">
+                            {backupCodesNotice.map((code) => (
+                              <span key={code} className="rounded-lg border border-border/60 bg-background px-2.5 py-1 text-center">
+                                {code}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <form onSubmit={handleDisableTwoFactor} className="flex flex-col sm:flex-row gap-2 max-w-md">
+                        <Input
+                          type="password"
+                          value={twoFactorPassword}
+                          onChange={(e) => setTwoFactorPassword(e.target.value)}
+                          placeholder={t('settings.twoFactorPasswordPlaceholder')}
+                          aria-label={t('settings.twoFactorPasswordPlaceholder')}
+                          autoComplete="current-password"
+                          required
+                        />
+                        <Button
+                          type="submit"
+                          variant="outline"
+                          size="sm"
+                          disabled={securityBusy || !twoFactorPassword}
+                          className="shrink-0 text-destructive hover:text-destructive hover:bg-destructive-soft"
+                        >
+                          {t('settings.disableTwoFactor')}
+                        </Button>
+                      </form>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              {/* Passkeys */}
+              <Card>
+                <CardHeader className="pb-4 border-b border-border/70">
+                  <div className="flex items-start gap-3">
+                    <TintedIcon icon={Fingerprint} tone="neutral" />
+                    <div>
+                      <CardTitle>{t('settings.managePasskeys')}</CardTitle>
+                      <CardDescription>{t('settings.passkeysSubtitle')}</CardDescription>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="pt-5 space-y-4">
+                  <form onSubmit={handleAddPasskey} className="flex flex-col sm:flex-row gap-2 max-w-md">
+                    <Input
+                      value={passkeyName}
+                      onChange={(e) => setPasskeyName(e.target.value)}
+                      placeholder={t('settings.passkeyNamePlaceholder')}
+                      aria-label={t('settings.passkeyNamePlaceholder')}
+                    />
+                    <Button type="submit" variant="outline" size="sm" disabled={securityBusy} className="shrink-0">
+                      <KeyRound className="size-3.5" />
+                      <span>{t('settings.addPasskey')}</span>
+                    </Button>
+                  </form>
+
+                  {(passkeysQuery.data?.length ?? 0) === 0 ? (
+                    <p className="text-xs text-muted-foreground">{t('settings.noPasskeys')}</p>
+                  ) : (
+                    <div className="divide-y divide-border/70 rounded-xl border border-border/80 overflow-hidden">
+                      {(passkeysQuery.data ?? []).map((pk) => (
+                        <div key={pk.id} className="flex items-center justify-between gap-3 px-4 py-3 text-xs">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <TintedIcon icon={KeyRound} tone="neutral" size="sm" />
+                            <div className="min-w-0">
+                              <p className="text-sm font-medium truncate">{pk.name || t('settings.unnamedPasskey')}</p>
+                              <p className="text-2xs text-muted-foreground tabular-nums">
+                                {formatDate(new Date(pk.createdAt), locale, timezone)}
+                              </p>
+                            </div>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            className="hover:bg-destructive-soft"
+                            disabled={securityBusy}
+                            aria-label={t('common.delete')}
+                            onClick={() => void handleDeletePasskey(pk.id)}
+                          >
+                            <Trash2 className="size-3.5 text-destructive" />
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </>
           )}
 
           {/* ADMIN SETTINGS: Workspace & Team */}

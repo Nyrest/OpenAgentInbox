@@ -29,6 +29,7 @@ export const providerConnections = pgTable("provider_connections", {
   encryptedConfig: jsonb("encrypted_config").$type<{ encrypted: string }>().notNull(),
   capabilities: jsonb("capabilities").$type<JsonObject>().default({}).notNull(),
   enabled: boolean("enabled").default(true).notNull(),
+  isDefault: boolean("is_default").default(false).notNull(),
   health: providerHealth("health").default("unknown").notNull(),
   lastHealthCheckAt: time("last_health_check_at"),
   createdAt: createdAt(),
@@ -36,6 +37,9 @@ export const providerConnections = pgTable("provider_connections", {
 }, (table) => [
   unique("provider_org_id_unique").on(table.organizationId, table.id),
   unique("provider_org_direction_name_unique").on(table.organizationId, table.direction, table.name),
+  uniqueIndex("provider_org_direction_default_unique")
+    .on(table.organizationId, table.direction)
+    .where(sql`${table.isDefault}`),
 ]);
 
 export const domainStatus = pgEnum("domain_status", ["pending", "verified", "failed"]);

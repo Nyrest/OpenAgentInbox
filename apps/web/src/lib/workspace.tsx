@@ -9,6 +9,7 @@ export type SessionUser = {
   theme: string | null | undefined
   timezone: string | null | undefined
   role: string | null
+  twoFactorEnabled?: boolean
 }
 
 export type WorkspaceSummary = {

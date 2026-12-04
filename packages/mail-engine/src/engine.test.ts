@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { once } from "node:events";
 import { Readable } from "node:stream";
 import JSZip from "jszip";
-import { composeMimeBytes, extractAttachmentText, nodeReadable, normalizeSubject, parseMime, sanitizeEmailHtml } from "./index";
+import { composeMimeBytes, countRemoteImages, extractAttachmentText, nodeReadable, normalizeSubject, parseMime, sanitizeEmailHtml } from "./index";
 
 test("destroying a Node adapter cancels a pending web read and releases its lock", async () => {
   const pulling = Promise.withResolvers<void>();
@@ -72,13 +72,28 @@ test("excludes Bcc from submitted MIME and rejects header injection", async () =
 test("sanitizes executable markup, tracks no images, and resolves only same-origin CID paths", () => {
   const html = sanitizeEmailHtml(
     '<p onclick="send()">Hi</p><script>send()</script><object>bad</object><embed src=x><iframe>bad2</iframe>'
+    + '<form action="https://phish.example"><input name="pw"><button>Go</button></form><base href="https://phish.example">'
     + '<a href="jav&#x61;script:evil()">js</a><a href="vbscript:a">vbs</a><a href="data:text/html,evil">data</a>'
+    + '<a href="https://safe.example/doc">docs</a>'
     + '<img src="https://track.example.com/open"><img src="cid:good%40mail" onerror="bad()">'
     + '<img src="cid:outside"><img src="cid:bad%ZZ">',
     (cid) => cid === "good@mail" ? "/api/attachments/one?inline=1" : "//evil.example.com/image",
   );
   expect(html).toContain('<img src="/api/attachments/one?inline=1"');
-  expect(html).not.toMatch(/script|object|embed|iframe|onclick|onerror|track\.example|evil\.example|send\(\)|bad2/i);
+  expect(html).toContain('target="_blank"');
+  expect(html).toContain('rel="noreferrer noopener nofollow"');
+  expect(html).not.toMatch(/script|object|embed|iframe|form|input|button|base|onclick|onerror|track\.example|evil\.example|phish\.example|send\(\)|bad2/i);
+});
+
+test("counts remote images and permits HTTPS images only when explicitly enabled", () => {
+  const source = '<p>Preview</p><img src="https://cdn.example.com/banner.png" alt="Banner"><img src="http://cdn.example.com/pixel.gif"><img src="cid:inline1">';
+  expect(countRemoteImages(source)).toBe(2);
+  const blocked = sanitizeEmailHtml(source);
+  expect(blocked).not.toContain("cdn.example.com");
+  const allowed = sanitizeEmailHtml(source, undefined, { allowRemoteImages: true });
+  expect(allowed).toContain('src="https://cdn.example.com/banner.png"');
+  expect(allowed).toContain('referrerpolicy="no-referrer"');
+  expect(allowed).toContain('loading="lazy"');
 });
 
 function examplePdf(): Buffer {

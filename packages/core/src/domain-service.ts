@@ -4,36 +4,65 @@ import { domainToASCII } from "node:url";
 import { domainDnsRecords, domains, type Db } from "@openagentinbox/db";
 import type { CloudflareDnsRecord, CloudflareDnsService } from "@openagentinbox/providers";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError, type ActorContext } from "@openagentinbox/shared";
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne, or } from "drizzle-orm";
 import { z } from "zod";
 import type { AuthzService } from "./authz";
 
 const managers = ["owner", "admin"] as const;
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const underscoreLabel = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/;
+
 const domainName = z.string().trim().max(253).transform((value) => domainToASCII(value).replace(/\.$/, "").toLowerCase())
   .refine((value) => {
     const labels = value.split(".");
     return value.length <= 253 && labels.length > 1 && !/^\d+$/.test(labels.at(-1) ?? "")
       && labels.every((label) => dnsLabel.test(label));
   });
+
+/** CNAME targets (such as DKIM delegations) may contain underscores in non-TLD labels. */
+const cnameTarget = z.string().trim().max(253).transform((value) => domainToASCII(value).replace(/\.$/, "").toLowerCase())
+  .refine((value) => {
+    const labels = value.split(".");
+    const tld = labels.at(-1) ?? "";
+    return value.length <= 253 && labels.length > 1 && !/^\d+$/.test(tld) && dnsLabel.test(tld)
+      && labels.slice(0, -1).every((label) => underscoreLabel.test(label));
+  });
+
+const txtContent = z.string().trim().min(1).max(2_048)
+  .transform((value) => value.replace(/^"|"$/g, "").trim())
+  .refine((value) => value.length >= 1 && /^[^\r\n]+$/.test(value));
+
 const mxRecord = z.strictObject({ exchange: domainName, priority: z.number().int().min(0).max(65_535) });
 const mxRecords = z.array(mxRecord).max(10).refine((records) => new Set(records.map(({ exchange }) => exchange)).size === records.length);
+
 const dnsRecordCommon = {
   name: z.string().trim().min(1).max(254),
   ttl: z.number().int().min(1).max(86_400).optional(),
 };
-export const createDomainSchema = z.strictObject({ name: domainName, mxRecords: mxRecords.optional() });
-export const updateDomainSchema = z.strictObject({ mxRecords });
-export const domainDnsRecordsInputSchema = z.array(z.discriminatedUnion("type", [
+
+const dnsRecordItemSchema = z.discriminatedUnion("type", [
   z.strictObject({ ...dnsRecordCommon, type: z.literal("MX"), content: domainName, priority: mxRecord.shape.priority }),
-  z.strictObject({ ...dnsRecordCommon, type: z.literal("TXT"), content: z.string().min(1).max(2_048).regex(/^[^\r\n]+$/) }),
-  z.strictObject({ ...dnsRecordCommon, type: z.literal("CNAME"), content: domainName }),
-])).min(1).max(40);
+  z.strictObject({ ...dnsRecordCommon, type: z.literal("TXT"), content: txtContent }),
+  z.strictObject({ ...dnsRecordCommon, type: z.literal("CNAME"), content: cnameTarget }),
+]);
+
+export const domainDnsRecordsInputSchema = z.array(dnsRecordItemSchema).min(1).max(40);
+export const createDomainSchema = z.strictObject({
+  name: domainName,
+  mxRecords: mxRecords.optional(),
+  dnsRecords: domainDnsRecordsInputSchema.optional(),
+});
+export const updateDomainSchema = z.strictObject({
+  mxRecords: mxRecords.optional(),
+  dnsRecords: z.array(dnsRecordItemSchema).max(40).optional(),
+}).refine((input) => input.mxRecords !== undefined || input.dnsRecords !== undefined, {
+  message: "Provide mxRecords or dnsRecords",
+});
 
 type Domain = typeof domains.$inferSelect;
 type RecordRow = typeof domainDnsRecords.$inferSelect;
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
-export type DomainDnsResolver = Pick<Resolver, "resolveTxt" | "resolveMx">;
+export type DomainDnsResolver = Pick<Resolver, "resolveTxt" | "resolveMx"> & Partial<Pick<Resolver, "resolveCname">>;
 export type DomainServiceOptions = {
   dns?: DomainDnsResolver;
   cloudflare?: Pick<CloudflareDnsService, "findZone" | "preview" | "apply">;
@@ -47,6 +76,34 @@ function parseInput<T>(schema: z.ZodType<T>, input: unknown): T {
 
 function ownerRecordName(domain: string): string {
   return `_openagentinbox.${domain}`;
+}
+
+function isSpfValue(value: string): boolean {
+  return /^v=spf1(?:\s|$)/i.test(value.trim());
+}
+
+function normalizeSpf(value: string): string {
+  return value.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function normalizeDmarc(value: string): string {
+  return value
+    .trim()
+    .split(";")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const idx = part.indexOf("=");
+      if (idx === -1) return part.toLowerCase();
+      const key = part.slice(0, idx).trim().toLowerCase();
+      const val = part.slice(idx + 1).trim();
+      return `${key}=${key === "v" ? val.toUpperCase() : val.toLowerCase()}`;
+    })
+    .join("; ");
+}
+
+function normalizeDkimTxt(value: string): string {
+  return value.replace(/\s+/g, "").replace(/;+$/, "");
 }
 
 function isMissingDns(error: unknown): boolean {
@@ -83,6 +140,7 @@ export class DomainService {
   async create(actor: ActorContext, organizationId: string, input: z.input<typeof createDomainSchema>) {
     await this.authorize(actor, organizationId);
     const settings = parseInput(createDomainSchema, input);
+    const scopedCustom = settings.dnsRecords ? this.validateManagedRecords(settings.name, settings.dnsRecords) : [];
     return this.db.transaction(async (tx) => {
       await this.authz.requireOrganization(actor, organizationId, managers, "domains:manage", tx);
       const [domain] = await tx.insert(domains).values({ organizationId, name: settings.name }).onConflictDoNothing().returning();
@@ -91,7 +149,11 @@ export class DomainService {
         domainId: domain.id, type: "TXT", name: ownerRecordName(domain.name),
         value: `openagentinbox-verification=${randomBytes(24).toString("base64url")}`,
       });
-      await this.saveMxRecords(tx, domain, settings.mxRecords ?? []);
+      if (scopedCustom.length > 0) {
+        await this.saveManagedRecords(tx, domain, scopedCustom);
+      } else {
+        await this.saveMxRecords(tx, domain, settings.mxRecords ?? []);
+      }
       return { ...domain, dnsRecords: await this.records(tx, domain.id) };
     });
   }
@@ -102,8 +164,18 @@ export class DomainService {
     return this.db.transaction(async (tx) => {
       await this.authz.requireOrganization(actor, organizationId, managers, "domains:manage", tx);
       const domain = await this.lock(tx, organizationId, domainId);
-      await tx.delete(domainDnsRecords).where(and(eq(domainDnsRecords.domainId, domainId), eq(domainDnsRecords.type, "MX")));
-      await this.saveMxRecords(tx, domain, settings.mxRecords);
+      if (settings.dnsRecords !== undefined) {
+        const scoped = this.validateManagedRecords(domain.name, settings.dnsRecords);
+        // Preserve the system-managed ownership TXT record while replacing user-managed records.
+        await tx.delete(domainDnsRecords).where(and(
+          eq(domainDnsRecords.domainId, domainId),
+          or(ne(domainDnsRecords.type, "TXT"), ne(domainDnsRecords.name, ownerRecordName(domain.name))),
+        ));
+        await this.saveManagedRecords(tx, domain, scoped);
+      } else if (settings.mxRecords !== undefined) {
+        await tx.delete(domainDnsRecords).where(and(eq(domainDnsRecords.domainId, domainId), eq(domainDnsRecords.type, "MX")));
+        await this.saveMxRecords(tx, domain, settings.mxRecords);
+      }
       const [updated] = await tx.update(domains).set({ updatedAt: new Date() })
         .where(this.scope(organizationId, domainId)).returning();
       if (!updated) throw new NotFoundError();
@@ -128,12 +200,40 @@ export class DomainService {
   async verify(actor: ActorContext, organizationId: string, domainId: string) {
     await this.authorize(actor, organizationId);
     const domain = await this.load(organizationId, domainId);
-    const [txt, mx] = await Promise.all([
-      resolveRecords(this.dns.resolveTxt(ownerRecordName(domain.name))),
-      resolveRecords(this.dns.resolveMx(domain.name)),
+    const existing = await this.records(this.db, domainId);
+
+    const txtNames = [...new Set([
+      ownerRecordName(domain.name),
+      ...existing.filter((r) => r.type === "TXT").map((r) => r.name),
+    ])];
+    const mxNames = [...new Set([
+      domain.name,
+      ...existing.filter((r) => r.type === "MX").map((r) => r.name),
+    ])];
+    const cnameNames = [...new Set(existing.filter((r) => r.type === "CNAME").map((r) => r.name))];
+
+    const [txtEntries, mxEntries, cnameEntries] = await Promise.all([
+      Promise.all(txtNames.map(async (name) => {
+        const raw = await resolveRecords(this.dns.resolveTxt(name));
+        return [name, raw.map((chunks) => chunks.join(""))] as const;
+      })),
+      Promise.all(mxNames.map(async (name) => {
+        const raw = await resolveRecords(this.dns.resolveMx(name));
+        return [name, raw.map(({ exchange, priority }) => ({
+          exchange: exchange.toLowerCase().replace(/\.$/, ""), priority,
+        }))] as const;
+      })),
+      Promise.all(cnameNames.map(async (name) => {
+        if (!this.dns.resolveCname) return [name, [] as string[]] as const;
+        const raw = await resolveRecords(this.dns.resolveCname(name));
+        return [name, raw.map((target) => target.toLowerCase().replace(/\.$/, ""))] as const;
+      })),
     ]);
-    const textValues = txt.map((chunks) => chunks.join(""));
-    const observedMx = mx.map(({ exchange, priority }) => ({ exchange: exchange.toLowerCase().replace(/\.$/, ""), priority }));
+
+    const txtByName = new Map(txtEntries);
+    const mxByName = new Map(mxEntries);
+    const cnameByName = new Map(cnameEntries);
+    const observedMx = mxByName.get(domain.name) ?? [];
 
     return this.db.transaction(async (tx) => {
       await this.authz.requireOrganization(actor, organizationId, managers, "domains:manage", tx);
@@ -142,7 +242,7 @@ export class DomainService {
       const now = new Date();
       let ownershipVerified = false;
       for (const record of expected) {
-        const verified = this.recordMatches(record, domain.name, textValues, observedMx);
+        const verified = this.recordMatches(record, domain.name, txtByName, mxByName, cnameByName);
         if (record.type === "TXT" && record.name === ownerRecordName(domain.name) && verified) ownershipVerified = true;
         await tx.update(domainDnsRecords).set({ status: verified ? "verified" : "failed", updatedAt: now })
           .where(and(eq(domainDnsRecords.domainId, domainId), eq(domainDnsRecords.id, record.id)));
@@ -189,17 +289,53 @@ export class DomainService {
     return this.cloudflare().apply({ ...preview, expiresAt: previewExpiresAt ?? preview.expiresAt }, confirmationToken);
   }
 
-  private scopedRecords(domain: string, input: z.input<typeof domainDnsRecordsInputSchema>): CloudflareDnsRecord[] {
-    return parseInput(domainDnsRecordsInputSchema, input).map((record) => {
-      let name = record.name.toLowerCase().replace(/\.$/, "");
-      if (name === "@") name = domain;
-      else if (!name.includes(".")) name = `${name}.${domain}`;
-      if ((name !== domain && !name.endsWith(`.${domain}`)) || name.length > 253
-        || !name.split(".").every((part) => /^[a-z0-9_][a-z0-9_-]{0,62}$/.test(part))) {
-        throw new ValidationError("DNS record must belong to this domain");
+  private normalizeRecordItem(domain: string, record: z.output<typeof dnsRecordItemSchema>): CloudflareDnsRecord {
+    let name = record.name.toLowerCase().replace(/\.$/, "");
+    if (name === "@") name = domain;
+    else if (!name.includes(".") || !name.endsWith(`.${domain}`) && name !== domain) {
+      // Allow relative subdomain labels like "_dmarc", "send", or "resend._domainkey" as well as full FQDNs.
+      if (!name.includes(".") || name.split(".").every((part) => underscoreLabel.test(part)) && !name.endsWith(`.${domain}`)) {
+        // Distinguish relative sub-labels (e.g. "s1._domainkey") from an unrelated FQDN by checking if it starts with
+        // a well-known mail prefix or single label; unrelated FQDNs ending in another TLD are still rejected below.
+        if (!name.includes(".") || name.endsWith("._domainkey") || name.startsWith("_")) {
+          name = `${name}.${domain}`;
+        }
       }
-      return { ...record, name };
-    });
+    }
+    if ((name !== domain && !name.endsWith(`.${domain}`)) || name.length > 253
+      || !name.split(".").every((part) => underscoreLabel.test(part))) {
+      throw new ValidationError("DNS record must belong to this domain");
+    }
+    if (record.type === "CNAME" && name === domain) {
+      throw new ValidationError("CNAME records cannot be placed at the domain apex");
+    }
+    return { ...record, name };
+  }
+
+  private scopedRecords(domain: string, input: z.input<typeof domainDnsRecordsInputSchema>): CloudflareDnsRecord[] {
+    return parseInput(domainDnsRecordsInputSchema, input).map((record) => this.normalizeRecordItem(domain, record));
+  }
+
+  private validateManagedRecords(domain: string, records: z.output<typeof dnsRecordItemSchema>[]): CloudflareDnsRecord[] {
+    const owner = ownerRecordName(domain);
+    const normalized = records
+      .map((record) => this.normalizeRecordItem(domain, record))
+      .filter((record) => !(record.type === "TXT" && record.name === owner));
+
+    const seen = new Set<string>();
+    const spfNames = new Set<string>();
+    for (const record of normalized) {
+      const key = `${record.type}\0${record.name}\0${record.content}`;
+      if (seen.has(key)) throw new ValidationError("Duplicate DNS record");
+      seen.add(key);
+      if (record.type === "TXT" && isSpfValue(record.content)) {
+        if (spfNames.has(record.name)) {
+          throw new ValidationError("Only one SPF record is allowed per DNS name");
+        }
+        spfNames.add(record.name);
+      }
+    }
+    return normalized;
   }
 
   private async zoneForChanges(domain: Domain) {
@@ -257,12 +393,51 @@ export class DomainService {
     })));
   }
 
+  private async saveManagedRecords(tx: Transaction, domain: Domain, records: CloudflareDnsRecord[]) {
+    if (!records.length) return;
+    await tx.insert(domainDnsRecords).values(records.map((record) => ({
+      domainId: domain.id,
+      type: record.type,
+      name: record.name,
+      value: record.content,
+      details: record.type === "MX" && typeof record.priority === "number" ? { priority: record.priority } : {},
+    })));
+  }
+
   private recordMatches(
-    record: RecordRow, domain: string, txt: string[], mx: { exchange: string; priority: number }[],
+    record: RecordRow,
+    domain: string,
+    txtByName: Map<string, string[]>,
+    mxByName: Map<string, { exchange: string; priority: number }[]>,
+    cnameByName: Map<string, string[]>,
   ) {
-    if (record.type === "TXT" && record.name === ownerRecordName(domain)) return txt.includes(record.value);
-    if (record.type === "MX" && record.name === domain) {
-      return mx.some(({ exchange, priority }) => exchange === record.value && priority === record.details.priority);
+    if (record.type === "TXT") {
+      const values = txtByName.get(record.name) ?? [];
+      if (record.name === ownerRecordName(domain)) {
+        return values.includes(record.value);
+      }
+      if (isSpfValue(record.value)) {
+        // RFC 7208 §3.2: publishing multiple v=spf1 records at the same name yields PermError.
+        const spfRecords = values.filter(isSpfValue);
+        return spfRecords.length === 1 && normalizeSpf(spfRecords[0]!) === normalizeSpf(record.value);
+      }
+      if (record.name === `_dmarc.${domain}`) {
+        const expected = normalizeDmarc(record.value);
+        return values.some((value) => normalizeDmarc(value) === expected);
+      }
+      if (record.name.includes("._domainkey.")) {
+        const expected = normalizeDkimTxt(record.value);
+        return values.some((value) => normalizeDkimTxt(value) === expected);
+      }
+      return values.some((value) => value.trim() === record.value.trim());
+    }
+    if (record.type === "MX") {
+      const observed = mxByName.get(record.name) ?? [];
+      return observed.some(({ exchange, priority }) => exchange === record.value && priority === record.details.priority);
+    }
+    if (record.type === "CNAME") {
+      const observed = cnameByName.get(record.name) ?? [];
+      return observed.includes(record.value.toLowerCase().replace(/\.$/, ""));
     }
     return false;
   }

@@ -9,10 +9,13 @@ import {
   Archive,
   ArrowLeft,
   Clock,
+  Copy,
   Download,
+  FileCode2,
   FileEdit,
   Files,
   Forward,
+  ImageOff,
   Inbox as InboxIcon,
   Keyboard,
   Layers,
@@ -29,10 +32,13 @@ import {
   Star,
   Tag,
   Trash2,
+  WrapText,
+  X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
+import { TintedIcon } from '@/components/brand-icons'
 import { ComposeDialog, type ComposeMode } from '@/components/compose-dialog'
 import { EmailAvatar } from '@/components/email-avatar'
 import { InboxFilters } from '@/components/inbox-filters'
@@ -40,6 +46,7 @@ import { EmptyState } from '@/components/page-header'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
@@ -61,6 +68,7 @@ import { listInboxes } from '@/server/inboxes.functions'
 import {
   createInboxLabel,
   getMessage,
+  getMessageRawSource,
   getThread,
   listInboxLabels,
   listInboxMessages,
@@ -180,7 +188,7 @@ function UnifiedInboxPage() {
 function InboxPage({ organizationId }: { organizationId: string | null }) {
   const { t } = useTranslation()
   const { notify } = useToast()
-  const { locale, timezone } = usePreferences()
+  const { locale, timezone, loadRemoteImages } = usePreferences()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const routeSearch = Route.useSearch()
@@ -198,6 +206,12 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
   const [composeOpen, setComposeOpen] = useState(Boolean(routeSearch.compose))
   const [composeMode, setComposeMode] = useState<ComposeMode>({ kind: 'new' })
   const [newLabelName, setNewLabelName] = useState('')
+  const [labelMenuOpen, setLabelMenuOpen] = useState(false)
+  const [highlightedLabelIdx, setHighlightedLabelIdx] = useState(0)
+  const [allowedRemoteIds, setAllowedRemoteIds] = useState<string[]>([])
+  const [detailsOpen, setDetailsOpen] = useState(false)
+  const [detailsTab, setDetailsTab] = useState<'headers' | 'raw'>('headers')
+  const [wrapRawLines, setWrapRawLines] = useState(true)
 
   // Draggable split ratio between message list and reading pane (desktop)
   const [listPct, setListPct] = useState<number>(DEFAULT_SPLIT_PCT)
@@ -366,10 +380,20 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
     listScrollRef.current?.scrollTo({ top: 0 })
   }, [view, organizationId, effectiveInboxId, criteria, debouncedQuery])
 
+  const allowRemoteForSelected = Boolean(
+    selectedLocator && (loadRemoteImages || allowedRemoteIds.includes(selectedLocator.messageId)),
+  )
+
   const detailQuery = useQuery({
-    queryKey: ['message', selectedLocator?.inboxId, selectedLocator?.messageId],
+    queryKey: ['message', selectedLocator?.inboxId, selectedLocator?.messageId, allowRemoteForSelected],
     enabled: Boolean(selectedLocator),
-    queryFn: () => getMessage({ data: selectedLocator! }),
+    queryFn: () => getMessage({ data: { ...selectedLocator!, allowRemoteImages: allowRemoteForSelected } }),
+  })
+
+  const rawSourceQuery = useQuery({
+    queryKey: ['message-raw', selectedLocator?.inboxId, selectedLocator?.messageId],
+    enabled: detailsOpen && detailsTab === 'raw' && Boolean(selectedLocator),
+    queryFn: () => getMessageRawSource({ data: selectedLocator! }),
   })
 
   const threadQuery = useQuery({
@@ -403,6 +427,9 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
 
   async function selectRow(row: ListRow) {
     setSelectedLocator({ inboxId: row.inboxId, messageId: row.id })
+    setNewLabelName('')
+    setLabelMenuOpen(false)
+    setDetailsOpen(false)
     if (!row.readAt && row.direction === 'inbound') {
       try {
         await updateMessageState({ data: { inboxId: row.inboxId, messageId: row.id, read: true } })
@@ -418,7 +445,7 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
     [rows, selectedLocator],
   )
 
-  const shortcutsEnabled = !composeOpen && !filtersOpen
+  const shortcutsEnabled = !composeOpen && !filtersOpen && !detailsOpen
 
   useHotkey('J', () => {
     if (rows.length === 0) return
@@ -490,18 +517,35 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
     }
   }
 
-  async function handleCreateLabel() {
-    if (!selectedLocator || !newLabelName.trim()) return
+  async function handleCreateLabel(explicitName?: string) {
+    const trimmed = (explicitName ?? newLabelName).trim()
+    if (!selectedLocator || !trimmed) return
+    const existing = (labelsQuery.data ?? []).find((lbl) => lbl.name.toLowerCase() === trimmed.toLowerCase())
     try {
-      const created = await createInboxLabel({
-        data: { inboxId: selectedLocator.inboxId, name: newLabelName.trim() },
-      })
-      await setMessageLabel({ data: { ...selectedLocator, labelId: created.id, assigned: true } })
+      if (existing) {
+        await setMessageLabel({ data: { ...selectedLocator, labelId: existing.id, assigned: true } })
+      } else {
+        const created = await createInboxLabel({
+          data: { inboxId: selectedLocator.inboxId, name: trimmed },
+        })
+        await setMessageLabel({ data: { ...selectedLocator, labelId: created.id, assigned: true } })
+        void queryClient.invalidateQueries({ queryKey: ['labels', selectedLocator.inboxId] })
+      }
       setNewLabelName('')
-      void queryClient.invalidateQueries({ queryKey: ['labels', selectedLocator.inboxId] })
+      setLabelMenuOpen(false)
+      setHighlightedLabelIdx(0)
       invalidateMail()
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+    }
+  }
+
+  async function copyText(value: string) {
+    try {
+      await navigator.clipboard.writeText(value)
+      notify(t('common.copied'), 'success')
+    } catch {
+      notify(t('common.unexpectedError'), 'error')
     }
   }
 
@@ -533,6 +577,28 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
   }
 
   const detail = detailQuery.data
+
+  const labelSuggestions = useMemo(() => {
+    const all = labelsQuery.data ?? []
+    const assignedIds = new Set((detail?.labels ?? []).map((l) => l.id))
+    const query = newLabelName.trim().toLowerCase()
+    const matches = all.filter((lbl) => !assignedIds.has(lbl.id) && (!query || lbl.name.toLowerCase().includes(query)))
+    const hasExact = query.length > 0 && all.some((lbl) => lbl.name.toLowerCase() === query)
+    return {
+      items: matches.slice(0, 25),
+      canCreate: query.length > 0 && !hasExact,
+      trimmed: newLabelName.trim(),
+    }
+  }, [labelsQuery.data, detail?.labels, newLabelName])
+
+  const detailHeaderEntries = useMemo(() => {
+    const rawHeaders = detail?.headers
+    if (!Array.isArray(rawHeaders)) return [] as { name: string; value: string }[]
+    return rawHeaders.map((entry) => ({
+      name: String(entry.name),
+      value: String(entry.value),
+    }))
+  }, [detail?.headers])
 
   return (
     <div
@@ -1022,6 +1088,18 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
                     >
                       <Archive className="size-4" />
                     </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      onClick={() => {
+                        setDetailsTab('headers')
+                        setDetailsOpen(true)
+                      }}
+                      title={t('inbox.messageDetails')}
+                      aria-label={t('inbox.messageDetails')}
+                    >
+                      <FileCode2 className="size-4" />
+                    </Button>
                   </div>
                 </div>
 
@@ -1065,54 +1143,165 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
                       </div>
                     </div>
 
-                    {/* Interactive Label Chips */}
+                    {/* Assigned Labels + Autocomplete Input */}
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                      {(labelsQuery.data ?? []).map((lbl) => {
-                        const assigned = detail.labels.some((l) => l.id === lbl.id)
-                        return (
+                      {detail.labels.map((lbl) => (
+                        <span
+                          key={lbl.id}
+                          className="inline-flex items-center gap-1 rounded-full bg-accent pl-2.5 pr-1.5 py-0.5 text-2xs font-medium text-accent-foreground"
+                        >
+                          <Tag className="size-2.5 shrink-0" />
+                          <span>{lbl.name}</span>
                           <button
-                            key={lbl.id}
                             type="button"
-                            aria-pressed={assigned}
-                            onClick={() => void handleToggleLabel(lbl.id, !assigned)}
-                            className={cn(
-                              'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-2xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
-                              assigned
-                                ? 'bg-accent text-accent-foreground border-transparent'
-                                : 'text-muted-foreground border-dashed hover:bg-muted hover:text-foreground',
-                            )}
+                            onClick={() => void handleToggleLabel(lbl.id, false)}
+                            aria-label={`${t('inbox.removeLabel')} ${lbl.name}`}
+                            className="inline-flex size-3.5 items-center justify-center rounded-full hover:bg-foreground/10 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                           >
-                            <Tag className="size-2.5" />
-                            <span>{lbl.name}</span>
+                            <X className="size-2.5" />
                           </button>
-                        )
-                      })}
-                      <div className="inline-flex items-center gap-1">
+                        </span>
+                      ))}
+
+                      <div className="relative">
                         <Input
                           value={newLabelName}
-                          onChange={(e) => setNewLabelName(e.target.value)}
+                          role="combobox"
+                          aria-expanded={labelMenuOpen}
+                          aria-autocomplete="list"
+                          aria-label={t('inbox.addLabel')}
+                          placeholder={t('inbox.addLabel')}
+                          className="h-6.5 w-36 rounded-full text-2xs px-2.5"
+                          onFocus={() => {
+                            setLabelMenuOpen(true)
+                            setHighlightedLabelIdx(0)
+                          }}
+                          onBlur={() => {
+                            setLabelMenuOpen(false)
+                          }}
+                          onChange={(e) => {
+                            setNewLabelName(e.target.value)
+                            setLabelMenuOpen(true)
+                            setHighlightedLabelIdx(0)
+                          }}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
+                            const totalOptions = labelSuggestions.items.length + (labelSuggestions.canCreate ? 1 : 0)
+                            if (e.key === 'ArrowDown') {
                               e.preventDefault()
-                              void handleCreateLabel()
+                              setLabelMenuOpen(true)
+                              if (totalOptions > 0) setHighlightedLabelIdx((prev) => (prev + 1) % totalOptions)
+                            } else if (e.key === 'ArrowUp') {
+                              e.preventDefault()
+                              if (totalOptions > 0) setHighlightedLabelIdx((prev) => (prev - 1 + totalOptions) % totalOptions)
+                            } else if (e.key === 'Escape') {
+                              setLabelMenuOpen(false)
+                            } else if (e.key === 'Enter') {
+                              e.preventDefault()
+                              if (labelMenuOpen && highlightedLabelIdx < labelSuggestions.items.length) {
+                                const target = labelSuggestions.items[highlightedLabelIdx]
+                                if (target) {
+                                  void handleToggleLabel(target.id, true)
+                                  setNewLabelName('')
+                                  setLabelMenuOpen(false)
+                                }
+                              } else if (labelSuggestions.trimmed) {
+                                void handleCreateLabel(labelSuggestions.trimmed)
+                              }
                             }
                           }}
-                          placeholder={t('inbox.newLabelPlaceholder')}
-                          aria-label={t('inbox.newLabelPlaceholder')}
-                          className="h-6.5 w-28 rounded-full text-2xs px-2.5"
                         />
-                        <Button variant="ghost" size="icon-sm" className="size-6.5 rounded-full" onClick={handleCreateLabel} aria-label={t('inbox.newLabelPlaceholder')}>
-                          <Plus className="size-3" />
-                        </Button>
+
+                        {labelMenuOpen && (labelSuggestions.items.length > 0 || labelSuggestions.canCreate) && (
+                          <div
+                            role="listbox"
+                            className="absolute left-0 top-full z-30 mt-1.5 w-52 max-h-52 overflow-y-auto rounded-xl border border-border bg-popover p-1 text-popover-foreground overlay-elevated"
+                          >
+                            {labelSuggestions.items.map((lbl, idx) => (
+                              <button
+                                key={lbl.id}
+                                type="button"
+                                role="option"
+                                aria-selected={idx === highlightedLabelIdx}
+                                onMouseDown={(e) => {
+                                  e.preventDefault()
+                                  void handleToggleLabel(lbl.id, true)
+                                  setNewLabelName('')
+                                  setLabelMenuOpen(false)
+                                }}
+                                onMouseEnter={() => setHighlightedLabelIdx(idx)}
+                                className={cn(
+                                  'w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer',
+                                  idx === highlightedLabelIdx ? 'bg-accent text-accent-foreground' : 'hover:bg-muted',
+                                )}
+                              >
+                                <Tag className="size-3 shrink-0 opacity-70" />
+                                <span className="truncate">{lbl.name}</span>
+                              </button>
+                            ))}
+                            {labelSuggestions.canCreate && (
+                              <button
+                                type="button"
+                                role="option"
+                                aria-selected={highlightedLabelIdx === labelSuggestions.items.length}
+                                onMouseDown={(e) => {
+                                  e.preventDefault()
+                                  void handleCreateLabel(labelSuggestions.trimmed)
+                                }}
+                                onMouseEnter={() => setHighlightedLabelIdx(labelSuggestions.items.length)}
+                                className={cn(
+                                  'w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition-colors cursor-pointer',
+                                  highlightedLabelIdx === labelSuggestions.items.length
+                                    ? 'bg-accent text-accent-foreground'
+                                    : 'text-primary hover:bg-muted',
+                                )}
+                              >
+                                <Plus className="size-3 shrink-0" />
+                                <span className="truncate">
+                                  {t('inbox.createLabelNamed', { name: labelSuggestions.trimmed })}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
 
                     <Separator />
 
+                    {/* External Images Privacy Guard */}
+                    {detail.remoteImageCount > 0 && !detail.remoteImagesLoaded && (
+                      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/80 bg-muted/45 px-3.5 py-2.5 text-xs">
+                        <div className="flex items-center gap-2 text-muted-foreground min-w-0">
+                          <ImageOff className="size-3.5 shrink-0 text-foreground/75" />
+                          <span>{t('inbox.remoteImagesBlocked', { count: detail.remoteImageCount })}</span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 px-2.5 text-xs"
+                            onClick={() =>
+                              setAllowedRemoteIds((prev) => (prev.includes(detail.id) ? prev : [...prev, detail.id]))
+                            }
+                          >
+                            {t('inbox.loadRemoteImages')}
+                          </Button>
+                          <Link
+                            to="/settings"
+                            search={{ tab: 'preferences' }}
+                            className="text-xs font-medium text-muted-foreground hover:text-foreground underline-offset-2 hover:underline"
+                          >
+                            {t('nav.settings')}
+                          </Link>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Sanitized HTML or Plain Text */}
                     {detail.sanitizedHtml ? (
                       <div
-                        className="mail-prose"
+                        className="mail-prose overflow-x-auto break-words"
                         dangerouslySetInnerHTML={{ __html: detail.sanitizedHtml }}
                       />
                     ) : (
@@ -1203,6 +1392,193 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
         inboxes={inboxes}
         onSuccess={invalidateMail}
       />
+
+      {/* Message Details & Raw Source Modal */}
+      <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
+        <DialogContent className="max-w-3xl" padded={false}>
+          <DialogHeader
+            className="border-b px-6 py-4"
+            icon={<TintedIcon icon={FileCode2} tone="neutral" />}
+          >
+            <DialogTitle>{t('inbox.messageDetails')}</DialogTitle>
+          </DialogHeader>
+
+          <DialogBody className="max-h-[75vh] overflow-y-auto space-y-4">
+            <div className="inline-flex items-center rounded-xl border border-border/75 bg-muted/70 p-1 gap-0.5">
+              <button
+                type="button"
+                onClick={() => setDetailsTab('headers')}
+                className={cn(
+                  'rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                  detailsTab === 'headers'
+                    ? 'bg-card text-foreground ring-1 ring-border/75 font-semibold'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {t('inbox.headersTab')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDetailsTab('raw')}
+                className={cn(
+                  'rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                  detailsTab === 'raw'
+                    ? 'bg-card text-foreground ring-1 ring-border/75 font-semibold'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {t('inbox.rawSourceTab')}
+              </button>
+            </div>
+
+            {detail && detailsTab === 'headers' && (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-border/80 divide-y divide-border/70 text-xs">
+                  <div className="grid grid-cols-[120px_1fr] gap-3 px-3.5 py-2.5">
+                    <span className="text-muted-foreground font-medium">{t('inbox.subjectPlaceholder')}</span>
+                    <span className="font-medium break-words">{detail.subject || t('inbox.noSubject')}</span>
+                  </div>
+                  <div className="grid grid-cols-[120px_1fr] gap-3 px-3.5 py-2.5">
+                    <span className="text-muted-foreground font-medium">{t('inbox.from')}</span>
+                    <span className="font-mono break-all">
+                      {detail.fromName ? `${detail.fromName} <${detail.fromAddress}>` : detail.fromAddress}
+                    </span>
+                  </div>
+                  {(['to', 'cc', 'bcc'] as const).map((kind) => {
+                    const list = detail.recipients.filter((r) => r.kind === kind)
+                    if (list.length === 0) return null
+                    return (
+                      <div key={kind} className="grid grid-cols-[120px_1fr] gap-3 px-3.5 py-2.5">
+                        <span className="text-muted-foreground font-medium">{t(`inbox.${kind}`)}</span>
+                        <span className="font-mono break-all">
+                          {list.map((r) => (r.name ? `${r.name} <${r.email}>` : r.email)).join(', ')}
+                        </span>
+                      </div>
+                    )
+                  })}
+                  <div className="grid grid-cols-[120px_1fr] gap-3 px-3.5 py-2.5">
+                    <span className="text-muted-foreground font-medium">{t('common.date')}</span>
+                    <span className="tabular-nums">
+                      {formatDate(new Date(detail.messageAt), locale, timezone)}{' '}
+                      {formatTime(new Date(detail.messageAt), locale, timezone)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-[120px_1fr] gap-3 px-3.5 py-2.5 items-center">
+                    <span className="text-muted-foreground font-medium">{t('common.status')}</span>
+                    <div>
+                      <Badge variant={messageStatusVariant(detail.status)}>
+                        {t(messageStatusKey(detail.status))}
+                      </Badge>
+                    </div>
+                  </div>
+                  {detail.messageId && (
+                    <div className="grid grid-cols-[120px_1fr] gap-3 px-3.5 py-2.5 items-center">
+                      <span className="text-muted-foreground font-medium">Message-ID</span>
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <span className="font-mono text-[11px] break-all">{detail.messageId}</span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          className="shrink-0"
+                          onClick={() => void copyText(detail.messageId!)}
+                          aria-label={t('common.copy')}
+                        >
+                          <Copy className="size-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                  {detail.inReplyTo && (
+                    <div className="grid grid-cols-[120px_1fr] gap-3 px-3.5 py-2.5">
+                      <span className="text-muted-foreground font-medium">In-Reply-To</span>
+                      <span className="font-mono text-[11px] break-all">{detail.inReplyTo}</span>
+                    </div>
+                  )}
+                  {detail.references.length > 0 && (
+                    <div className="grid grid-cols-[120px_1fr] gap-3 px-3.5 py-2.5">
+                      <span className="text-muted-foreground font-medium">References</span>
+                      <span className="font-mono text-[11px] break-all">{detail.references.join(' ')}</span>
+                    </div>
+                  )}
+                </div>
+
+                {detailHeaderEntries.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="eyebrow">{t('inbox.headersTab')}</p>
+                    <div className="rounded-xl border border-border/80 divide-y divide-border/70 max-h-64 overflow-y-auto text-xs">
+                      {detailHeaderEntries.map((entry, idx) => (
+                        <div key={`${entry.name}-${idx}`} className="grid grid-cols-[160px_1fr] gap-3 px-3.5 py-2">
+                          <span className="font-mono text-[11px] text-muted-foreground break-all">{entry.name}</span>
+                          <span className="font-mono text-[11px] break-all">{entry.value}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {detailsTab === 'raw' && (
+              <div className="space-y-3">
+                {rawSourceQuery.isLoading ? (
+                  <div className="space-y-2">
+                    <Skeleton className="h-8 w-full rounded-lg" />
+                    <Skeleton className="h-64 w-full rounded-xl" />
+                  </div>
+                ) : rawSourceQuery.isError ? (
+                  <Alert variant="destructive">
+                    <AlertDescription>{t('common.unexpectedError')}</AlertDescription>
+                  </Alert>
+                ) : !rawSourceQuery.data?.available ? (
+                  <p className="text-xs text-muted-foreground">{t('inbox.rawSourceUnavailable')}</p>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
+                        <span>
+                          {formatNumber(Math.max(1, Math.round(rawSourceQuery.data.sizeBytes / 1024)), locale)} KB
+                        </span>
+                        {rawSourceQuery.data.truncated && (
+                          <Badge variant="warning">{t('inbox.rawSourceTruncated')}</Badge>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant={wrapRawLines ? 'secondary' : 'outline'}
+                          size="sm"
+                          onClick={() => setWrapRawLines((prev) => !prev)}
+                        >
+                          <WrapText className="size-3.5" />
+                          <span>{t('inbox.wrapLines')}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void copyText(rawSourceQuery.data!.raw)}
+                        >
+                          <Copy className="size-3.5" />
+                          <span>{t('common.copy')}</span>
+                        </Button>
+                      </div>
+                    </div>
+                    <pre
+                      className={cn(
+                        'rounded-xl border border-border/80 bg-muted/35 p-4 font-mono text-[11px] leading-relaxed max-h-[52vh] overflow-auto select-text',
+                        wrapRawLines ? 'whitespace-pre-wrap break-all' : 'whitespace-pre',
+                      )}
+                    >
+                      {rawSourceQuery.data.raw}
+                    </pre>
+                  </>
+                )}
+              </div>
+            )}
+          </DialogBody>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

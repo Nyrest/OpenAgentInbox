@@ -17,6 +17,7 @@ export const Route = createRootRoute({
       { title: resources.en.translation.app.name },
     ],
     links: [
+      { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' },
       { rel: 'preconnect', href: 'https://fonts.googleapis.com' },
       { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossOrigin: 'anonymous' },
       {
@@ -35,6 +36,7 @@ function RootDocument({ children }: { children: ReactNode }) {
   const theme = preferences?.theme ?? 'system'
   const accent = preferences?.accent ?? 'indigo'
   const timezone = preferences?.timezone ?? 'UTC'
+  const loadRemoteImages = preferences?.loadRemoteImages ?? false
   const i18n = useMemo(() => createI18n(locale), [locale])
 
   return (
@@ -49,6 +51,7 @@ function RootDocument({ children }: { children: ReactNode }) {
             initialTheme={theme}
             initialAccent={accent}
             initialTimezone={timezone}
+            initialLoadRemoteImages={loadRemoteImages}
           >
             <TooltipProvider>
               <ToastProvider>{children}</ToastProvider>

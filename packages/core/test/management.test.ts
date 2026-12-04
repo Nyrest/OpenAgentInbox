@@ -119,7 +119,7 @@ test("equivalent polling mailbox identities are exclusive across named connectio
   await expect(service.create(otherOwner, "org-b", settings)).resolves.toMatchObject({ organizationId: "org-b" });
 
   const [row] = await db.select().from(providerConnections).where(eq(providerConnections.id, primary.id));
-  await db.insert(providerConnections).values({ ...row!, id: "legacy-duplicate-polling", name: "Legacy duplicate" });
+  await db.insert(providerConnections).values({ ...row!, id: "legacy-duplicate-polling", name: "Legacy duplicate", isDefault: false });
   await db.insert(inboxes).values([
     { id: "primary-polling-assignment", organizationId: "org-a", email: "primary-poll@example.com", inboundProviderId: primary.id },
     { id: "legacy-duplicate-assignment", organizationId: "org-a", email: "duplicate-poll@example.com", inboundProviderId: "legacy-duplicate-polling" },
@@ -166,6 +166,76 @@ test("domain ownership and MX are verified from live DNS independently", async (
   const withChangedMx = await service.verify(owner, "org-a", domain.id);
   expect(withChangedMx.status).toBe("verified");
   expect(withChangedMx.dnsRecords.find(({ type }) => type === "MX")?.status).toBe("failed");
+});
+
+test("domain DNS records support SPF, DKIM (CNAME/TXT), DMARC, subdomain MX, and enforce RFC 7208/1034", async () => {
+  const txtStore = new Map<string, string[][]>();
+  const mxStore = new Map<string, { exchange: string; priority: number }[]>();
+  const cnameStore = new Map<string, string[]>();
+
+  const service = new DomainService(connection.db, authz, {
+    dns: {
+      async resolveTxt(name) { return txtStore.get(name) ?? []; },
+      async resolveMx(name) { return mxStore.get(name) ?? []; },
+      async resolveCname(name) { return cnameStore.get(name) ?? []; },
+    },
+  });
+
+  const domain = await service.create(owner, "org-a", { name: "mail-auth.example.com" });
+  const ownership = domain.dnsRecords.find((r) => r.name === "_openagentinbox.mail-auth.example.com");
+  if (!ownership) throw new Error("Missing ownership TXT");
+
+  // Reject multiple SPF records at the same name (RFC 7208) and CNAME at zone apex (RFC 1034)
+  await expect(service.update(owner, "org-a", domain.id, {
+    dnsRecords: [
+      { type: "TXT", name: "@", content: "v=spf1 include:amazonses.com ~all" },
+      { type: "TXT", name: "@", content: "v=spf1 include:_spf.mx.cloudflare.net ~all" },
+    ],
+  })).rejects.toBeInstanceOf(ValidationError);
+
+  await expect(service.update(owner, "org-a", domain.id, {
+    dnsRecords: [{ type: "CNAME", name: "@", content: "target.example.net" }],
+  })).rejects.toBeInstanceOf(ValidationError);
+
+  // Configure complete email DNS suite: root MX, SPF, DKIM CNAME (with underscore target), DKIM TXT, DMARC, and subdomain MX
+  const updated = await service.update(owner, "org-a", domain.id, {
+    dnsRecords: [
+      { type: "MX", name: "@", content: "inbound-smtp.us-east-1.amazonaws.com", priority: 10 },
+      { type: "MX", name: "send", content: "feedback-smtp.us-east-1.amazonses.com", priority: 10 },
+      { type: "TXT", name: "@", content: "\"v=spf1 include:amazonses.com ~all\"" },
+      { type: "CNAME", name: "s1._domainkey", content: "s1._domainkey.dkim.amazonses.com" },
+      { type: "TXT", name: "resend._domainkey", content: "p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC" },
+      { type: "TXT", name: "_dmarc", content: "v=DMARC1; p=none;" },
+    ],
+  });
+  // Ownership TXT is always preserved alongside the 6 mail records
+  expect(updated.dnsRecords.length).toBe(7);
+  expect(updated.dnsRecords.find((r) => r.name === "mail-auth.example.com" && r.type === "TXT")?.value)
+    .toBe("v=spf1 include:amazonses.com ~all");
+
+  txtStore.set(ownership.name, [[ownership.value]]);
+  txtStore.set("mail-auth.example.com", [["v=spf1 include:amazonses.com ~all"]]);
+  txtStore.set("resend._domainkey.mail-auth.example.com", [["p=MIGfMA0G", "CSqGSIb3DQEBAQUAA4GNADCBiQKBgQC"]]);
+  txtStore.set("_dmarc.mail-auth.example.com", [["v=DMARC1; p=none"]]);
+  mxStore.set("mail-auth.example.com", [{ exchange: "INBOUND-SMTP.US-EAST-1.AMAZONAWS.COM.", priority: 10 }]);
+  mxStore.set("send.mail-auth.example.com", [{ exchange: "feedback-smtp.us-east-1.amazonses.com.", priority: 10 }]);
+  cnameStore.set("s1._domainkey.mail-auth.example.com", ["S1._DOMAINKEY.DKIM.AMAZONSES.COM."]);
+
+  const verified = await service.verify(owner, "org-a", domain.id);
+  expect(verified.status).toBe("verified");
+  expect(verified.dnsRecords.every((r) => r.status === "verified")).toBe(true);
+
+  // Publishing a second SPF record in live DNS causes SPF verification to fail (RFC 7208 PermError)
+  txtStore.set("mail-auth.example.com", [
+    ["v=spf1 include:amazonses.com ~all"],
+    ["v=spf1 include:_spf.mx.cloudflare.net ~all"],
+  ]);
+  const dupSpf = await service.verify(owner, "org-a", domain.id);
+  expect(dupSpf.dnsRecords.find((r) => r.name === "mail-auth.example.com" && r.type === "TXT")?.status).toBe("failed");
+
+  // Clearing managed DNS records never deletes the ownership TXT record
+  const cleared = await service.update(owner, "org-a", domain.id, { dnsRecords: [] });
+  expect(cleared.dnsRecords.map((r) => r.name)).toEqual([ownership.name]);
 });
 
 test("Cloudflare applies exactly the confirmed MX preview and rejects stale and out-of-domain changes", async () => {

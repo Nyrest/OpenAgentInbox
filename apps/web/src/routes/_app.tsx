@@ -2,7 +2,6 @@ import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tan
 import { createFileRoute, Link, Outlet, redirect, useNavigate, useRouterState } from '@tanstack/react-router'
 import {
   BarChart3,
-  BookOpen,
   Building2,
   ChevronsUpDown,
   Globe,
@@ -15,13 +14,11 @@ import {
   Plug,
   Plus,
   Settings,
-  Sparkles,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { BrandLogo, LetterAvatar, TintedIcon } from '@/components/brand-icons'
 import { EmailAvatar } from '@/components/email-avatar'
-import { LanguageSwitcher, ThemeSwitcher } from '@/components/preference-controls'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -92,7 +89,7 @@ type NavItem = {
 }
 
 const NAV_GROUPS: readonly {
-  groupKey: 'nav.groups.mail' | 'nav.groups.infrastructure' | 'nav.groups.platform' | 'nav.groups.workspace'
+  groupKey: 'nav.groups.mail' | 'nav.groups.infrastructure' | 'nav.groups.platform'
   items: readonly NavItem[]
 }[] = [
   {
@@ -116,11 +113,9 @@ const NAV_GROUPS: readonly {
       { to: '/developer', key: 'nav.developer', icon: KeyRound, exact: false },
     ],
   },
-  {
-    groupKey: 'nav.groups.workspace',
-    items: [{ to: '/settings', key: 'nav.settings', icon: Settings, exact: false }],
-  },
 ]
+
+const SETTINGS_NAV_ITEM: NavItem = { to: '/settings', key: 'nav.settings', icon: Settings, exact: false }
 
 function AppShell() {
   const { t } = useTranslation()
@@ -210,6 +205,49 @@ function AppShell() {
     }
     queryClient.clear()
     await navigate({ to: '/login' })
+  }
+
+  function renderNavItem(item: NavItem, compact: boolean) {
+    const Icon = item.icon
+    const active = item.exact
+      ? pathname === item.to
+      : pathname.startsWith(item.to) ||
+        Boolean(item.extraPrefixes?.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)))
+
+    const link = (
+      <Link
+        key={item.to}
+        to={item.to}
+        onClick={() => setMobileOpen(false)}
+        aria-label={t(item.key)}
+        aria-current={active ? 'page' : undefined}
+        className={cn(
+          'group relative flex items-center rounded-xl text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+          compact ? 'justify-center size-10 mx-auto' : 'gap-2.5 px-3 py-2',
+          active
+            ? 'bg-sidebar-accent text-sidebar-accent-foreground font-semibold'
+            : 'text-muted-foreground hover:bg-muted/80 hover:text-foreground',
+        )}
+      >
+        <Icon
+          aria-hidden="true"
+          className={cn(
+            'size-4 shrink-0',
+            active ? 'text-sidebar-accent-foreground' : 'text-muted-foreground group-hover:text-foreground',
+          )}
+        />
+        {!compact && <span className="truncate">{t(item.key)}</span>}
+      </Link>
+    )
+
+    if (!compact) return link
+
+    return (
+      <Tooltip key={item.to}>
+        <TooltipTrigger asChild>{link}</TooltipTrigger>
+        <TooltipContent side="right">{t(item.key)}</TooltipContent>
+      </Tooltip>
+    )
   }
 
   function renderSidebar(compact: boolean) {
@@ -315,48 +353,7 @@ function AppShell() {
                 </p>
               )}
               <div className="space-y-0.5">
-                {group.items.map((item) => {
-                  const Icon = item.icon
-                  const active = item.exact
-                    ? pathname === item.to
-                    : pathname.startsWith(item.to) ||
-                      Boolean(item.extraPrefixes?.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)))
-
-                  const linkNode = (
-                    <Link
-                      key={item.to}
-                      to={item.to}
-                      onClick={() => setMobileOpen(false)}
-                      aria-label={t(item.key)}
-                      aria-current={active ? 'page' : undefined}
-                      className={cn(
-                        'group relative flex items-center rounded-xl text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
-                        compact ? 'justify-center size-10 mx-auto' : 'gap-2.5 px-3 py-2',
-                        active
-                          ? 'bg-sidebar-accent text-sidebar-accent-foreground font-semibold'
-                          : 'text-muted-foreground hover:bg-muted/80 hover:text-foreground',
-                      )}
-                    >
-                      <Icon
-                        aria-hidden="true"
-                        className={cn(
-                          'size-4 shrink-0',
-                          active ? 'text-sidebar-accent-foreground' : 'text-muted-foreground group-hover:text-foreground',
-                        )}
-                      />
-                      {!compact && <span className="truncate">{t(item.key)}</span>}
-                    </Link>
-                  )
-
-                  if (!compact) return linkNode
-
-                  return (
-                    <Tooltip key={item.to}>
-                      <TooltipTrigger asChild>{linkNode}</TooltipTrigger>
-                      <TooltipContent side="right">{t(item.key)}</TooltipContent>
-                    </Tooltip>
-                  )
-                })}
+                {group.items.map((item) => renderNavItem(item, compact))}
               </div>
             </div>
           ))}
@@ -364,37 +361,9 @@ function AppShell() {
 
         {/* Footer Utilities */}
         <div className={cn('border-t border-sidebar-border', compact ? 'p-2.5 space-y-2 flex flex-col items-center' : 'p-3.5 space-y-2.5')}>
-          {isPlatformAdmin &&
-            (compact ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Link
-                    to="/setup"
-                    onClick={() => setMobileOpen(false)}
-                    aria-label={t('nav.setup')}
-                    className="inline-flex size-9 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-                  >
-                    <Sparkles className="size-4 text-primary" />
-                  </Link>
-                </TooltipTrigger>
-                <TooltipContent side="right">{t('nav.setup')}</TooltipContent>
-              </Tooltip>
-            ) : (
-              <Link
-                to="/setup"
-                onClick={() => setMobileOpen(false)}
-                className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-              >
-                <Sparkles className="size-4 shrink-0 text-primary" />
-                <span className="truncate">{t('nav.setup')}</span>
-                <BookOpen className="size-3.5 ml-auto shrink-0 opacity-70" />
-              </Link>
-            ))}
-
-          <div className={cn('flex items-center gap-1', compact ? 'flex-col' : 'justify-between px-1')}>
-            <LanguageSwitcher compact={compact} />
-            <ThemeSwitcher compact />
-          </div>
+          <nav aria-label={t('nav.settings')}>
+            {renderNavItem(SETTINGS_NAV_ITEM, compact)}
+          </nav>
 
           {compact ? (
             <div className="flex flex-col items-center gap-1.5">
@@ -527,18 +496,12 @@ function AppShell() {
           )}
         >
           {/* Mobile Header */}
-          <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between gap-2 h-14 px-3 border-b bg-card/90 backdrop-blur-md">
-            <div className="flex items-center gap-2 min-w-0">
-              <Button variant="ghost" size="icon-sm" onClick={() => setMobileOpen(true)} aria-label={t('nav.menu')}>
-                <Menu className="size-4" />
-              </Button>
-              <BrandLogo size="sm" />
-              <span className="font-semibold text-sm truncate">{activeOrganization?.name ?? t('app.name')}</span>
-            </div>
-            <div className="flex items-center gap-1">
-              <LanguageSwitcher compact />
-              <ThemeSwitcher compact />
-            </div>
+          <header className="lg:hidden sticky top-0 z-30 flex items-center gap-2 h-14 px-3 border-b bg-card/90 backdrop-blur-md">
+            <Button variant="ghost" size="icon-sm" onClick={() => setMobileOpen(true)} aria-label={t('nav.menu')}>
+              <Menu className="size-4" />
+            </Button>
+            <BrandLogo size="sm" />
+            <span className="font-semibold text-sm truncate">{activeOrganization?.name ?? t('app.name')}</span>
           </header>
 
           <main className="flex-1 min-w-0">

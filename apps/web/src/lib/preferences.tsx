@@ -16,10 +16,12 @@ type PreferencesContextValue = {
   theme: Theme
   accent: AccentColor
   timezone: string
+  loadRemoteImages: boolean
   setLocale: (next: Locale, persistToProfile?: boolean) => void
   setTheme: (next: Theme, persistToProfile?: boolean) => void
   setAccent: (next: AccentColor) => void
   setTimezone: (next: string, persistToProfile?: boolean) => void
+  setLoadRemoteImages: (next: boolean) => void
 }
 
 const PreferencesContext = createContext<PreferencesContextValue | null>(null)
@@ -35,12 +37,14 @@ export function PreferencesProvider({
   initialTheme,
   initialAccent = 'indigo',
   initialTimezone,
+  initialLoadRemoteImages = false,
   children,
 }: {
   initialLocale: Locale
   initialTheme: Theme
   initialAccent?: AccentColor
   initialTimezone: string
+  initialLoadRemoteImages?: boolean
   children: ReactNode
 }) {
   const { i18n } = useTranslation()
@@ -48,6 +52,7 @@ export function PreferencesProvider({
   const [theme, setThemeState] = useState<Theme>(initialTheme)
   const [accent, setAccentState] = useState<AccentColor>(initialAccent)
   const [timezone, setTimezoneState] = useState<string>(initialTimezone)
+  const [loadRemoteImages, setLoadRemoteImagesState] = useState<boolean>(initialLoadRemoteImages)
 
   useEffect(() => {
     document.documentElement.lang = locale
@@ -65,9 +70,14 @@ export function PreferencesProvider({
   }, [theme])
 
   useEffect(() => {
-    const saved = typeof window !== 'undefined' ? window.localStorage.getItem('oai_accent') ?? undefined : undefined
-    if (isAccentColor(saved) && saved !== accent && initialAccent === 'indigo') {
-      setAccentState(saved)
+    if (typeof window === 'undefined') return
+    const savedAccent = window.localStorage.getItem('oai_accent') ?? undefined
+    if (isAccentColor(savedAccent) && savedAccent !== accent && initialAccent === 'indigo') {
+      setAccentState(savedAccent)
+    }
+    const savedRemote = window.localStorage.getItem('oai_remote_images')
+    if (savedRemote === '1' && !initialLoadRemoteImages) {
+      setLoadRemoteImagesState(true)
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -86,9 +96,7 @@ export function PreferencesProvider({
         })
       }
       if (persistToProfile) {
-        void updateUserPreferences({ data: { locale: next } }).catch(() => {
-          // Guest sessions keep the selected locale in the cookie without blocking the UI.
-        })
+        void updateUserPreferences({ data: { locale: next } }).catch(() => {})
       }
     },
     [i18n],
@@ -100,9 +108,7 @@ export function PreferencesProvider({
       writeClientCookie('oai_theme', next)
     }
     if (persistToProfile) {
-      void updateUserPreferences({ data: { theme: next } }).catch(() => {
-        // Guest sessions keep the selected theme in the cookie without blocking the UI.
-      })
+      void updateUserPreferences({ data: { theme: next } }).catch(() => {})
     }
   }, [])
 
@@ -124,9 +130,30 @@ export function PreferencesProvider({
     }
   }, [])
 
+  const setLoadRemoteImages = useCallback((next: boolean) => {
+    setLoadRemoteImagesState(next)
+    if (typeof document !== 'undefined') {
+      writeClientCookie('oai_remote_images', next ? '1' : '0')
+    }
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('oai_remote_images', next ? '1' : '0')
+    }
+  }, [])
+
   const value = useMemo(
-    () => ({ locale, theme, accent, timezone, setLocale, setTheme, setAccent, setTimezone }),
-    [locale, theme, accent, timezone, setLocale, setTheme, setAccent, setTimezone],
+    () => ({
+      locale,
+      theme,
+      accent,
+      timezone,
+      loadRemoteImages,
+      setLocale,
+      setTheme,
+      setAccent,
+      setTimezone,
+      setLoadRemoteImages,
+    }),
+    [locale, theme, accent, timezone, loadRemoteImages, setLocale, setTheme, setAccent, setTimezone, setLoadRemoteImages],
   )
 
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>

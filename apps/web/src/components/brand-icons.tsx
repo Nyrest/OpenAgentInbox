@@ -32,8 +32,8 @@ const TONE_CLASSES: Record<IconTone, string> = {
 }
 
 export function BrandLogo({ size = 'md' }: { size?: 'sm' | 'md' | 'lg' }) {
-  const dims = size === 'sm' ? 'size-7 rounded-xl' : size === 'lg' ? 'size-12 rounded-2xl' : 'size-8.5 rounded-xl'
-  const svgSize = size === 'sm' ? 'size-4' : size === 'lg' ? 'size-6' : 'size-4.5'
+  const dims = size === 'sm' ? 'size-7 rounded-lg' : size === 'lg' ? 'size-12 rounded-2xl' : 'size-8.5 rounded-xl'
+  const svgSize = size === 'sm' ? 'size-4.5' : size === 'lg' ? 'size-7' : 'size-5'
 
   return (
     <div
@@ -43,15 +43,14 @@ export function BrandLogo({ size = 'md' }: { size?: 'sm' | 'md' | 'lg' }) {
       )}
     >
       <svg viewBox="0 0 24 24" fill="none" className={svgSize} aria-hidden="true">
-        <rect x="2.75" y="4.75" width="18.5" height="14.5" rx="3.25" stroke="currentColor" strokeWidth="1.9" />
         <path
-          d="M4.5 7.5L11.2 12.2a1.4 1.4 0 0 0 1.6 0l6.7-4.7"
-          stroke="currentColor"
-          strokeWidth="1.9"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+          d="M12 3.1Q12.35 6.85 16.1 7.2Q12.35 7.55 12 11.3Q11.65 7.55 7.9 7.2Q11.65 6.85 12 3.1Z"
+          fill="currentColor"
         />
-        <circle cx="18.25" cy="6.25" r="2.25" fill="currentColor" />
+        <path
+          d="M5 11.75H7.4C8.9 11.75 9.6 15.25 12 15.25C14.4 15.25 15.1 11.75 16.6 11.75H19A1.5 1.5 0 0 1 20.5 13.25V17A3.25 3.25 0 0 1 17.25 20.25H6.75A3.25 3.25 0 0 1 3.5 17V13.25A1.5 1.5 0 0 1 5 11.75Z"
+          fill="currentColor"
+        />
       </svg>
     </div>
   )

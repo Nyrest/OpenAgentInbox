@@ -3,7 +3,7 @@ import { limitMimeSource, parseMime } from "@openagentinbox/mail-engine";
 import { createInboundProvider, createOutboundProvider, type InboundMessage } from "@openagentinbox/providers";
 import { NotFoundError, ValidationError } from "@openagentinbox/shared";
 import { INBOUND_STAGING_PREFIX, type AttachmentStorage } from "@openagentinbox/storage";
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { MessageService } from "./message-service";
 import type { ProviderService } from "./provider-service";
 
@@ -22,6 +22,7 @@ export class ProviderIngressService {
       org: providerConnections.organizationId,
       direction: providerConnections.direction,
       driver: providerConnections.driver,
+      isDefault: providerConnections.isDefault,
     }).from(providerConnections).where(and(eq(providerConnections.id, connectionId), eq(providerConnections.enabled, true)));
     const expectedDriver = route.startsWith("resend-") ? "resend" : route;
     const expectedDirection = route === "ses" ? undefined : route === "resend-events" ? "outbound" : "inbound";
@@ -39,12 +40,12 @@ export class ProviderIngressService {
       await this.messages.recordDeliveryEvents(connectionId, result.events);
     } else {
       for (const message of result.messages) {
-        await this.routeInbound(connection.org, connectionId, message);
+        await this.routeInbound(connection.org, connectionId, connection.isDefault, message);
       }
     }
   }
 
-  private async routeInbound(organizationId: string, connectionId: string, message: InboundMessage) {
+  private async routeInbound(organizationId: string, connectionId: string, isDefaultConnection: boolean, message: InboundMessage) {
     const stageKey = `${INBOUND_STAGING_PREFIX}${crypto.randomUUID()}.eml`;
     try {
       await this.storage.upload(stageKey, limitMimeSource(message.raw), { contentType: "message/rfc822" });
@@ -55,15 +56,26 @@ export class ProviderIngressService {
       }
       const recipients = [...new Set(addresses.map((address) => address.trim().toLowerCase()).filter(Boolean))];
       if (!recipients.length) return;
-      const targets = await this.db.selectDistinct({ id: inboxes.id }).from(inboxes)
+      const providerScope = isDefaultConnection
+        ? or(eq(inboxes.inboundProviderId, connectionId), isNull(inboxes.inboundProviderId))
+        : eq(inboxes.inboundProviderId, connectionId);
+      let targets = await this.db.selectDistinct({ id: inboxes.id }).from(inboxes)
         .leftJoin(inboxAliases, and(eq(inboxAliases.organizationId, inboxes.organizationId),
           eq(inboxAliases.inboxId, inboxes.id), eq(inboxAliases.active, true)))
         .where(and(
           eq(inboxes.organizationId, organizationId),
-          eq(inboxes.inboundProviderId, connectionId),
+          providerScope,
           eq(inboxes.active, true),
           or(inArray(sql`lower(${inboxes.email})`, recipients), inArray(sql`lower(${inboxAliases.email})`, recipients)),
         ));
+      if (targets.length === 0) {
+        targets = await this.db.select({ id: inboxes.id }).from(inboxes).where(and(
+          eq(inboxes.organizationId, organizationId),
+          providerScope,
+          eq(inboxes.active, true),
+          eq(inboxes.isCatchAll, true),
+        )).limit(1);
+      }
       for (const { id } of targets) {
         await this.messages.ingest({
           inboxId: id, providerConnectionId: connectionId, providerMessageKey: message.key,

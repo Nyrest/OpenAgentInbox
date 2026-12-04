@@ -31,6 +31,7 @@ export const createInboxSchema = z.strictObject({
   inboundProviderId: id.nullable().optional(),
   outboundProviderId: id.nullable().optional(),
   active: z.boolean().optional(),
+  isCatchAll: z.boolean().optional(),
 });
 export const updateInboxSchema = createInboxSchema.partial().refine((data) => Object.keys(data).length > 0);
 export const inboxAliasSchema = z.strictObject({ email, active: z.boolean().optional() });
@@ -149,6 +150,12 @@ export class InboxService {
       await this.validateAddress(tx, organizationId, settings.email, settings.domainId);
       await this.validateAssignments(tx, organizationId, settings);
       await this.reserveEmail(tx, organizationId, settings.email);
+      if (settings.isCatchAll === true) {
+        await tx.update(inboxes).set({ isCatchAll: false, updatedAt: new Date() }).where(and(
+          eq(inboxes.organizationId, organizationId),
+          eq(inboxes.isCatchAll, true),
+        ));
+      }
       const [inbox] = await tx.insert(inboxes).values({ organizationId, ...settings }).onConflictDoNothing().returning();
       if (!inbox) throw new ConflictError("Email address is already assigned");
       return inbox;
@@ -169,6 +176,13 @@ export class InboxService {
         outboundProviderId: settings.outboundProviderId, active: settings.active ?? current.active,
       }, inboxId);
       if (changesEmail && settings.email) await this.reserveEmail(tx, current.organizationId, settings.email);
+      if (settings.isCatchAll === true) {
+        await tx.update(inboxes).set({ isCatchAll: false, updatedAt: new Date() }).where(and(
+          eq(inboxes.organizationId, current.organizationId),
+          eq(inboxes.isCatchAll, true),
+          ne(inboxes.id, inboxId),
+        ));
+      }
       const [updated] = await tx.update(inboxes).set({ ...settings, updatedAt: new Date() })
         .where(eq(inboxes.id, inboxId)).returning();
       if (!updated) throw new NotFoundError();

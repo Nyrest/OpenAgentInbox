@@ -9,7 +9,10 @@ const pollJob = { imap: "imap_idle_manager", pop3: "pop3_poll" } as const;
 const exclusiveAssignment = sql`not exists (
   select 1 from ${inboxes} as other_inbox
   where other_inbox.organization_id = ${inboxes.organizationId}
-    and other_inbox.inbound_provider_id = ${inboxes.inboundProviderId}
+    and (
+      other_inbox.inbound_provider_id = ${providerConnections.id}
+      or (other_inbox.inbound_provider_id is null and ${providerConnections.isDefault})
+    )
     and other_inbox.active and other_inbox.id <> ${inboxes.id}
 )`;
 const recurringJobReset = {
@@ -27,8 +30,11 @@ export async function ensureMailboxJobs(db: Db): Promise<void> {
     providerId: providerConnections.id,
     driver: providerConnections.driver,
   }).from(inboxes).innerJoin(providerConnections, and(
-    eq(providerConnections.id, inboxes.inboundProviderId),
     eq(providerConnections.organizationId, inboxes.organizationId),
+    or(
+      eq(providerConnections.id, inboxes.inboundProviderId),
+      and(isNull(inboxes.inboundProviderId), eq(providerConnections.isDefault, true)),
+    ),
   )).where(and(
     eq(inboxes.active, true), eq(providerConnections.direction, "inbound"),
     eq(providerConnections.enabled, true), inArray(providerConnections.driver, ["imap", "pop3"]), exclusiveAssignment,
@@ -61,7 +67,13 @@ export function createMailboxHandlers(db: Db, providers: ProviderService, messag
     const org = job.organizationId;
     if (!org || typeof inboxId !== "string" || typeof providerId !== "string") throw new Error("Invalid mailbox job");
     const [assignment] = await db.select({ id: inboxes.id }).from(inboxes)
-      .innerJoin(providerConnections, eq(providerConnections.id, inboxes.inboundProviderId))
+      .innerJoin(providerConnections, and(
+        eq(providerConnections.organizationId, inboxes.organizationId),
+        or(
+          eq(providerConnections.id, inboxes.inboundProviderId),
+          and(isNull(inboxes.inboundProviderId), eq(providerConnections.isDefault, true)),
+        ),
+      ))
       .where(and(
         eq(inboxes.id, inboxId), eq(inboxes.organizationId, org), eq(inboxes.active, true),
         eq(providerConnections.id, providerId), eq(providerConnections.direction, "inbound"),

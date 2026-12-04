@@ -107,7 +107,7 @@ export function createAuth(db: Db, env = process.env) {
   const adminPaths = Object.values(adminPlugin.endpoints).map((endpoint) => endpoint.path)
 
   return betterAuth({
-    appName: 'OpenAgentInbox',
+    appName: 'Open Agent Inbox',
     baseURL: baseURL.origin,
     basePath: '/api/auth',
     secret: env.BETTER_AUTH_SECRET,
@@ -178,10 +178,8 @@ export function createAuth(db: Db, env = process.env) {
         detection: ['session', 'cookie', 'header'],
         localeCookie: LOCALE_COOKIE_NAME,
       }),
-      ...(env.AUTH_ENABLE_TWO_FACTOR === 'true' ? [twoFactor()] : []),
-      ...(env.AUTH_ENABLE_PASSKEY === 'true'
-        ? [passkey({ rpID: baseURL.hostname, rpName: 'OpenAgentInbox', origin: baseURL.origin })]
-        : []),
+      twoFactor({ issuer: 'Open Agent Inbox' }),
+      passkey({ rpID: baseURL.hostname, rpName: 'Open Agent Inbox', origin: baseURL.origin }),
     ],
   })
 }

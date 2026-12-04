@@ -4,7 +4,6 @@ import { TintedIcon, type IconTone } from './brand-icons'
 
 export function PageHeader({
   title,
-  description,
   icon,
   tone = 'primary',
   badge,
@@ -18,18 +17,15 @@ export function PageHeader({
   actions?: ReactNode
 }) {
   return (
-    <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-      <div className="flex items-start gap-3.5 min-w-0">
-        {icon && <TintedIcon icon={icon} tone={tone} size="lg" className="hidden sm:inline-flex" />}
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-xl font-bold text-foreground sm:text-2xl">{title}</h1>
-            {badge}
-          </div>
-          {description && <p className="mt-1 max-w-prose text-sm text-muted-foreground leading-relaxed">{description}</p>}
+    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex items-center gap-3 min-w-0">
+        {icon && <TintedIcon icon={icon} tone={tone} size="md" className="hidden sm:inline-flex" />}
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <h1 className="text-xl font-bold text-foreground sm:text-2xl truncate">{title}</h1>
+          {badge}
         </div>
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2.5 shrink-0">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
     </div>
   )
 }

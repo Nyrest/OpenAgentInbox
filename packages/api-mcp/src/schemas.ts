@@ -6,7 +6,7 @@ const date = z.iso.datetime();
 const bodyText = z.string().nullable();
 export const labels = z.object({ id, name: z.string(), color: z.string().nullable() });
 export const inbox = inboxSchema.extend({
-  active: z.boolean(), signature: bodyText, domainId: id.nullable(), inboundProviderId: id.nullable(),
+  active: z.boolean(), isCatchAll: z.boolean().optional(), signature: bodyText, domainId: id.nullable(), inboundProviderId: id.nullable(),
   outboundProviderId: id.nullable(), updatedAt: date,
 });
 export const thread = threadSchema.extend({

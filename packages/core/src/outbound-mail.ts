@@ -6,7 +6,7 @@ import {
 import { composeMime, limitMimeSource, normalizeSubject, sanitizeEmailHtml, type MailAddress } from "@openagentinbox/mail-engine";
 import { ProviderError, type DeliveryEvent, type OutboundProvider, type OutboundSubmission } from "@openagentinbox/providers";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError, type ActorContext, type DeliveryStatus } from "@openagentinbox/shared";
-import { and, desc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { ATTACHMENT_EXTRACT_JOB } from "./attachment-service";
 import { isInboxAddressAllowed } from "./inbox-service";
 import { discardUnreferenced, inlineAttachmentPath, readStoredObject, storagePath, type MailContext, type MailTransaction, type StoredAttachment } from "./mail-storage";
@@ -108,6 +108,20 @@ async function requireAllowedRecipients(
   }
 }
 
+async function resolveEffectiveOutboundProvider(
+  db: Pick<MailTransaction, "select">,
+  organizationId: string,
+  explicitProviderId: string | null,
+) {
+  const [provider] = await db.select({ id: providerConnections.id }).from(providerConnections).where(and(
+    eq(providerConnections.organizationId, organizationId),
+    eq(providerConnections.direction, "outbound"),
+    eq(providerConnections.enabled, true),
+    explicitProviderId ? eq(providerConnections.id, explicitProviderId) : eq(providerConnections.isDefault, true),
+  )).limit(1);
+  return provider ?? null;
+}
+
 export async function queueOutbound(
   context: MailContext, mail: OutgoingMail, actor: ActorContext | undefined, expectedOrganizationId?: string,
 ): Promise<QueueReceipt> {
@@ -118,7 +132,10 @@ export async function queueOutbound(
   const key = jobKey(mail.inboxId, mail.idempotencyKey);
   const previous = await findQueueReceipt(db, inbox.organizationId, inbox.id, mail.idempotencyKey, mail.fingerprint);
   if (previous) return previous;
-  if (!inbox.active || !inbox.outboundProviderId) throw new ConflictError("The inbox has no active outbound provider");
+  const initialProvider = inbox.active
+    ? await resolveEffectiveOutboundProvider(db, inbox.organizationId, inbox.outboundProviderId)
+    : null;
+  if (!inbox.active || !initialProvider) throw new ConflictError("The inbox has no active outbound provider");
   const recipients = recipientRows(mail);
   await requireAllowedRecipients(db, mail.inboxId, mail.mode, recipients);
   if (mail.scheduledAt && mail.scheduledAt.getTime() <= Date.now()) throw new ValidationError("Schedule must be in the future");
@@ -173,13 +190,10 @@ export async function queueOutbound(
       if (actor) await authz.requireInbox(actor, inbox.id, "send", "messages:send", tx);
       const existing = await findQueueReceipt(tx, inbox.organizationId, inbox.id, mail.idempotencyKey, mail.fingerprint);
       if (existing) return existing;
-      if (!current.active || !current.outboundProviderId || current.outboundProviderId !== inbox.outboundProviderId) {
+      if (!current.active || current.outboundProviderId !== inbox.outboundProviderId) {
         throw new ConflictError("The inbox outbound provider changed");
       }
-      const [provider] = await tx.select({ id: providerConnections.id }).from(providerConnections).where(and(
-        eq(providerConnections.id, current.outboundProviderId), eq(providerConnections.organizationId, current.organizationId),
-        eq(providerConnections.direction, "outbound"), eq(providerConnections.enabled, true),
-      ));
+      const provider = await resolveEffectiveOutboundProvider(tx, current.organizationId, current.outboundProviderId);
       if (!provider) throw new ConflictError("The outbound provider is disabled");
       await requireAllowedRecipients(tx, inbox.id, mail.mode, recipients);
       if (mail.draft) {
@@ -420,9 +434,15 @@ export async function processOutboundJob(
       return null;
     }
     const [provider] = await tx.select({ provider: providerConnections }).from(providerConnections)
-      .innerJoin(inboxes, and(eq(inboxes.id, message.inboxId), eq(inboxes.outboundProviderId, providerConnections.id),
-        eq(inboxes.active, true))).where(and(
-        eq(providerConnections.id, providerConnectionId), eq(providerConnections.organizationId, message.organizationId),
+      .innerJoin(inboxes, and(
+        eq(inboxes.id, message.inboxId),
+        eq(inboxes.active, true),
+        or(
+          and(eq(inboxes.outboundProviderId, providerConnections.id), eq(providerConnections.id, providerConnectionId)),
+          and(isNull(inboxes.outboundProviderId), eq(providerConnections.isDefault, true)),
+        ),
+      )).where(and(
+        eq(providerConnections.organizationId, message.organizationId),
         eq(providerConnections.direction, "outbound"), eq(providerConnections.enabled, true),
       ));
     try {
@@ -434,7 +454,7 @@ export async function processOutboundJob(
       return null;
     }
     const [attempt] = await tx.insert(outboundAttempts).values({
-      organizationId: message.organizationId, inboxId: message.inboxId, messageId, providerConnectionId,
+      organizationId: message.organizationId, inboxId: message.inboxId, messageId, providerConnectionId: provider.provider.id,
       attemptNumber: (previous?.attemptNumber ?? 0) + 1, idempotencyKey: job.idempotencyKey ?? job.id,
       recipientAddresses: rows.map(({ email }) => email.toLowerCase()),
     }).returning();
