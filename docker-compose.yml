@@ -2,10 +2,19 @@ x-app-image: &app-image
   image: openagentinbox:local
   build: .
 
+x-storage-env: &storage-env
+  S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Set S3_ACCESS_KEY_ID}
+  S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY}
+  S3_REGION: ${S3_REGION:-us-east-1}
+  S3_ENDPOINT: ${S3_ENDPOINT:-http://rustfs:9000}
+  S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
+  S3_BUCKET: ${S3_BUCKET:?Set S3_BUCKET}
+
 x-app-runtime: &app-runtime
   <<: *app-image
   env_file: .env
   environment:
+    <<: *storage-env
     NODE_ENV: production
     PORT: "3000"
   init: true
@@ -38,7 +47,7 @@ services:
     command: [bun, run, --filter, "@openagentinbox/worker", start]
 
   db:
-    image: paradedb/paradedb:latest
+    image: paradedb/paradedb:0.27.1-pg18
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-openagentinbox}
@@ -47,13 +56,13 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql
     healthcheck:
-      test: [CMD-SHELL, 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 5s
       timeout: 4s
       retries: 20
 
   rustfs:
-    image: rustfs/rustfs:latest
+    image: rustfs/rustfs:1.0.7
     restart: unless-stopped
     depends_on:
       rustfs-permissions:
@@ -65,9 +74,6 @@ services:
       RUSTFS_CONSOLE_ENABLE: "true"
       RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:?Set S3_ACCESS_KEY_ID}
       RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY}
-    ports:
-      - "127.0.0.1:${RUSTFS_API_PORT:-9000}:9000"
-      - "127.0.0.1:${RUSTFS_CONSOLE_PORT:-9001}:9001"
     volumes:
       - rustfs_data:/data
     healthcheck:
@@ -90,13 +96,7 @@ services:
     depends_on:
       rustfs:
         condition: service_healthy
-    environment:
-      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Set S3_ACCESS_KEY_ID}
-      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY}
-      S3_REGION: ${S3_REGION:-us-east-1}
-      S3_ENDPOINT: ${S3_ENDPOINT:-http://rustfs:9000}
-      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
-      S3_BUCKET: ${S3_BUCKET:?Set S3_BUCKET}
+    environment: *storage-env
     command: [bun, packages/storage/src/init-bucket.ts]
 
 volumes:

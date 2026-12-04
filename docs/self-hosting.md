@@ -4,7 +4,7 @@ The web and worker processes apply PostgreSQL migrations, bootstrap the initial 
 
 ## Run the included stack
 
-Use Docker Engine with the Compose plugin and an environment capable of building Linux containers. Copy `.env.example` to `.env` in the repository root. Replace the sample values before starting the stack.
+Use Docker Engine with the Compose and Buildx plugins and an environment capable of building Linux containers. The Dockerfile uses the [BuildKit Dockerfile 1.20 frontend](https://docs.docker.com/reference/dockerfile/#copy---parents). Copy `.env.example` to `.env` in the repository root. Replace the sample values before starting the stack.
 
 - Set `POSTGRES_PASSWORD` to a random password and put the same password in `DATABASE_URL`. Generate a hex password to avoid URL escaping. If you choose another format, percent-encode characters that have a special meaning in URLs.
 - Set `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` to credentials unique to this deployment. Compose passes them to RustFS and uses them to create `S3_BUCKET`.
@@ -13,21 +13,43 @@ Use Docker Engine with the Compose plugin and an environment capable of building
 - Set `BETTER_AUTH_URL` to the public origin. The example uses `http://localhost:3000`. Use the HTTPS origin when deploying behind a TLS reverse proxy.
 
 ```sh
-bun -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+openssl rand -hex 32
 ```
 
 Store `APP_ENCRYPTION_KEY` with your deployment secrets and keep a secure backup. It protects WebUI-managed settings stored in the database and must remain the same across web and worker instances and database restores. Preserve the Better Auth secret across web instances. Keep `.env` out of version control.
 
 ```sh
 docker compose config --quiet
-docker compose up -d --build
-docker compose ps
+docker compose up -d --build --wait --wait-timeout 180
+docker compose ps -a
 curl -fsS http://localhost:3000/api/health
 ```
 
-The web app binds to loopback by default, as do the RustFS S3 and console ports at `9000` and `9001`. Keep the storage console on a private interface. Publish the web app through a TLS reverse proxy or set `WEB_BIND_ADDRESS` and `WEB_PORT` for your deployment. Compose keeps ParadeDB and RustFS data in separate named volumes.
+`db`, `rustfs`, and `web` should report `healthy`, and `worker` should remain `Up`. The `rustfs-permissions` and `bucket-init` jobs finish with `Exited (0)`. Compose keeps ParadeDB and RustFS data in separate named volumes. Back up both volumes before a storage image upgrade.
+
+### Access a remote installation
+
+The web app binds to the server's loopback address by default. For private access with the example `.env`, run this on your workstation and open `http://localhost:3000` there.
+
+```sh
+ssh -N -L 3000:127.0.0.1:3000 user@your-server
+```
+
+For public access, use a TLS reverse proxy and set `BETTER_AUTH_URL` to the exact HTTPS origin users open. A proxy running on the host can use `127.0.0.1:3000` as its upstream. Use `WEB_PORT` to change the host port if it is already in use, and set `BETTER_AUTH_URL` to match any change to the browser-facing address.
 
 Set `AUTH_TRUSTED_PROXY_CIDRS` to the socket addresses or CIDR ranges of the reverse proxies that own your `X-Forwarded-For` chain. Each trusted proxy must append the immediate peer or overwrite the chain with the verified peer. The web server uses the first untrusted address when it reads the chain from right to left. Leave the setting empty for direct connections.
+
+### Diagnose startup failures
+
+```sh
+docker compose ps -a
+docker compose logs --tail=100 db rustfs rustfs-permissions bucket-init web worker
+```
+
+- If the build fails, run `docker buildx version` and `docker compose build web` to get the failing build step. The builder needs access to the image and package registries.
+- If `db` is unhealthy or web and worker cannot connect, check the database logs and the credentials in `DATABASE_URL`. `POSTGRES_PASSWORD` initializes the role on a fresh volume. Changing it in `.env` after initialization requires changing the password in PostgreSQL too.
+- If `bucket-init` exits with a nonzero code, check `rustfs` health and confirm that the `S3_*` values resolve to the expected endpoint, bucket, and credentials. Shell values take precedence over `.env` for those settings.
+- If health succeeds on the server but the page is unreachable from your workstation, check the tunnel or proxy and the configured public origin.
 
 ## PostgreSQL
 
@@ -43,7 +65,7 @@ To apply migrations from a Bun checkout, set `DATABASE_URL` to an endpoint the h
 
 ## S3-compatible object storage
 
-The default RustFS configuration uses the following server environment. Compose creates the bucket before web and worker start.
+The default RustFS configuration uses the following server environment. Compose creates the bucket before web and worker start. RustFS listens only on the Compose network by default. If an operator needs the console, add a loopback-only port mapping such as `127.0.0.1:9001:9001` to the `rustfs` service in `docker-compose.override.yml`.
 
 ```dotenv
 S3_ENDPOINT=http://rustfs:9000
@@ -54,7 +76,7 @@ S3_SECRET_ACCESS_KEY=<secret-key>
 S3_FORCE_PATH_STYLE=true
 ```
 
-With an external storage service, provision the bucket and configure the web and worker environment directly. Set `S3_ENDPOINT` to the service URL for an S3-compatible endpoint. Omit it for AWS S3 and set `S3_REGION` to the bucket region. Set `S3_FORCE_PATH_STYLE` according to how the endpoint addresses buckets. Grant bucket-readiness access and object upload, download, delete, and multipart upload permissions for the application bucket. The worker also needs to list objects under `incoming/` and `cache/avatars/` and delete expired objects in batches. Keep the storage bucket with PostgreSQL when backing up the instance. See the [RustFS Docker deployment guide](https://docs.rustfs.com/en/installation/container/docker).
+With an external storage service, provision the bucket and set `S3_ENDPOINT` to the service URL. In the included Compose stack, an unset endpoint defaults to bundled RustFS. When running web and worker directly against AWS S3, you can omit `S3_ENDPOINT` and set `S3_REGION` to the bucket region. Set `S3_FORCE_PATH_STYLE` according to how the endpoint addresses buckets. Grant bucket-readiness access and object upload, download, delete, and multipart upload permissions for the application bucket. The worker also needs to list objects under `incoming/` and `cache/avatars/` and delete expired objects in batches. Keep the storage bucket with PostgreSQL when backing up the instance. See the [RustFS Docker deployment guide](https://docs.rustfs.com/en/installation/container/docker).
 
 Enhanced Avatar is enabled by default. Platform administrators can change it under **Settings → System**. The web server uses SHA-256 email fingerprints for avatar lookups at Gravatar and Libravatar. Browsers can keep images for up to one day and lookup misses for up to 30 minutes.
 

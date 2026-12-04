@@ -38,7 +38,7 @@ Each provider has a step-by-step guide inside the app. See [provider capabilitie
 
 ## 🚀 Quick start
 
-You need **Docker with Compose** and **Git**.
+You need **Docker with the Compose and Buildx plugins** and **Git**. The image builds with [BuildKit](https://docs.docker.com/build/buildkit/).
 
 ### 1. Download and configure
 
@@ -63,10 +63,11 @@ Generate each random value with `openssl rand -hex 32`. Back up `APP_ENCRYPTION_
 ### 2. Start the stack
 
 ```bash
-docker compose up -d --build
+docker compose up -d --build --wait --wait-timeout 180
+docker compose ps -a
 ```
 
-Open [http://localhost:3000](http://localhost:3000) and sign in with your administrator account.
+Open [http://localhost:3000](http://localhost:3000) and sign in with your administrator account. For a remote server, use an SSH tunnel or configure a TLS reverse proxy. See the [self-hosting guide](docs/self-hosting.md) for both options and startup troubleshooting.
 
 ### 3. Finish setup in the app
 
