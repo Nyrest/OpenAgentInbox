@@ -30,6 +30,13 @@ export const metricsQuerySchema = z.strictObject({
 type MetricsQuery = z.output<typeof metricsQuerySchema>;
 type Totals = Metrics;
 type MetricKind = "organization" | "series" | "inbox" | "domain" | "provider";
+type MetricView = "all" | "summary" | "series" | "breakdowns";
+const metricKinds: Record<MetricView, readonly MetricKind[]> = {
+  all: ["organization", "series", "inbox", "domain", "provider"],
+  summary: ["organization"],
+  series: ["series"],
+  breakdowns: ["organization", "inbox", "domain", "provider"],
+};
 type MetricRow = {
   kind: MetricKind;
   key: string;
@@ -95,7 +102,9 @@ function dateRange(input: MetricsQuery, now: Date): Period {
 export class MetricsService {
   constructor(private readonly db: Db, private readonly authz: AuthzService) {}
 
-  async overview(actor: ActorContext, organizationId: string, input: z.input<typeof metricsQuerySchema> = {}) {
+  async overview(
+    actor: ActorContext, organizationId: string, input: z.input<typeof metricsQuerySchema> = {}, view: MetricView = "all",
+  ) {
     this.authz.requireScope(actor, "metrics:read");
     const query = metricsQuerySchema.safeParse(input);
     if (!query.success) throw new ValidationError("Invalid metrics range");
@@ -111,18 +120,23 @@ export class MetricsService {
     const granularity = query.data.granularity ?? (duration <= day ? "hour" : "day");
     if (granularity === "hour" && duration > 31 * day) throw new ValidationError("Hourly metrics range is too long");
     const bucket = granularity === "hour" ? hour : day;
+    const kinds = metricKinds[view];
 
     const [rows, comparisonRows] = await Promise.all([
-      this.read(actor, organizationId, query.data, current, bucket, true),
-      this.read(actor, organizationId, query.data, previous, bucket, false),
+      this.read(actor, organizationId, query.data, current, bucket, kinds),
+      view === "all" || view === "summary"
+        ? this.read(actor, organizationId, query.data, previous, bucket, metricKinds.summary)
+        : [],
     ]);
     const summary = rows.find(({ kind }) => kind === "organization");
     const result = totals(summary);
     const previousTotals = totals(comparisonRows[0]);
     const seriesBuckets = new Map(rows.filter(({ kind }) => kind === "series").map((row) => [Number(row.key), row]));
     const series = [];
-    for (let start = Math.floor(current.from.getTime() / bucket) * bucket; start < current.to.getTime(); start += bucket) {
-      series.push({ start: new Date(start).toISOString(), totals: totals(seriesBuckets.get(start / bucket)) });
+    if (kinds.includes("series")) {
+      for (let start = Math.floor(current.from.getTime() / bucket) * bucket; start < current.to.getTime(); start += bucket) {
+        series.push({ start: new Date(start).toISOString(), totals: totals(seriesBuckets.get(start / bucket)) });
+      }
     }
     const group = (kind: MetricKind): Breakdown[] => rows.filter((row) => row.kind === kind).map((row) => {
       const result = totals(row);
@@ -188,11 +202,12 @@ export class MetricsService {
   }
 
   private async read(
-    actor: ActorContext, organizationId: string, query: MetricsQuery, window: Period, bucket: number, details: boolean,
+    actor: ActorContext, organizationId: string, query: MetricsQuery, window: Period, bucket: number, kinds: readonly MetricKind[],
   ): Promise<MetricRow[]> {
     const from = window.from.toISOString();
     const to = window.to.toISOString();
     const providerFilter = query.providerId ?? null;
+    const facetFilter = sql`g.kind in (${sql.join(kinds.map((kind) => sql`${kind}`), sql`, `)})`;
     const base = await this.db.execute<MetricRow>(sql`
       with visible as (
         select ${inboxes.id} as id, ${inboxes.domainId} as domain_id, ${inboxes.outboundProviderId} as outbound_provider_id
@@ -208,7 +223,8 @@ export class MetricsService {
         from outbound_attempts a
         inner join visible on visible.id = a.inbox_id
         inner join provider_connections p on p.id = a.provider_connection_id and p.organization_id = a.organization_id
-        where a.created_at >= ${from}::timestamptz and a.created_at < ${to}::timestamptz
+        where a.organization_id = ${organizationId}
+          and a.created_at >= ${from}::timestamptz and a.created_at < ${to}::timestamptz
           and (${providerFilter}::text is null or a.provider_connection_id = ${providerFilter})
       ),
       grouped_attempts as (
@@ -218,7 +234,7 @@ export class MetricsService {
           ('series', floor(extract(epoch from a.created_at) * 1000 / ${bucket})::text),
           ('inbox', a.inbox_id), ('domain', a.domain_id), ('provider', a.provider_connection_id)
         ) g(kind, key)
-        where g.key is not null and (${details} or g.kind = 'organization')
+        where g.key is not null and ${facetFilter}
       ),
       attempt_counts as (
         select kind, key, count(*)::int as attempts, count(distinct message_id)::int as messages,
@@ -229,18 +245,29 @@ export class MetricsService {
         select distinct message_id, lower(email) as address
         from message_recipients where message_id in (select message_id from attempts_in_range)
       ),
+      event_evidence as (
+        select distinct on (e.outbound_attempt_id, lower(e.recipient_address))
+          e.outbound_attempt_id as attempt_id, lower(e.recipient_address) as address,
+          bool_or(e.status = 'accepted') over recipient_events as accepted,
+          bool_or(e.status = 'complained') over recipient_events as complained,
+          max(e.created_at) over recipient_events as source_updated_at,
+          nullif(e.status::text, 'complained') as latest_status
+        from delivery_events e inner join attempts_in_range a on a.id = e.outbound_attempt_id
+        where e.recipient_address is not null
+        window recipient_events as (partition by e.outbound_attempt_id, lower(e.recipient_address))
+        order by e.outbound_attempt_id, lower(e.recipient_address), (e.status = 'complained'),
+          (e.status in ('delivered', 'bounced')) desc, e.occurred_at desc,
+          (e.status <> 'unknown') desc, (e.provider_event_type is not distinct from 'local.retry-abandoned') desc,
+          e.created_at desc, e.id desc
+      ),
       recipient_attempts as (
-        select a.kind, a.key, a.message_id, r.address, a.attempt_number, a.status as submission_status,
-          a.can_report_complaints, a.id as attempt_id,
-          coalesce(bool_or(e.status = 'accepted'), false) as accepted,
-          coalesce(bool_or(e.status = 'complained'), false) as complained,
-          (a.recipient_addresses is not null or count(e.id) <> 0) as has_recipient_evidence,
-          max(e.created_at) as source_updated_at
+        select a.kind, a.key, a.message_id, r.address, a.attempt_number, a.can_report_complaints,
+          coalesce(e.accepted, false) as accepted, coalesce(e.complained, false) as complained,
+          (a.recipient_addresses is not null or e.attempt_id is not null) as has_recipient_evidence,
+          coalesce(e.latest_status, a.status::text) as latest_status, e.source_updated_at
         from grouped_attempts a inner join recipients r on r.message_id = a.message_id
           and (a.recipient_addresses is null or r.address = any(a.recipient_addresses))
-        left join delivery_events e on e.outbound_attempt_id = a.id and lower(e.recipient_address) = r.address
-        group by a.kind, a.key, a.message_id, r.address, a.attempt_number,
-          a.status, a.can_report_complaints, a.id, a.recipient_addresses
+        left join event_evidence e on e.attempt_id = a.id and e.address = r.address
       ),
       recipient_states as (
         select distinct on (r.kind, r.key, r.message_id, r.address)
@@ -248,17 +275,9 @@ export class MetricsService {
           bool_or(r.accepted) over (partition by r.kind, r.key, r.message_id, r.address) as any_accepted,
           bool_or(r.complained) over (partition by r.kind, r.key, r.message_id, r.address) as any_complaint,
           r.complained as latest_attempt_complained, r.can_report_complaints,
-          coalesce(e.status::text, r.submission_status::text) as latest_status,
+          r.latest_status,
           max(r.source_updated_at) over (partition by r.kind, r.key, r.message_id, r.address) as source_updated_at
         from recipient_attempts r
-        left join lateral (
-          select e.status from delivery_events e
-          where e.outbound_attempt_id = r.attempt_id and lower(e.recipient_address) = r.address and e.status <> 'complained'
-          order by (e.status in ('delivered', 'bounced')) desc, e.occurred_at desc,
-            (e.status <> 'unknown') desc, (e.provider_event_type is not distinct from 'local.retry-abandoned') desc,
-            e.created_at desc, e.id desc
-          limit 1
-        ) e on true
         order by r.kind, r.key, r.message_id, r.address, r.has_recipient_evidence desc, r.attempt_number desc
       ),
       recipient_counts as (
@@ -305,7 +324,7 @@ export class MetricsService {
           ('organization', ${organizationId}::text), ('series', floor(extract(epoch from o.at) * 1000 / ${bucket})::text),
           ('inbox', o.inbox_id), ('domain', o.domain_id), ('provider', o.provider_id)
         ) g(kind, key)
-        where g.key is not null and (${details} or g.kind = 'organization')
+        where g.key is not null and ${facetFilter}
           and (${providerFilter}::text is null or o.provider_id = ${providerFilter})
         group by g.kind, g.key
       ),

@@ -22,6 +22,7 @@ const email = 'admin@example.com'
 const password = 'live-e2e-fixture-password'
 const sender = 'sender@example.net'
 const inboxAddress = 'integration@example.com'
+const publicOrigin = 'https://hooks.example.com'
 const id = z.string().min(1)
 const identified = z.object({ id })
 const messageList = z.object({ items: z.array(identified.extend({ subject: z.string(), threadId: id })), nextCursor: z.string().nullable() })
@@ -163,7 +164,7 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
       NODE_ENV: 'production', PORT: String(port),
       DATABASE_URL: `postgresql://postgres:postgres@${pg.getServerConn()}/postgres?sslmode=disable`,
       BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: randomBytes(32).toString('hex'), APP_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
-      ADMIN_EMAIL: email, ADMIN_PASSWORD: password, ...storageEnv,
+      ADMIN_EMAIL: email, ADMIN_PASSWORD: password, PUBLIC_URL: publicOrigin, ...storageEnv,
     }, webhook.server.port!)
     appOutputs = app.outputs
     cleanup.push(() => app.stop())
@@ -175,6 +176,21 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
     const sesTemplate = await realFetch(new URL(`/assets/${sesTemplateFile}`, origin))
     expect(sesTemplate.status).toBe(200)
     expect(await sesTemplate.text()).toBe(await Bun.file(join(repo, 'integrations/aws-ses-inbound/template.yaml')).text())
+
+    const script = clientAssets.find((name) => name.endsWith('.js') && clientAssets.includes(name + '.br'))
+    if (!script) throw new Error('Missing compressed client assets')
+    for (const url of [`${origin}/assets/${script}`, `${origin}/api/openapi.json`]) {
+      const identity = await realFetch(url, { headers: { 'Accept-Encoding': 'identity' } })
+      const plain = await identity.text()
+      expect(identity.headers.has('content-encoding')).toBe(false)
+      for (const [encoding, advertised] of [['br', 'br, gzip'], ['gzip', 'br;q=0, gzip;q=0.7']] as const) {
+        const encoded = await realFetch(url, { headers: { 'Accept-Encoding': advertised } })
+        expect(encoded.headers.get('content-encoding')).toBe(encoding)
+        expect(encoded.headers.get('vary')).toBe('Accept-Encoding')
+        expect(Number(encoded.headers.get('content-length'))).toBeLessThan(Number(identity.headers.get('content-length')))
+        expect(await encoded.text()).toBe(plain)
+      }
+    }
 
     const json = async <T>(path: string, schema: z.ZodType<T>, status = 200, init?: RequestInit): Promise<T> => {
       const response = await realFetch(origin + path, init)
@@ -215,6 +231,11 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
     const organizations = await json('/api/auth/organization/list', z.array(identified.extend({ slug: z.string() })), 200, { headers: { cookie } })
     const organizationId = id.parse(organizations.find(({ slug }) => slug === 'default')?.id)
     const action = await serverFunctionClient(origin, cookie)
+    const setup = await realFetch(`${origin}/setup`, { headers: { cookie } })
+    expect(setup.status).toBe(200)
+    const setupHtml = await setup.text()
+    expect(setupHtml).toContain(`${publicOrigin}/webhooks/inbound/cloudflare/&lt;connectionId&gt;`)
+    expect(setupHtml).not.toContain('https://your-domain.example/webhooks/inbound/cloudflare/')
     const aiSettings = await realFetch(`${origin}/settings?tab=ai`, { headers: { cookie } })
     expect(aiSettings.status).toBe(200)
     const aiSettingsHtml = await aiSettings.text()

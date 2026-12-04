@@ -36,9 +36,11 @@ export interface StorageMetadata {
   lastModified?: Date;
 }
 
+type DownloadOptions = { signal?: AbortSignal; range?: { start: number; end: number } };
+
 export interface AttachmentStorage {
   upload(key: string, body: AttachmentBody, options?: { contentType?: string }): Promise<StorageMetadata>;
-  download(key: string, options?: { signal?: AbortSignal }): Promise<ReadableStream<Uint8Array>>;
+  download(key: string, options?: DownloadOptions): Promise<ReadableStream<Uint8Array>>;
   delete(key: string): Promise<void>;
   headObject(key: string): Promise<StorageMetadata | null>;
   checkReady(): Promise<void>;
@@ -120,7 +122,7 @@ export class S3AttachmentStorage implements AttachmentStorage {
     }
   }
 
-  async download(key: string, options: { signal?: AbortSignal } = {}): Promise<ReadableStream<Uint8Array>> {
+  async download(key: string, options: DownloadOptions = {}): Promise<ReadableStream<Uint8Array>> {
     const timeout = new AbortController();
     const signal = options.signal ? AbortSignal.any([timeout.signal, options.signal]) : timeout.signal;
     const idleError = new DOMException("Object storage download timed out", "TimeoutError");
@@ -128,8 +130,16 @@ export class S3AttachmentStorage implements AttachmentStorage {
     timer.unref();
     try {
       signal.throwIfAborted();
-      const { Body } = await this.#client.send(new GetObjectCommand({ Bucket: this.#bucket, Key: key }), { abortSignal: signal });
+      const range = options.range ? `${options.range.start}-${options.range.end}` : undefined;
+      const { Body, ContentRange } = await this.#client.send(new GetObjectCommand({
+        Bucket: this.#bucket, Key: key, Range: range ? `bytes=${range}` : undefined,
+      }), { abortSignal: signal });
       if (!Body) throw new Error("Object storage returned a missing response body");
+      if (range && ContentRange?.split("/")[0] !== `bytes ${range}`) {
+        if (Body instanceof Readable) Body.destroy();
+        else void Body.transformToWebStream().cancel().catch(() => undefined);
+        throw new Error("Object storage returned an unexpected byte range");
+      }
       const reader = Body.transformToWebStream().getReader();
       let finished = false;
       let onAbort: () => void;
@@ -306,15 +316,23 @@ export class MemoryStreamingStorage implements AttachmentStorage {
     return structuredClone(metadata);
   }
 
-  async download(key: string): Promise<ReadableStream<Uint8Array>> {
+  async download(key: string, { signal, range }: DownloadOptions = {}): Promise<ReadableStream<Uint8Array>> {
     const object = this.#objects.get(key);
     if (!object) throw new NotFoundError("Object unavailable");
     const chunks = object.chunks.values();
+    let position = 0;
     return new ReadableStream({
       pull(controller) {
-        const chunk = chunks.next();
-        if (chunk.done) controller.close();
-        else controller.enqueue(chunk.value.slice());
+        signal?.throwIfAborted();
+        for (const chunk of chunks) {
+          const start = position;
+          position += chunk.byteLength;
+          if (range && start > range.end) break;
+          if (range && position <= range.start) continue;
+          controller.enqueue(range ? chunk.slice(Math.max(0, range.start - start), range.end - start + 1) : chunk.slice());
+          return;
+        }
+        controller.close();
       },
     });
   }

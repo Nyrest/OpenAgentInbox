@@ -35,7 +35,7 @@ export function createSmtpProvider(fields: ProviderFields, options: ProviderOpti
   const username = fields.username;
   const password = fields.password;
   if (Boolean(username) !== Boolean(password)) throw new ValidationError("SMTP requires both username and password when authenticating");
-  async function client() {
+  async function client(onData?: () => void) {
     const { host, hostname, port, secure, ca } = await mailTarget(fields, options);
     return createTransport({
       host, port, secure, requireTLS: !secure,
@@ -46,7 +46,11 @@ export function createSmtpProvider(fields: ProviderFields, options: ProviderOpti
         ca,
       },
       connectionTimeout: timeoutMs, greetingTimeout: timeoutMs, socketTimeout: timeoutMs,
-      logger: false, debug: false,
+      // Observe the DATA phase without recording the SMTP transcript or message.
+      logger: onData ? { debug(details: { tnx?: string }, line?: string) {
+        if (details?.tnx === "client" && line === "DATA") onData();
+      } } : false,
+      transactionLog: Boolean(onData), debug: false,
       disableFileAccess: true, disableUrlAccess: true,
     });
   }
@@ -64,7 +68,8 @@ export function createSmtpProvider(fields: ProviderFields, options: ProviderOpti
       }
     },
     async send(message) {
-      const transport = await client();
+      let dataStarted = false;
+      const transport = await client(() => { dataStarted = true; });
       try {
         const result = await transport.sendMail({
           envelope: { from: message.mailFrom ?? address(message.from), to: recipients(message).map(address) },
@@ -86,7 +91,10 @@ export function createSmtpProvider(fields: ProviderFields, options: ProviderOpti
             recipientRejections: smtpRejections(details.rejectedErrors) };
         }
         const responseCode = details.responseCode;
-        const outcome = responseCode && responseCode >= 500 ? "permanent"
+        // Nodemailer reports both early disconnects and lost DATA acknowledgments as CONN.
+        const ambiguous = dataStarted && (details.command === "CONN" || !responseCode);
+        const outcome = ambiguous ? "unknown"
+          : responseCode && responseCode >= 500 ? "permanent"
           : details.code === "EAUTH" ? "permanent"
           : responseCode && responseCode >= 400 ? "temporary"
           : details.command && details.command !== "DATA" ? "temporary" : "unknown";

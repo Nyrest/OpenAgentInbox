@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -19,6 +19,7 @@ import { dataResult, jsonResource } from "../src/mcp-results";
 const keyHeaders = { "x-api-key": "test-readable-key" };
 const bearerHeaders = { authorization: "Bearer test-account-access-token" };
 const storedBytes = Buffer.from("attachment sample bytes");
+const storage = new MemoryStreamingStorage();
 let connection: ReturnType<typeof createDbClient>;
 let http: Bun.Server<undefined>;
 let endpoint: URL;
@@ -58,7 +59,6 @@ beforeAll(async () => {
       rawStorageKey: "mcp/other.eml", fromAddress: "other@example.net", subject: "Other tenant", direction: "inbound", status: "received",
     },
   ]);
-  const storage = new MemoryStreamingStorage();
   await storage.upload("mcp/attachment", new ReadableStream({ start(controller) {
     controller.enqueue(storedBytes);
     controller.close();
@@ -194,6 +194,30 @@ test("MCP uses attachment-only permission and supports bounded binary reads", as
     const message = await client.callTool({ name: "messages_get", arguments: { inboxId: "mcp-inbox", messageId: "mcp-message" } });
     expect(message.isError).toBe(true);
   });
+});
+
+test("MCP attachment metadata and end-of-file reads do not download the object", async () => {
+  const download = spyOn(storage, "download");
+  try {
+    await withClient({ "x-api-key": "test-attachment-key" }, async (client) => {
+      const locator = { inboxId: "mcp-inbox", attachmentId: "mcp-attachment" };
+      for (const selection of [{ includeContent: false }, { offset: storedBytes.length }]) {
+        const metadata = await client.callTool({ name: "attachments_get", arguments: { ...locator, ...selection } });
+        expect(metadata.structuredContent).toMatchObject({ bytesReturned: 0, nextOffset: null });
+        expect(metadata.content).toHaveLength(1);
+      }
+      expect(download).not.toHaveBeenCalled();
+      const lastByte = await client.callTool({
+        name: "attachments_get", arguments: { ...locator, offset: storedBytes.length - 1 },
+      });
+      expect(lastByte.structuredContent).toMatchObject({ bytesReturned: 1, nextOffset: null });
+      expect(download).toHaveBeenCalledWith("mcp/attachment", {
+        range: { start: storedBytes.length - 1, end: storedBytes.length - 1 }, signal: expect.any(AbortSignal),
+      });
+    });
+  } finally {
+    download.mockRestore();
+  }
 });
 
 test("MCP queues a draft by revision, deduplicates its schedule and cancels it", async () => {

@@ -1,14 +1,15 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
 import {
-  claimBackgroundJob, completeBackgroundJob, createDbClient, eventSubscriptions, failBackgroundJob, inboxes, member,
-  messages, organization, outboxEvents, providerConnections, runMigrations, user, webhookDeliveries,
+  backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, eventSubscriptions, failBackgroundJob, inboxAutomationRules,
+  inboxes, labels, member, messages, organization, outboxEvents, providerConnections, runMigrations, user, webhookDeliveries,
 } from "@openagentinbox/db";
 import { ForbiddenError, SsrfBlockedError, type ActorContext } from "@openagentinbox/shared";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Webhook } from "standardwebhooks";
 import { AuthzService, EventService, MessageService, WEBHOOK_DELIVERY_JOB, WebhookDeliveryService } from "../src";
+import { MAIL_AUTOMATION_JOB } from "../src/inbound-mail";
 
 const { db, close } = createDbClient({ pglite: new PGlite() });
 const actor: ActorContext = { credential: "session", userId: "alice", scopes: [] };
@@ -133,4 +134,65 @@ test("rejects private destinations and rechecks DNS at delivery before any HTTP 
   const [delivery] = await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.eventId, "rebind"));
   expect(delivery).toMatchObject({ status: "failed", attemptCount: 0, lastError: "Webhook destination blocked" });
   await completeBackgroundJob(db, job.id, job.lockToken);
+});
+
+test("dispatches label-filtered receipt events before the asynchronous automation job runs", async () => {
+  const labelId = "automatic-receipt-label";
+  await db.insert(labels).values({ id: labelId, inboxId: inboxScope.inboxId, name: "Automatic receipts" });
+  await db.insert(inboxAutomationRules).values({
+    id: "receipt-rule", inboxId: inboxScope.inboxId, action: "label", name: "Label receipts",
+    conditions: { from: "@example.com", subjectContains: "receipt" }, options: { labelId },
+  });
+  const subscription = await events.createSubscription(actor, {
+    ...inboxScope, eventTypes: ["message.received"], labelIds: [labelId],
+    targetUrl: "https://hooks.example.com/receipts", expiresAt: expiresAt(),
+  });
+  const mail = new MessageService(db, authz, new MemoryStreamingStorage());
+  const receive = (providerMessageKey: string, subject: string) => mail.ingest({
+    inboxId: inboxScope.inboxId, providerConnectionId: "ingress", providerMessageKey,
+    raw: new TextEncoder().encode(`From: sender@example.com\r\nTo: alice@example.com\r\nSubject: ${subject}\r\n\r\nBody\r\n`),
+  });
+  const matching = await receive("tagged-receipt", "Quarterly receipt");
+  await receive("untagged-note", "Quarterly note");
+
+  const service = new WebhookDeliveryService(db);
+  await service.dispatchPending();
+  const deliveries = await db.select({ metadata: outboxEvents.metadata }).from(webhookDeliveries)
+    .innerJoin(outboxEvents, eq(outboxEvents.id, webhookDeliveries.eventId))
+    .where(eq(webhookDeliveries.subscriptionId, subscription.id));
+  expect(deliveries).toMatchObject([{ metadata: { messageId: matching.messageId } }]);
+
+  const claimAutomation = () => claimBackgroundJob(db, { workerId: "test", jobTypes: [MAIL_AUTOMATION_JOB], leaseMs: 60_000 });
+  for (let job = await claimAutomation(); job?.lockToken; job = await claimAutomation()) {
+    await mail.processAutomation(job);
+    await completeBackgroundJob(db, job.id, job.lockToken);
+  }
+  const applied = await db.select({ metadata: outboxEvents.metadata }).from(outboxEvents)
+    .where(eq(outboxEvents.eventType, "automation.applied"));
+  expect(applied).toMatchObject([{ metadata: { messageId: matching.messageId, ruleId: "receipt-rule" } }]);
+
+  const legacy = await receive("legacy-tagged-message", "Legacy report");
+  await db.update(backgroundJobs).set({ payload: { messageId: legacy.messageId } })
+    .where(eq(backgroundJobs.idempotencyKey, legacy.messageId!));
+  await db.insert(inboxAutomationRules).values({
+    id: "legacy-report-rule", inboxId: inboxScope.inboxId, action: "label", name: "Label legacy reports",
+    conditions: { subjectContains: "legacy report" }, options: { labelId },
+  });
+
+  const readLegacyEvent = async () => {
+    const [event] = await db.select().from(outboxEvents).where(and(eq(outboxEvents.eventType, "message.received"),
+      eq(sql`${outboxEvents.metadata}->>'messageId'`, legacy.messageId!)));
+    return event;
+  };
+  await service.dispatchPending();
+  expect((await readLegacyEvent())?.publishedAt).toBeNull();
+  const legacyJob = await claimAutomation();
+  if (!legacyJob?.lockToken) throw new Error("Legacy automation job was not claimed");
+  await mail.processAutomation(legacyJob);
+  await completeBackgroundJob(db, legacyJob.id, legacyJob.lockToken);
+  await service.dispatchPending();
+  const legacyEvent = await readLegacyEvent();
+  expect(legacyEvent?.publishedAt).toBeInstanceOf(Date);
+  expect(await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.eventId, legacyEvent!.id)))
+    .toMatchObject([{ subscriptionId: subscription.id }]);
 });

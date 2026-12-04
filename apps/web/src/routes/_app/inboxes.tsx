@@ -149,7 +149,7 @@ function InboxesPage() {
   const { notify } = useToast()
   const navigate = useNavigate()
   const routeSearch = Route.useSearch()
-  const { organizationId } = useWorkspace()
+  const { organizationId, openCreateWorkspace } = useWorkspace()
   const queryClient = useQueryClient()
 
   const [manageId, setManageId] = useState<string | null>(routeSearch.manage ?? null)
@@ -269,6 +269,13 @@ function InboxesPage() {
     }
   }
 
+  const createAction = (
+    <Button size="sm" onClick={organizationId ? () => setCreateOpen(true) : openCreateWorkspace}>
+      <Plus className="size-3.5" />
+      <span>{t(organizationId ? 'inboxes.createButton' : 'common.createWorkspace')}</span>
+    </Button>
+  )
+
   return (
     <div className="workspace-page animate-page-in" data-route="inboxes">
       <PageHeader
@@ -285,10 +292,7 @@ function InboxesPage() {
                 </Link>
               </Button>
             )}
-            <Button size="sm" onClick={() => setCreateOpen(true)} disabled={!organizationId}>
-              <Plus className="size-3.5" />
-              <span>{t('inboxes.createButton')}</span>
-            </Button>
+            {createAction}
           </>
         }
       />
@@ -298,14 +302,9 @@ function InboxesPage() {
       ) : inboxes.length === 0 ? (
         <EmptyState
           icon={Mail}
-          title={t('inboxes.emptyTitle')}
-          description={t('inboxes.emptyHint')}
-          action={
-            <Button size="sm" onClick={() => setCreateOpen(true)}>
-              <Plus className="size-3.5" />
-              <span>{t('inboxes.createButton')}</span>
-            </Button>
-          }
+          title={t(organizationId ? 'inboxes.emptyTitle' : 'common.noWorkspace')}
+          description={organizationId ? t('inboxes.emptyHint') : undefined}
+          action={createAction}
         />
       ) : (
         <Card className="overflow-hidden p-0">

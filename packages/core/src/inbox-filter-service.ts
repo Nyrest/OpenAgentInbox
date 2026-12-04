@@ -1,6 +1,6 @@
 import { inboxFilters, type Db } from "@openagentinbox/db";
 import { ConflictError, NotFoundError, UnauthorizedError, type ActorContext } from "@openagentinbox/shared";
-import { and, DrizzleQueryError, eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { AuthzService } from "./authz";
 import { inboxFilterCriteriaSchema } from "./inbox-filter-input";
@@ -45,7 +45,7 @@ export class InboxFilterService {
       if (!saved) throw new NotFoundError();
       return readFilter(saved);
     } catch (error) {
-      const cause = error instanceof DrizzleQueryError ? error.cause : error;
+      const cause = error instanceof Error ? error.cause ?? error : error;
       if (typeof cause === "object" && cause !== null && "code" in cause && cause.code === "23505") {
         throw new ConflictError("Filter name is already in use");
       }

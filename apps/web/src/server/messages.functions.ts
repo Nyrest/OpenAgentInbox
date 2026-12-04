@@ -10,10 +10,12 @@ import { requireWebSession } from './session.server'
 
 const inbox = z.strictObject({ inboxId: mailIdSchema })
 
-export const listMessages = createServerFn().validator(messageListSchema).handler(async ({ data }) => {
-  const { actor, messages } = await requireWebSession()
-  return messages.listMessages(actor, data)
-})
+export const listMessages = createServerFn()
+  .validator(messageListSchema.extend({ organizationId: mailIdSchema.optional() }))
+  .handler(async ({ data: { organizationId, ...filters } }) => {
+    const { actor, messages } = await requireWebSession()
+    return messages.listMessages(actor, filters, organizationId)
+  })
 
 export const listInboxMessages = createServerFn().validator(inboxMessageListSchema).handler(async ({ data }) => {
   const { actor, messages } = await requireWebSession()

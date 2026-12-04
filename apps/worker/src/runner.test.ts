@@ -92,7 +92,7 @@ test("a legacy shared polling connection is paused even for jobs already queued"
   expect(current.map(({ payload }) => payload.inboxId)).toEqual(["pop3-box"]);
   const providers = {} as ProviderService;
   const messages = {} as MessageService;
-  const handler = createMailboxHandlers(db, providers, messages).pop3_poll;
+  const handler = createMailboxHandlers(db, providers, messages).pop3.pop3_poll;
   const existing = current[0]!;
   await expect(handler({ ...existing, lockToken: "fixture" }, new AbortController().signal)).resolves.toBeUndefined();
   await db.update(inboxes).set({ active: false }).where(eq(inboxes.id, "inactive-box"));

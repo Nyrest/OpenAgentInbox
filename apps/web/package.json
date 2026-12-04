@@ -7,7 +7,7 @@
   },
   "scripts": {
     "dev": "bun --bun vite dev --port 3000 --strictPort",
-    "build": "vite build",
+    "build": "vite build && bun scripts/compress-assets.ts",
     "start": "bun src/serve.ts",
     "typecheck": "tsc --noEmit",
     "routes:generate": "tsr generate"

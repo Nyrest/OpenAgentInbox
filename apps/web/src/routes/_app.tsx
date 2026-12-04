@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute, Link, Outlet, redirect, useNavigate, useRouterState } from '@tanstack/react-router'
+import { createFileRoute, Link, Outlet, redirect, useRouterState } from '@tanstack/react-router'
 import {
   BarChart3,
   Building2,
@@ -116,7 +116,6 @@ const NAV_GROUPS: readonly {
 function AppShell() {
   const { t } = useTranslation()
   const { notify } = useToast()
-  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const { session, organizations: initialOrgs, systemSettings } = Route.useLoaderData()
@@ -130,6 +129,10 @@ function AppShell() {
   const [orgName, setOrgName] = useState('')
   const [orgSlug, setOrgSlug] = useState('')
   const [creatingOrg, setCreatingOrg] = useState(false)
+  const openCreateWorkspace = useCallback(() => {
+    setMobileOpen(false)
+    setCreateOrgOpen(true)
+  }, [])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -200,7 +203,7 @@ function AppShell() {
       return
     }
     queryClient.clear()
-    await navigate({ to: '/login' })
+    window.location.assign('/login')
   }
 
   function renderNavItem(item: NavItem, compact: boolean) {
@@ -301,7 +304,7 @@ function AppShell() {
                 </DropdownMenuItem>
               ))}
               <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => setCreateOrgOpen(true)}>
+              <DropdownMenuItem onSelect={openCreateWorkspace}>
                 <Plus className="size-3.5 text-primary" />
                 <span>{t('common.createWorkspace')}</span>
               </DropdownMenuItem>
@@ -426,11 +429,12 @@ function AppShell() {
       organizationId: activeOrganization?.id ?? null,
       activeOrganization,
       setOrganizationId,
+      openCreateWorkspace,
       refreshOrganizations,
       isPlatformAdmin,
       enhancedAvatar,
     }),
-    [session.user, organizations, activeOrganization, setOrganizationId, refreshOrganizations, isPlatformAdmin, enhancedAvatar],
+    [session.user, organizations, activeOrganization, setOrganizationId, openCreateWorkspace, refreshOrganizations, isPlatformAdmin, enhancedAvatar],
   )
 
   return (

@@ -193,6 +193,48 @@ test("SMTP sends a readable MIME stream, preserves envelope BCC and distinguishe
   }
 });
 
+test("SMTP separates a lost DATA acknowledgment from a safe retry and a definitive refusal", async () => {
+  const server = tlsServer({ key, cert }, (socket) => {
+    let recipient = "";
+    let data = false;
+    socket.write("220 smtp.fixture ESMTP\r\n");
+    readLines(socket, (line) => {
+      if (data) {
+        if (line !== ".") return;
+        data = false;
+        if (recipient === "temporary") socket.write("451 Try again\r\n");
+        else if (recipient === "permanent") socket.write("554 Rejected\r\n");
+        else if (recipient === "partial-reply") socket.end("451 Truncated");
+        else socket.end();
+      } else if (line.startsWith("RCPT TO:")) {
+        recipient = /^RCPT TO:<([^@]+)/.exec(line)?.[1] ?? "";
+        if (recipient === "pre-data") socket.end();
+        else socket.write("250 OK\r\n");
+      } else if (line === "DATA") {
+        data = true;
+        socket.write("354 Start input\r\n");
+      } else {
+        socket.write("250 OK\r\n");
+      }
+    });
+  });
+  try {
+    const port = await listening(server);
+    const provider = createOutboundProvider("smtp", { host: "mail.example.com", port, tls: "implicit" }, testNetwork);
+    const send = (recipient: string) => provider.send({
+      from: "sender@example.com", to: [`${recipient}@example.com`],
+      raw: Readable.from(["Subject: SMTP\r\n\r\nBody\r\n"]), idempotencyKey: recipient, subject: "SMTP",
+    });
+    await expect(send("post-data")).rejects.toMatchObject({ outcome: "unknown", responseCode: "ECONNECTION" });
+    await expect(send("partial-reply")).rejects.toMatchObject({ outcome: "unknown", responseCode: "451" });
+    await expect(send("pre-data")).rejects.toMatchObject({ outcome: "temporary", responseCode: "ECONNECTION" });
+    await expect(send("temporary")).rejects.toMatchObject({ outcome: "temporary", responseCode: "451" });
+    await expect(send("permanent")).rejects.toMatchObject({ outcome: "permanent", responseCode: "554" });
+  } finally {
+    server.close();
+  }
+});
+
 test("SMTP STARTTLS refuses unencrypted submission when negotiation is unavailable", async () => {
   const commands: string[] = [];
   const server = tcpServer((socket) => {

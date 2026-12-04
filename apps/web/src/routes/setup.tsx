@@ -74,7 +74,8 @@ function SetupWizardPage() {
   const { t } = useTranslation()
   const { notify } = useToast()
   const navigate = useNavigate()
-  const initial = Route.useLoaderData()
+  const setup = Route.useLoaderData()
+  const initial = setup?.state ?? null
   const [setupState, setSetupState] = useState<SetupState | null>(initial)
   const [activeIndex, setActiveIndex] = useState(() => {
     if (!initial) return 0
@@ -252,8 +253,9 @@ function SetupWizardPage() {
     }
   }
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-domain.example'
+  const origin = setup?.publicOrigin
   const copyableValues = useMemo(() => {
+    if (!origin) return undefined
     if (mailStep === 'inbound' && driver === 'cloudflare') {
       return [{ label: t('providers.webhookEndpoint'), value: `${origin}/webhooks/inbound/cloudflare/<connectionId>` }]
     }

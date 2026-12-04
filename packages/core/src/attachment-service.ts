@@ -61,6 +61,23 @@ export class AttachmentService {
   }
 
   async download(actor: ActorContext, input: AttachmentLocator | { attachmentId: string }) {
+    const { key, attachment } = await this.requireAttachment(actor, input);
+    return { attachment, body: await this.storage.download(key), inline: !!inlineAttachmentPath(attachment.id, attachment.contentType) };
+  }
+
+  async readRange(
+    actor: ActorContext,
+    input: AttachmentLocator & { includeContent: boolean; offset: number; length: number },
+    signal?: AbortSignal,
+  ) {
+    const { key, attachment } = await this.requireAttachment(actor, input);
+    const length = Math.min(input.length, attachment.sizeBytes - input.offset);
+    if (!input.includeContent || length <= 0) return { attachment, length: 0 };
+    const body = await this.storage.download(key, { signal, range: { start: input.offset, end: input.offset + length - 1 } });
+    return { attachment, length, body };
+  }
+
+  private async requireAttachment(actor: ActorContext, input: AttachmentLocator | { attachmentId: string }) {
     const [owner] = await this.db.select({
       ...attachmentMetadata,
       key: attachments.storageKey,
@@ -71,7 +88,7 @@ export class AttachmentService {
     await this.authz.requireInbox(actor, owner.inboxId, owner.draftId ? "send" : "read",
       owner.draftId ? "drafts:manage" : "attachments:read");
     const { key, inboxId: _inboxId, ...attachment } = owner;
-    return { attachment, body: await this.storage.download(key), inline: !!inlineAttachmentPath(attachment.id, attachment.contentType) };
+    return { key, attachment };
   }
 
   async removeDraft(actor: ActorContext, input: AttachmentLocator) {

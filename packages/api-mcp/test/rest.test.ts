@@ -105,6 +105,19 @@ test("public REST requires one machine credential and enforces OAuth resource au
   expect((await request("/inboxes/box-a", json("PATCH", { displayName: "Blocked" }), "limited")).status).toBe(403);
 });
 
+test("lists inbox pages without returning other tenants' inboxes or changing the original list response", async () => {
+  const first = await request("/inboxes?limit=1");
+  expect(first.status).toBe(200);
+  expect(await first.json()).toMatchObject({ items: [{ id: "box-a" }], nextCursor: "box-a" });
+  const next = await request("/inboxes?cursor=box-a");
+  expect(await next.json()).toMatchObject({ items: [{ id: "box-hidden" }], nextCursor: null });
+  const legacy = await request("/inboxes?organizationId=org-a");
+  expect(await legacy.json()).toMatchObject([{ id: "box-a" }, { id: "box-hidden" }]);
+  const restricted = await request("/inboxes?limit=1", {}, "limited");
+  expect(await restricted.json()).toMatchObject({ items: [{ id: "box-a" }], nextCursor: null });
+  expect((await request("/inboxes?cursor=box-b")).status).toBe(400);
+});
+
 test("auth rate limits credentials independently and hash fallback ignores Bearer casing", async () => {
   let clock = 10_000;
   const limited = createRestHandler(services, { resourceUrl, rateLimiter: new MachineRateLimiter({
@@ -186,6 +199,10 @@ test("queues a send exactly once for an idempotency key and validates media type
   const unsupported = await request("/inboxes/box-a/messages", { method: "DELETE" });
   expect(unsupported.status).toBe(405);
   expect(unsupported.headers.get("allow")).toContain("GET");
+  const options = await request("/inboxes/box-a/messages", { method: "OPTIONS" }, null);
+  expect(options.status).toBe(405);
+  expect(options.headers.get("allow")).toBe(unsupported.headers.get("allow"));
+  expect(await options.json()).toMatchObject({ error: { code: "method_not_allowed" } });
 });
 
 test("streams keyed attachment uploads and downloads and rejects mismatched content digests", async () => {
@@ -202,9 +219,26 @@ test("streams keyed attachment uploads and downloads and rejects mismatched cont
   const first = await upload("right", file);
   expect(first.status).toBe(201);
   const uploaded = await first.json() as { attachment: { id: string }; revision: number };
-  const replay = await upload("right", file);
-  expect(replay.headers.get("idempotency-replayed")).toBe("true");
-  expect(await replay.json()).toEqual(uploaded);
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch: (incoming) => handler(new Request(incoming, { headers: new Headers(incoming.headers) })),
+  });
+  try {
+    const replayUpload = (datum: Buffer) => fetch(server.url.origin + "/api/v1" + uploadPath, {
+      method: "POST", body: Uint8Array.from(datum), signal: AbortSignal.timeout(3000),
+      headers: {
+        "x-api-key": "valid", "content-type": "text/plain", "idempotency-key": "right", "content-digest": `sha-256=:${digest}:`,
+      },
+    });
+    const replay = await replayUpload(file);
+    expect(replay.status).toBe(201);
+    expect(replay.headers.get("idempotency-replayed")).toBe("true");
+    expect(await replay.json()).toEqual(uploaded);
+    const mismatch = await replayUpload(Buffer.from("changed"));
+    expect(mismatch.status).toBe(400);
+  } finally {
+    await server.stop(true);
+  }
   const fetched = await request(`/inboxes/box-a/attachments/${uploaded.attachment.id}`);
   expect(fetched.status).toBe(200);
   expect(fetched.headers.get("content-disposition")).toContain('filename="report.txt"');

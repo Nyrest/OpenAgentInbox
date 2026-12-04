@@ -7,8 +7,12 @@ const setupStepInput = z.strictObject({ step: setupStepSchema })
 const configInput = setupStepInput.extend({ settings: providerSettingsInputSchema })
 
 export const getSetupState = createServerFn().handler(async () => {
-  const { actor, config } = await requireWebSession()
-  return config.getSetup(actor)
+  const { actor, auth, config } = await requireWebSession()
+  const [state, publicOrigin] = await Promise.all([
+    config.getSetup(actor),
+    config.publicOrigin(String(auth.options.baseURL)),
+  ])
+  return { state, publicOrigin }
 })
 
 export const saveSetupStep = createServerFn({ method: 'POST' })

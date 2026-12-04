@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
 import { authenticateMachine, transportErrorResponse } from '@openagentinbox/api-mcp/auth'
 import { AuthzService, OrganizationService, organizationInvitationToken } from '@openagentinbox/core'
-import { apikey, createDbClient, inboxes, invitation, oauthAccessToken, oauthClient, oauthClientResource, oauthConsent, oauthRefreshToken, runMigrations, user, verification } from '@openagentinbox/db'
+import { apikey, createDbClient, inboxes, invitation, oauthAccessToken, oauthClient, oauthConsent, oauthRefreshToken, runMigrations, user, verification } from '@openagentinbox/db'
 import { ForbiddenError, NotFoundError, UnauthorizedError } from '@openagentinbox/shared'
 import { eq } from 'drizzle-orm'
 import { issueOrganizationApiKey } from './api-keys.server'
@@ -204,29 +204,25 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
 
   test('verifies S256 PKCE, signed consent, resource-bound OAuth and grant revocation', async () => {
     const identity = await createIdentity('oauth-user')
-    const clientId = 'oauth-test-public-client'
     const redirectUri = 'https://client.example.test/callback'
     const resource = `${origin}/mcp`
-    const managedClient = { redirect_uris: [redirectUri], token_endpoint_auth_method: 'none' as const, require_pkce: true }
+    const managedClient = {
+      redirect_uris: [redirectUri], token_endpoint_auth_method: 'none' as const, require_pkce: true,
+      skip_consent: false, scope: 'messages:read events:read', resources: [resource],
+    }
     await expect(auth.api.adminCreateOAuthClient({ headers: identity.headers, body: managedClient }))
       .rejects.toMatchObject({ status: 'UNAUTHORIZED' })
     const operator = await createIdentity('oauth-operator')
     await connection.db.update(user).set({ role: 'admin' }).where(eq(user.id, operator.userId))
-    expect(await auth.api.adminCreateOAuthClient({ headers: operator.headers, body: managedClient }))
-      .toMatchObject({ token_endpoint_auth_method: 'none', require_pkce: true })
+    const registered = await auth.api.adminCreateOAuthClient({ headers: operator.headers, body: managedClient })
+    expect(registered).toMatchObject({ token_endpoint_auth_method: 'none', require_pkce: true })
+    const clientId = registered.client_id
     const metadata = await auth.handler(new Request(`${origin}/.well-known/oauth-authorization-server/api/auth`))
     expect(metadata.status).toBe(200)
     expect(await metadata.json()).toMatchObject({
       issuer: `${origin}/api/auth`,
       code_challenge_methods_supported: ['S256'],
     })
-
-    await connection.db.insert(oauthClient).values({
-      id: randomUUID(), clientId, redirectUris: [redirectUri], skipConsent: false,
-      tokenEndpointAuthMethod: 'none', grantTypes: ['authorization_code'],
-      requirePKCE: true, scopes: ['messages:read', 'events:read'],
-    })
-    await connection.db.insert(oauthClientResource).values({ id: randomUUID(), clientId, resourceId: resource })
 
     const query = new URLSearchParams({
       response_type: 'code', client_id: clientId, redirect_uri: redirectUri,

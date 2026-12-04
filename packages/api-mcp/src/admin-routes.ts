@@ -2,7 +2,7 @@ import {
   createDomainSchema, createInboxSchema, domainDnsRecordsInputSchema, inboxAccessRuleSchema, inboxAliasSchema,
   inboxAutomationRuleSchema, inboxMemberSchema, mailIdSchema, updateDomainSchema, updateInboxSchema,
 } from "@openagentinbox/core";
-import { inboxPermissionSchema } from "@openagentinbox/shared";
+import { inboxPermissionSchema, pageSchema, paginationSchema } from "@openagentinbox/shared";
 import { z } from "zod";
 import { defineRoute, inboxWrite, orgWrite } from "./route";
 import * as schemas from "./schemas";
@@ -13,6 +13,10 @@ const domainGuard = orgWrite("domains:manage");
 const empty = { status: 204 as const };
 const memo = { idempotency: "memo" as const };
 const identifiers = z.strictObject({ organizationId: mailIdSchema.optional() });
+const inboxListQuery = identifiers.extend({
+  cursor: paginationSchema.shape.cursor.describe("Cursor from the previous paginated response."),
+  limit: paginationSchema.shape.limit.unwrap().optional().describe("Supply a limit to receive a paginated response."),
+});
 const alias = z.object({
   id: mailIdSchema, inboxId: mailIdSchema, email: z.email(), active: z.boolean(), createdAt: z.iso.datetime(),
 });
@@ -50,8 +54,13 @@ const cloudflareDiff = z.object({
 export const adminRoutes = [
   defineRoute({
     method: "get", path: "/inboxes", operationId: "listInboxes", summary: "List authorized inboxes",
-    tag: "Inboxes", query: identifiers, response: z.array(schemas.inbox),
-    handle: ({ services, actor, query }) => services.inboxes.list(actor, query.organizationId),
+    tag: "Inboxes", query: inboxListQuery, response: z.union([z.array(schemas.inbox), pageSchema(schemas.inbox)]),
+    handle: ({ services, actor, query }) => {
+      if (query.cursor !== undefined || query.limit !== undefined) {
+        return services.inboxes.listPage(actor, { ...query, ...paginationSchema.parse(query) });
+      }
+      return services.inboxes.list(actor, query.organizationId);
+    },
   }),
   defineRoute({
     method: "get", path: "/inboxes/{inboxId}", operationId: "getInbox", summary: "Read inbox settings",

@@ -61,24 +61,25 @@ export class MessageService {
     this.context = { db, authz, storage };
   }
 
-  async listMessages(actor: ActorContext, input: z.input<typeof messageListSchema> = {}) {
-    const page = await this.listMessagePage(actor, parseMailInput(messageListSchema, input));
+  async listMessages(actor: ActorContext, input: z.input<typeof messageListSchema> = {}, organizationId?: string) {
+    const page = await this.listMessagePage(actor, parseMailInput(messageListSchema, input), organizationId);
     return { ...page, items: page.items.map(({ recipientPreview: _recipientPreview, ...row }) => row) };
   }
 
   async listInboxMessages(actor: ActorContext, input: z.input<typeof inboxMessageListSchema>) {
     const data = parseMailInput(inboxMessageListSchema, input);
-    const page = await this.listMessagePage(actor, data, data);
+    const page = await this.listMessagePage(actor, data, data.organizationId, data);
     return { ...page, items: page.items.map(withRecipientPreview) };
   }
 
   private async listMessagePage(
-    actor: ActorContext, data: z.output<typeof messageListSchema>, browse?: z.output<typeof inboxMessageListSchema>,
+    actor: ActorContext, data: z.output<typeof messageListSchema>, organizationId?: string,
+    browse?: z.output<typeof inboxMessageListSchema>,
   ) {
     this.authz.requireScope(actor, "messages:read");
     if (data.inboxId) {
       const inbox = await this.authz.requireInbox(actor, data.inboxId, "read", "messages:read");
-      if (browse?.organizationId && inbox.organizationId !== browse.organizationId) {
+      if (organizationId && inbox.organizationId !== organizationId) {
         throw new ValidationError("Inbox does not match organization");
       }
     }
@@ -86,7 +87,7 @@ export class MessageService {
     const rows = await this.db.select({ ...summaryFields, recipientPreview: browse ? outboundRecipientPreview : sql<null>`null` }).from(messages)
       .innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.organizationId, messages.organizationId)))
       .where(and(
-        visibleInboxPredicate(actor, browse?.organizationId), data.inboxId ? eq(messages.inboxId, data.inboxId) : undefined,
+        visibleInboxPredicate(actor, organizationId), data.inboxId ? eq(messages.inboxId, data.inboxId) : undefined,
         data.threadId ? eq(messages.threadId, data.threadId) : undefined,
         browse ? inboxMessagePredicate(this.db, browse.folder, browse.criteria)
           : data.archived === true ? isNotNull(messages.archivedAt) : isNull(messages.archivedAt),

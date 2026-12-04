@@ -10,6 +10,28 @@ const storageEnvironment = (endpoint: string) => ({
   S3_ACCESS_KEY_ID: "test-access", S3_SECRET_ACCESS_KEY: "test-secret", S3_FORCE_PATH_STYLE: "true",
 });
 
+test("downloads the requested S3 byte range and rejects an unexpected full response", async () => {
+  const requests: Array<string | null> = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(request) {
+      requests.push(request.headers.get("range"));
+      return new URL(request.url).pathname.endsWith("/range")
+        ? new Response("bc", { status: 206, headers: { "content-range": "bytes 1-2/6", "content-length": "2" } })
+        : new Response("abcdef", { headers: { "content-length": "6" } });
+    },
+  });
+  try {
+    const storage = createAttachmentStorage(storageEnvironment(server.url.origin));
+    const options = { range: { start: 1, end: 2 } };
+    expect(await new Response(await storage.download("range", options)).text()).toBe("bc");
+    await expect(storage.download("ignored-range", options)).rejects.toThrow("unexpected byte range");
+    expect(requests).toEqual(["bytes=1-2", "bytes=1-2"]);
+  } finally {
+    await server.stop(true);
+  }
+});
+
 test("times out stalled downloads and closes the origin response on cancellation", async () => {
   const closed = new Map(["stalled", "cancelled"].map((key) => [key, Promise.withResolvers<void>()]));
   const server = createServer((request, response) => {
@@ -143,6 +165,8 @@ test("streams chunks independently, returns metadata and supports idempotent del
   const download = (await storage.download("test")).getReader();
   for (const chunk of pieces) expect((await download.read()).value).toEqual(chunk);
   expect((await download.read()).done).toBe(true);
+  const range = await storage.download("test", { range: { start: 1, end: 4 } });
+  expect(await new Response(range).bytes()).toEqual(Uint8Array.of(2, 3, 4, 5));
   await storage.delete("test");
   await storage.delete("test");
   expect(await storage.headObject("test")).toBeNull();

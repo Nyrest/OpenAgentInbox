@@ -76,11 +76,19 @@ Optional provider settings supplied in the environment take precedence over stor
 
 Enhanced search activates when setup or an administrator enables an embedding model. The runtime applies `EMBEDDING_*` and `RERANKER_*` overrides to saved search configurations. Set `EMBEDDING_DIMENSIONS` to configure the vector length explicitly. Setup can detect the dimension from a test embedding when the field is blank. Set the corresponding `*_BASE_URL` when supplying an API key through the environment. An embedding model, endpoint, or dimension change triggers a new index build.
 
-Organization invitations can be created and redeemed by a session with a verified matching email address. Invitation delivery and an email-verification sender will be connected to the mail engine in a later stage. The OAuth provider can issue and verify PKCE access tokens for provisioned clients. The login and consent routes are scaffolds for the later browser experience.
+Organization invitations can be created and redeemed by a session with a verified matching email address.
 
 ## Public API, MCP, and webhooks
 
-The public REST API is at `/api/v1`. Use an organization key with `X-API-Key` or `Authorization: Bearer` for a key with the `oai_` prefix. OAuth clients use S256 PKCE and request the exact resource URL, such as `https://inbox.example.com/api/v1` or `https://inbox.example.com/mcp`. Register that resource for the client. Configure `BETTER_AUTH_URL` as the external origin so discovery and token audiences match the deployed endpoints. The MCP endpoint uses stateless Streamable HTTP with JSON responses and accepts event tool calls with slash or underscore names.
+The public REST API is at `/api/v1`. Use an organization key with `X-API-Key` or `Authorization: Bearer` for a key with the `oai_` prefix. The MCP endpoint uses stateless Streamable HTTP with JSON responses and accepts event tool calls with slash or underscore names.
+
+### Register an OAuth client
+
+1. Set `BETTER_AUTH_URL` to the external origin before configuring clients, for example `https://inbox.example.com`.
+2. Sign in as a platform administrator. Open **API & MCP → OAuth 2.1 → Registered clients → Create**.
+3. Enter the name and exact callback URL from the client. Choose **MCP Server** or **Public REST API** and the permissions the client may request.
+4. Copy the client ID from the registered client. In the client configuration, use that ID, the same callback URL, and the resource URL ending in `/mcp` or `/api/v1` as selected. The registration uses authorization code with S256 PKCE and token endpoint authentication method `none`.
+5. Start authorization in the client, sign in and approve the requested permissions. Clients that request refresh tokens can include `offline_access`. Users can revoke their grants from **API & MCP → OAuth 2.1**.
 
 The OpenAPI 3.1 document is at `/api/openapi.json`. The browser loading `/api/docs` needs access to jsDelivr for the pinned Scalar module. REST idempotency records expire after 24 hours. Attachment uploads using `Idempotency-Key` also require a SHA-256 `Content-Digest` header. The transport applies its per-credential rate limit within each web process.
 

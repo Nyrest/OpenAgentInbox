@@ -5,10 +5,11 @@ import {
 import { pinnedHttpRequest } from "@openagentinbox/shared/pinned-http";
 import { SsrfBlockedError } from "@openagentinbox/shared";
 import { assertSafeExternalUrl, type HostResolver } from "@openagentinbox/shared/ssrf";
-import { and, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lte, ne, notExists, or, sql } from "drizzle-orm";
 import { Webhook } from "standardwebhooks";
 import { canonicalEventType } from "./event-input";
 import { eventMetadata, subscriptionLabelIds } from "./event-service";
+import { MAIL_AUTOMATION_JOB } from "./inbound-mail";
 
 export const WEBHOOK_DELIVERY_JOB = "webhook.deliver";
 type Job = typeof backgroundJobs.$inferSelect;
@@ -37,7 +38,16 @@ export class WebhookDeliveryService {
           and job.organization_id = delivery.organization_id
           and job.payload->>'deliveryId' = delivery.id and delivery.status = 'pending'
       `);
-      const events = await tx.select().from(outboxEvents).where(isNull(outboxEvents.publishedAt))
+      // Older receipts can still have labels waiting in a pre-upgrade automation job.
+      const pendingLegacyLabels = tx.select({ id: backgroundJobs.id }).from(backgroundJobs).where(and(
+        eq(backgroundJobs.organizationId, outboxEvents.organizationId),
+        eq(backgroundJobs.jobType, MAIL_AUTOMATION_JOB),
+        eq(backgroundJobs.idempotencyKey, sql`${outboxEvents.metadata}->>'messageId'`),
+        inArray(backgroundJobs.status, ["pending", "running"]),
+        sql`${backgroundJobs.payload}->>'labelsApplied' is distinct from 'true'`,
+      ));
+      const events = await tx.select().from(outboxEvents).where(and(isNull(outboxEvents.publishedAt),
+        or(ne(outboxEvents.eventType, "message.received"), notExists(pendingLegacyLabels))))
         .orderBy(outboxEvents.occurredAt, outboxEvents.id).limit(50).for("update", { skipLocked: true });
       const now = new Date();
       for (const event of events) {

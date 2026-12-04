@@ -10,7 +10,7 @@ COPY . .
 RUN bun run build
 
 FROM workspace AS production-deps
-RUN bun install --frozen-lockfile --production
+RUN bun install --frozen-lockfile --production --omit peer
 
 FROM oven/bun:1.4.4-distroless AS runtime
 WORKDIR /app

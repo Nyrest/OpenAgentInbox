@@ -81,6 +81,9 @@ test("inbox categories keep archive, outgoing and unread activity in the right w
   await expect(mail.listInboxMessages(outsider, { ...scope, inboxId: "inbox-a", folder: "all" })).rejects.toBeInstanceOf(ForbiddenError);
   await expect(mail.listInboxMessages(owner, { ...scope, inboxId: "inbox-b", folder: "all" })).rejects.toBeInstanceOf(ValidationError);
   expect((await mail.listMessages(owner, { inboxId: "inbox-a" })).items.map(({ id }) => id)).toEqual(["outbound", "read", "inbound"]);
+  expect((await mail.listMessages(owner, {}, "org-a")).items.map(({ id }) => id)).toEqual(["outbound", "read", "inbound"]);
+  expect((await mail.listMessages(owner, {}, "org-b")).items.map(({ id }) => id)).toEqual(["outside"]);
+  expect((await mail.listMessages(outsider, {}, "org-a")).items).toEqual([]);
 });
 
 test("structured criteria precede pagination and combine with text search", async () => {

@@ -29,6 +29,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react'
+import { RadioGroup } from 'radix-ui'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
@@ -522,21 +523,20 @@ function SettingsPage() {
                     <Label className="text-sm font-medium">{t('settings.themeLabel')}</Label>
                     <p className="text-xs text-muted-foreground">{t('settings.themeHint')}</p>
                   </div>
-                  <div
-                    role="radiogroup"
+                  <RadioGroup.Root
                     aria-label={t('settings.themeLabel')}
+                    value={theme}
+                    onValueChange={(value) => setTheme(value as Theme)}
+                    orientation="horizontal"
                     className="inline-flex items-center rounded-xl border border-border/70 bg-muted/80 p-1 gap-0.5 shrink-0 w-fit"
                   >
                     {(['light', 'dark', 'system'] as Theme[]).map((mode) => {
                       const active = theme === mode
                       const ModeIcon = mode === 'light' ? Sun : mode === 'dark' ? Moon : Monitor
                       return (
-                        <button
+                        <RadioGroup.Item
                           key={mode}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          onClick={() => setTheme(mode)}
+                          value={mode}
                           className={cn(
                             'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
                             active
@@ -546,10 +546,10 @@ function SettingsPage() {
                         >
                           <ModeIcon className="size-3.5" />
                           <span>{t(`theme.${mode}`)}</span>
-                        </button>
+                        </RadioGroup.Item>
                       )
                     })}
-                  </div>
+                  </RadioGroup.Root>
                 </div>
 
                 {/* Personalized Accent Color Row */}
@@ -558,9 +558,11 @@ function SettingsPage() {
                     <Label className="text-sm font-medium">{t('settings.accentLabel')}</Label>
                     <p className="text-xs text-muted-foreground">{t('settings.accentHint')}</p>
                   </div>
-                  <div
-                    role="radiogroup"
+                  <RadioGroup.Root
                     aria-label={t('settings.accentLabel')}
+                    value={accent}
+                    onValueChange={(value) => setAccent(value as AccentColor)}
+                    orientation="horizontal"
                     className="flex flex-wrap items-center gap-2.5 shrink-0"
                   >
                     {ACCENT_PRESETS.map((preset) => {
@@ -569,12 +571,9 @@ function SettingsPage() {
                       return (
                         <Tooltip key={preset}>
                           <TooltipTrigger asChild>
-                            <button
-                              type="button"
-                              role="radio"
-                              aria-checked={active}
+                            <RadioGroup.Item
+                              value={preset}
                               aria-label={label}
-                              onClick={() => setAccent(preset)}
                               style={{ backgroundColor: ACCENT_SWATCHES[preset] }}
                               className={cn(
                                 'relative inline-flex size-7 items-center justify-center rounded-full transition-transform duration-150 cursor-pointer hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card',
@@ -582,13 +581,13 @@ function SettingsPage() {
                               )}
                             >
                               {active && <Check className="size-3.5 text-white stroke-[2.75]" />}
-                            </button>
+                            </RadioGroup.Item>
                           </TooltipTrigger>
                           <TooltipContent>{label}</TooltipContent>
                         </Tooltip>
                       )
                     })}
-                  </div>
+                  </RadioGroup.Root>
                 </div>
 
                 {/* Compact Language Select Row */}

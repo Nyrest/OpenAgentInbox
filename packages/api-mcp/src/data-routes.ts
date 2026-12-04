@@ -69,17 +69,17 @@ export const dataRoutes = [
   defineRoute({
     method: "get", path: "/organizations/{organizationId}/metrics/overview", operationId: "getMetricsOverview",
     summary: "Read email metrics and comparison totals", tag: "Metrics", query: metricsQuerySchema, response: schemas.metricsSummary,
-    handle: ({ services, actor, params, query }) => services.metrics.overview(actor, params.organizationId, query),
+    handle: ({ services, actor, params, query }) => services.metrics.overview(actor, params.organizationId, query, "summary"),
   }),
   defineRoute({
     method: "get", path: "/organizations/{organizationId}/metrics/timeseries", operationId: "getMetricsTimeseries",
     summary: "Read time-bucketed email metrics", tag: "Metrics", query: metricsQuerySchema, response: schemas.timeSeries,
-    handle: ({ services, actor, params, query }) => services.metrics.overview(actor, params.organizationId, query),
+    handle: ({ services, actor, params, query }) => services.metrics.overview(actor, params.organizationId, query, "series"),
   }),
   defineRoute({
     method: "get", path: "/organizations/{organizationId}/metrics/breakdowns", operationId: "getMetricsBreakdowns",
     summary: "Read metrics grouped by inbox, domain, and provider", tag: "Metrics", query: metricsQuerySchema,
     response: schemas.metricBreakdowns,
-    handle: ({ services, actor, params, query }) => services.metrics.overview(actor, params.organizationId, query),
+    handle: ({ services, actor, params, query }) => services.metrics.overview(actor, params.organizationId, query, "breakdowns"),
   }),
 ];

@@ -7,7 +7,7 @@ import {
   scheduleDraftSchema, scheduleLocatorSchema, searchQuerySchema, sendDraftSchema, sendMessageSchema,
   subscriptionLocatorSchema, threadListSchema, threadLocatorSchema, updateDraftSchema, updateInboxSchema,
 } from "@openagentinbox/core";
-import { paginationSchema, ValidationError } from "@openagentinbox/shared";
+import { paginationSchema } from "@openagentinbox/shared";
 import { z } from "zod";
 import { McpExtensionRegistry, type McpContext } from "./mcp-registry";
 import { attachmentSummary, dataResult, emailSummary, namedAddress, threadSummary, untrusted } from "./mcp-results";
@@ -46,12 +46,9 @@ function draftSummary<T extends { subject: string; textBody: string | null; html
   return { ...summary, subject: untrusted(draft.subject) };
 }
 
-async function readAttachmentRange(
-  body: ReadableStream<Uint8Array>, offset: number, length: number, signal: AbortSignal,
-): Promise<Buffer> {
+async function readAttachmentBytes(body: ReadableStream<Uint8Array>, length: number, signal: AbortSignal): Promise<Buffer> {
   const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let seen = 0;
+  const bytes = Buffer.alloc(length);
   let returned = 0;
   const abort = () => { void reader.cancel(signal.reason).catch(() => {}); };
   signal.addEventListener("abort", abort, { once: true });
@@ -60,15 +57,13 @@ async function readAttachmentRange(
       signal.throwIfAborted();
       const result = await reader.read();
       if (result.done) break;
-      const start = Math.max(0, offset - seen);
-      seen += result.value.byteLength;
-      if (start >= result.value.byteLength) continue;
-      const fragment = result.value.subarray(start, start + length - returned);
-      chunks.push(fragment);
-      returned += fragment.byteLength;
+      if (result.value.byteLength > length - returned) throw new Error("Object storage returned too many bytes");
+      bytes.set(result.value, returned);
+      returned += result.value.byteLength;
     }
     signal.throwIfAborted();
-    return Buffer.concat(chunks, returned);
+    if (returned !== length) throw new Error("Object storage returned an incomplete byte range");
+    return bytes;
   } finally {
     signal.removeEventListener("abort", abort);
     await reader.cancel().catch(() => {});
@@ -77,14 +72,8 @@ async function readAttachmentRange(
 }
 
 export function registerCoreTools(registry: McpExtensionRegistry): void {
-  readOnlyTool(registry, "inboxes_list", "List inboxes accessible to this credential.", inboxList, async (input, { services, actor }) => {
-    const accessible = await services.inboxes.list(actor, input.organizationId);
-    const cursorIndex = input.cursor ? accessible.findIndex(({ id }) => id === input.cursor) : -1;
-    if (input.cursor && cursorIndex < 0) throw new ValidationError("Invalid inbox page cursor");
-    const start = cursorIndex + 1;
-    const items = accessible.slice(start, start + input.limit);
-    return { items, nextCursor: accessible.length > start + items.length ? items.at(-1)?.id ?? null : null };
-  });
+  readOnlyTool(registry, "inboxes_list", "List inboxes accessible to this credential.", inboxList,
+    (input, { services, actor }) => services.inboxes.listPage(actor, input));
   readOnlyTool(registry, "inboxes_get", "Read inbox settings.", inboxLocator,
     ({ inboxId }, { services, actor }) => services.inboxes.get(actor, inboxId));
   writeTool(registry, "inboxes_create", "Create an inbox in an authorized organization.",
@@ -165,15 +154,14 @@ export function registerCoreTools(registry: McpExtensionRegistry): void {
     description: "Read attachment metadata and an optional bounded byte range. Use nextOffset for larger files.",
     inputSchema: attachmentInput, annotations: { readOnlyHint: true, openWorldHint: false },
   }, async (input, { services, actor, origin }, signal) => {
-    const result = await services.attachments.download(actor, input);
+    const result = await services.attachments.readRange(actor, input, signal);
     const uri = new URL(
       `/api/v1/inboxes/${encodeURIComponent(input.inboxId)}/attachments/${encodeURIComponent(input.attachmentId)}`, origin,
     ).href;
-    if (!input.includeContent || input.offset >= result.attachment.sizeBytes) {
-      await result.body.cancel().catch(() => {});
+    if (!result.body) {
       return dataResult({ attachment: attachmentSummary(result.attachment), downloadUrl: uri, bytesReturned: 0, nextOffset: null });
     }
-    const bytes = await readAttachmentRange(result.body, input.offset, input.length, signal);
+    const bytes = await readAttachmentBytes(result.body, result.length, signal);
     const end = input.offset + bytes.length;
     const chunkUri = input.offset === 0 && end === result.attachment.sizeBytes
       ? uri : `${uri}#bytes=${input.offset}-${end - 1}`;
@@ -212,7 +200,7 @@ export function registerCoreTools(registry: McpExtensionRegistry): void {
     ({ organizationId, query }, { services, actor }) => services.metrics.overview(actor, organizationId, query));
   readOnlyTool(registry, "metrics_breakdowns", "Read inbox, provider and domain delivery breakdowns.", metricsInput,
     async ({ organizationId, query }, { services, actor }) => {
-      const { breakdowns, availability, dataFreshness } = await services.metrics.overview(actor, organizationId, query);
+      const { breakdowns, availability, dataFreshness } = await services.metrics.overview(actor, organizationId, query, "breakdowns");
       return { breakdowns, availability, dataFreshness };
     });
 }

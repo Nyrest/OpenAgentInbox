@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute } from '@tanstack/react-router'
 import { ArrowRight, KeyRound, Plug, ShieldCheck, Sparkles, Terminal } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -20,7 +20,6 @@ export const Route = createFileRoute('/login')({
 
 function LoginPage() {
   const { t } = useTranslation()
-  const navigate = useNavigate()
   const capabilities = Route.useLoaderData()
   const [mode, setMode] = useState<'sign-in' | 'sign-up'>('sign-in')
   const [name, setName] = useState('')
@@ -52,15 +51,6 @@ function LoginPage() {
     return '/'
   }
 
-  async function finishRedirect() {
-    const target = postAuthDestination()
-    if (target === '/invite' || target.startsWith('/oauth/')) {
-      window.location.assign(target)
-      return
-    }
-    await navigate({ to: '/' })
-  }
-
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
     setError(null)
@@ -72,7 +62,7 @@ function LoginPage() {
           setError(res.error.message || t('auth.signUpDisabled'))
           return
         }
-        await finishRedirect()
+        window.location.assign(postAuthDestination())
         return
       }
       const res = await authClient.signIn.email({ email, password })
@@ -84,7 +74,7 @@ function LoginPage() {
         setTwoFactorRequired(true)
         return
       }
-      await finishRedirect()
+      window.location.assign(postAuthDestination())
     } catch {
       setError(t('common.unexpectedError'))
     } finally {
@@ -102,7 +92,7 @@ function LoginPage() {
         setError(res.error.message || t('auth.invalidCredentials'))
         return
       }
-      await finishRedirect()
+      window.location.assign(postAuthDestination())
     } catch {
       setError(t('common.unexpectedError'))
     } finally {
@@ -119,7 +109,7 @@ function LoginPage() {
         setError(res.error.message || t('auth.invalidCredentials'))
         return
       }
-      await finishRedirect()
+      window.location.assign(postAuthDestination())
     } catch {
       setError(t('common.unexpectedError'))
     } finally {

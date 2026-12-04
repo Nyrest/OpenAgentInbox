@@ -127,5 +127,8 @@ export function createMailboxHandlers(db: Db, providers: ProviderService, messag
     }
     return { repeatAt: new Date(Date.now() + (adapter.driver === "imap" ? 15_000 : 60_000)) };
   };
-  return { imap_poll: run, [pollJob.imap]: run, [pollJob.pop3]: run };
+  return {
+    imap: { imap_poll: run, [pollJob.imap]: run },
+    pop3: { [pollJob.pop3]: run },
+  };
 }

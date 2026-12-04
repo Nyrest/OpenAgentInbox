@@ -36,6 +36,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { usePreferences } from '@/lib/preferences'
 import { useWorkspace } from '@/lib/workspace'
+import { listApiKeys } from '@/server/api-keys.functions'
 import { listDomains } from '@/server/domains.functions'
 import { listInboxes } from '@/server/inboxes.functions'
 import { listMessages } from '@/server/messages.functions'
@@ -49,17 +50,19 @@ export const Route = createFileRoute('/_app/')({
 function DashboardPage() {
   const { t } = useTranslation()
   const { locale, timezone } = usePreferences()
-  const { organizationId, isPlatformAdmin } = useWorkspace()
+  const { organizationId, activeOrganization, isPlatformAdmin, openCreateWorkspace } = useWorkspace()
+  const canManageKeys = activeOrganization?.role === 'owner' || activeOrganization?.role === 'admin'
 
   const metricsQuery = useQuery({
     queryKey: ['metrics', organizationId, '7d'],
     enabled: Boolean(organizationId),
-    queryFn: () => getMailMetrics({ data: { organizationId: organizationId!, query: { period: '7d' } } }),
+    queryFn: () => getMailMetrics({ data: { organizationId: organizationId!, query: { period: '7d' }, summaryOnly: true } }),
   })
 
   const messagesQuery = useQuery({
-    queryKey: ['messages', 'recent'],
-    queryFn: () => listMessages({ data: { limit: 8 } }),
+    queryKey: ['messages', 'recent', organizationId],
+    enabled: Boolean(organizationId),
+    queryFn: () => listMessages({ data: { organizationId: organizationId!, limit: 8 } }),
   })
 
   const providersQuery = useQuery({
@@ -78,6 +81,12 @@ function DashboardPage() {
     queryKey: ['domains', organizationId],
     enabled: Boolean(organizationId),
     queryFn: () => listDomains({ data: { organizationId: organizationId! } }),
+  })
+
+  const keysQuery = useQuery({
+    queryKey: ['api-keys', organizationId],
+    enabled: Boolean(organizationId) && canManageKeys,
+    queryFn: () => listApiKeys({ data: { organizationId: organizationId! } }),
   })
 
   const totals = metricsQuery.data?.totals
@@ -115,19 +124,21 @@ function DashboardPage() {
       tone: 'neutral' as IconTone,
       label: t('dashboard.checklist.verifyDomain'),
     },
-    {
-      done: false,
+    ...(canManageKeys && keysQuery.isSuccess ? [{
+      done: keysQuery.data.some((key) => key.enabled && (!key.expiresAt || new Date(key.expiresAt).getTime() > Date.now())),
       to: '/developer' as const,
       icon: KeyRound,
-      tone: 'neutral' as IconTone,
+      tone: 'neutral' as const,
       label: t('dashboard.checklist.connectAgent'),
-    },
+    }] : []),
   ]
 
   const showChecklist =
     !providersQuery.isLoading &&
     !inboxesQuery.isLoading &&
-    (providers.length === 0 || inboxes.length === 0 || domains.length === 0)
+    !domainsQuery.isLoading &&
+    !keysQuery.isLoading &&
+    checklistItems.some((step) => !step.done)
 
   return (
     <div className="workspace-page animate-page-in" data-route="dashboard">
@@ -147,12 +158,19 @@ function DashboardPage() {
                 <span>{t('dashboard.composeEmail')}</span>
               </Link>
             </Button>
-            <Button variant="outline" size="sm" asChild>
-              <Link to="/inboxes">
+            {organizationId ? (
+              <Button variant="outline" size="sm" asChild>
+                <Link to="/inboxes">
+                  <Mail className="size-3.5" />
+                  <span>{t('dashboard.createInbox')}</span>
+                </Link>
+              </Button>
+            ) : (
+              <Button variant="outline" size="sm" onClick={openCreateWorkspace}>
                 <Mail className="size-3.5" />
-                <span>{t('dashboard.createInbox')}</span>
-              </Link>
-            </Button>
+                <span>{t('common.createWorkspace')}</span>
+              </Button>
+            )}
             <Button variant="outline" size="sm" asChild>
               <Link to="/providers">
                 <Plug className="size-3.5" />
@@ -225,7 +243,7 @@ function DashboardPage() {
             <div className="min-w-0">
               <KpiCard
                 title={t('dashboard.stats.deliveryRate')}
-                value={totals ? deliveryRateDisplay : undefined}
+                value={deliveryRateDisplay}
                 hint={
                   totals?.deliveryRate !== null && totals?.deliveryRate !== undefined
                     ? t('dashboard.stats.knownOutcomes')

@@ -406,7 +406,7 @@ test("metrics distinguish recipients, attempts, provider acceptance and known ou
       inboundProviderConnectionId: "metrics-imap" },
     { ...base, id: "prior", rawStorageKey: "metrics/prior.eml", status: "sent", direction: "outbound", messageAt: prior },
   ]);
-  const tracked = ["accepted@example.com", "bounced@example.com", "deferred@example.com"];
+  const tracked = ["accepted@example.com", "bounced@example.com", "deferred@example.com"] as const;
   await db.insert(messageRecipients).values([
     ...tracked.map((email) => ({ messageId: "send-tracked", email, kind: "to" as const })),
     { messageId: "send-tracked", email: "ACCEPTED@example.com", kind: "cc" },
@@ -431,6 +431,8 @@ test("metrics distinguish recipients, attempts, provider acceptance and known ou
     { ...event, providerEventId: "bounced", recipientAddress: tracked[1], status: "bounced" },
     { ...event, providerEventId: "deferred", recipientAddress: tracked[2], status: "deferred", occurredAt: new Date(now.getTime() + 1000) },
     { ...event, providerEventId: "complained", recipientAddress: tracked[0], status: "complained" },
+    { ...event, providerEventId: "late-deferred", recipientAddress: tracked[0].toUpperCase(),
+      status: "deferred", occurredAt: new Date(now.getTime() + 1000) },
     { ...event, providerConnectionId: "metrics-smtp", outboundAttemptId: "attempt-smtp", providerEventId: "smtp-accepted",
       recipientAddress: "smtp@example.com", status: "accepted" },
   ]);
@@ -456,6 +458,10 @@ test("metrics distinguish recipients, attempts, provider acceptance and known ou
   expect(breakdowns.domain[0]?.id).toBe("metrics-domain");
   expect(breakdowns.provider.find(({ id }) => id === "metrics-imap")?.totals.inboundCount).toBe(1);
   expect(breakdowns.provider.find(({ id }) => id === "metrics-smtp")?.totals.deliveryRate).toBeNull();
+  const summary = await service.overview(owner, "org-a", query, "summary");
+  expect(summary).toMatchObject({ totals, comparison, series: [], breakdowns: { provider: [] } });
+  expect((await service.overview(owner, "org-a", query, "series")).series).toEqual(series);
+  expect((await service.overview(owner, "org-a", query, "breakdowns")).breakdowns).toEqual(breakdowns);
   const includesDueTime = await service.overview(owner, "org-a", { ...query, to: "2026-03-09T00:00:00Z" });
   expect(includesDueTime.totals).toMatchObject({ scheduledCount: 1, queuedCount: 1 });
   expect((await service.overview(mailboxMember, "org-a", query)).totals.uniqueOutboundMessages).toBe(0);

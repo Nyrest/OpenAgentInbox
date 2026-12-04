@@ -108,7 +108,7 @@ async function readJson(request: Request): Promise<unknown> {
       if (done) break;
       length += value.byteLength;
       if (length > requestLimit) {
-        await stream.cancel();
+        void stream.cancel().catch(() => {});
         throw tooLarge();
       }
       parts.push(value);
@@ -119,6 +119,23 @@ async function readJson(request: Request): Promise<unknown> {
     throw new ValidationError("Malformed JSON request body");
   } finally {
     stream.releaseLock();
+  }
+}
+
+async function verifyReplayedUpload(body: ReadableStream<Uint8Array>, digest: string): Promise<void> {
+  const reader = verifyDigest(body, digest).getReader();
+  let length = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      length += value.byteLength;
+      if (length > uploadLimit) throw tooLarge();
+    }
+  } finally {
+    // Bun can defer cancellation of a wrapped request body until the response is sent.
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 }
 
@@ -282,7 +299,7 @@ export function defineRoute<
           resource: config.path + JSON.stringify(params),
           key, bodyHash: mutationHash({ body, query, digest, contentType: config.binary === "upload" ? request.headers.get("content-type") : undefined }),
         }, { replayable: config.idempotency !== "secret" }, execute);
-        if (stream && result.replayed) await stream.cancel().catch(() => {});
+        if (stream && digest && result.replayed) await verifyReplayedUpload(stream, digest);
         return writeReply(result.status, result.data, result.replayed);
       }
       const result = await execute();

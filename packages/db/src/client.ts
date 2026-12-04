@@ -1,7 +1,8 @@
+import { createRequire } from "node:module";
 import type { PGlite } from "@electric-sql/pglite";
 import { drizzle as createPgDrizzle, type NodePgQueryResultHKT } from "drizzle-orm/node-postgres";
 import type { PgDatabase } from "drizzle-orm/pg-core";
-import { drizzle as createPgliteDrizzle, type PgliteQueryResultHKT } from "drizzle-orm/pglite";
+import type { PgliteQueryResultHKT } from "drizzle-orm/pglite";
 import { Pool } from "pg";
 import * as schema from "./schema";
 
@@ -16,6 +17,7 @@ export function createDbClient(options: { databaseUrl?: string; pglite?: PGlite;
   if (options.pglite) {
     if (options.databaseUrl) throw new Error("Choose a PostgreSQL URL or a PGlite instance");
     const client = options.pglite;
+    const { drizzle: createPgliteDrizzle } = createRequire(import.meta.url)("drizzle-orm/pglite") as typeof import("drizzle-orm/pglite");
     return { db: createPgliteDrizzle(client, { schema }), close: () => client.close() };
   }
 

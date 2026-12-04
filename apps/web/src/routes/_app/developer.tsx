@@ -36,6 +36,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -55,7 +56,7 @@ import {
   revokeEventSubscription,
 } from '@/server/events.functions'
 import { listInboxes } from '@/server/inboxes.functions'
-import { listOAuthClients, listOAuthGrants, revokeOAuthGrant } from '@/server/oauth.functions'
+import { listOAuthClients, listOAuthGrants, registerOAuthClient, revokeOAuthGrant } from '@/server/oauth.functions'
 
 export const Route = createFileRoute('/_app/developer')({
   component: DeveloperPage,
@@ -94,11 +95,96 @@ function sameScopes(a: Scope[], b: Scope[]) {
   return b.every((s) => set.has(s))
 }
 
+function OAuthRegistration() {
+  const { t } = useTranslation()
+  const { notify } = useToast()
+  const queryClient = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const [resource, setResource] = useState<'/mcp' | '/api/v1'>('/mcp')
+  const [scopes, setScopes] = useState<Scope[]>(SCOPE_PRESETS.readOnly)
+  const [busy, setBusy] = useState(false)
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    setBusy(true)
+    try {
+      await registerOAuthClient({
+        data: { name: String(form.get('client_name')), redirectUri: String(form.get('redirect_uri')), resource, scopes },
+      })
+      void queryClient.invalidateQueries({ queryKey: ['oauth-clients'] })
+      setOpen(false)
+      notify(t('common.savedSuccessfully'), 'success')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : t('common.unexpectedError'), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button variant="outline" size="sm">
+          <Plus className="size-3.5" />
+          {t('common.create')}
+        </Button>
+      </DialogTrigger>
+      <DialogContent aria-describedby={undefined}>
+        <DialogHeader><DialogTitle>{t('developer.oauthClients')}</DialogTitle></DialogHeader>
+        <form onSubmit={submit} className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="oauth-client-name">client_name</Label>
+            <Input id="oauth-client-name" name="client_name" required maxLength={100} />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="oauth-redirect-uri">redirect_uri</Label>
+            <Input id="oauth-redirect-uri" name="redirect_uri" type="url" required maxLength={2048} />
+          </div>
+          <fieldset className="flex flex-wrap gap-3 text-sm">
+            <legend className="mb-2 text-xs font-medium">resource</legend>
+            <label className="flex items-center gap-2">
+              <input type="radio" name="resource" checked={resource === '/mcp'} onChange={() => setResource('/mcp')} />
+              {t('developer.tabs.mcp')}
+            </label>
+            <label className="flex items-center gap-2">
+              <input type="radio" name="resource" checked={resource === '/api/v1'} onChange={() => setResource('/api/v1')} />
+              {t('developer.restDocsTitle')}
+            </label>
+          </fieldset>
+          <fieldset>
+            <legend className="mb-2 text-xs font-medium">{t('developer.keyScopes')}</legend>
+            <div className="grid gap-2 rounded-lg border p-3 sm:grid-cols-2">
+              {scopeSchema.options.map((scope) => (
+                <label key={scope} className="flex items-center gap-2 font-mono text-xs">
+                  <Checkbox
+                    checked={scopes.includes(scope)}
+                    onCheckedChange={(checked) => setScopes((current) =>
+                      checked ? [...current, scope] : current.filter((value) => value !== scope),
+                    )}
+                  />
+                  {scope}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>{t('common.cancel')}</Button>
+            <Button type="submit" disabled={busy || scopes.length === 0}>
+              {t(busy ? 'common.creating' : 'common.create')}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 function DeveloperPage() {
   const { t } = useTranslation()
   const { notify } = useToast()
   const { locale, timezone } = usePreferences()
-  const { organizationId } = useWorkspace()
+  const { organizationId, isPlatformAdmin } = useWorkspace()
   const queryClient = useQueryClient()
 
   // API Key creation state
@@ -537,8 +623,9 @@ function DeveloperPage() {
           </Card>
 
           <Card>
-            <CardHeader>
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0">
               <CardTitle>{t('developer.oauthClients')}</CardTitle>
+              {isPlatformAdmin && <OAuthRegistration />}
             </CardHeader>
             <CardContent>
               {(oauthClientsQuery.data?.length ?? 0) === 0 ? (
@@ -557,10 +644,13 @@ function DeveloperPage() {
                           <p className="font-mono text-2xs text-muted-foreground truncate">{c.id}</p>
                         </div>
                       </div>
-                      <StatusPulse
-                        tone={c.disabled ? 'neutral' : 'healthy'}
-                        label={c.disabled ? t('common.disabled') : t('common.active')}
-                      />
+                      <div className="flex items-center gap-2">
+                        <CopyButton value={c.id} />
+                        <StatusPulse
+                          tone={c.disabled ? 'neutral' : 'healthy'}
+                          label={c.disabled ? t('common.disabled') : t('common.active')}
+                        />
+                      </div>
                     </div>
                   ))}
                 </div>

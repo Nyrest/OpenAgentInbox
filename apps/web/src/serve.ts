@@ -3,6 +3,7 @@ import { relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CLIENT_IP_HEADER } from './lib/auth-constants'
 import { createTrustedClientIP } from './lib/client-ip.server'
+import { compressedSuffix, selectCompression } from './lib/http-compression.server'
 import type { WebRuntimeOptions } from './lib/runtime.server'
 
 type BuiltEntry = {
@@ -35,15 +36,19 @@ export async function startProductionServer({
         if (request.method === 'GET' || request.method === 'HEAD') {
           const pathname = new URL(request.url).pathname
           const path = assets.get(pathname)
-          if (path) {
+          if (path && !/\.(?:br|gz)$/.test(pathname)) {
             const file = Bun.file(path)
-            return new Response(request.method === 'GET' ? file : null, {
-              headers: {
-                'Content-Type': file.type || 'application/octet-stream',
-                'Content-Length': String(file.size),
-                'Cache-Control': pathname.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
-              },
+            const codings = (['br', 'gzip'] as const).filter((coding) => assets.has(pathname + compressedSuffix[coding]))
+            const coding = request.headers.has('range') ? undefined : selectCompression(request.headers.get('accept-encoding'), codings)
+            const body = coding ? Bun.file(assets.get(pathname + compressedSuffix[coding])!) : file
+            const headers = new Headers({
+              'Content-Type': file.type || 'application/octet-stream',
+              'Content-Length': String(body.size),
+              'Cache-Control': pathname.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
             })
+            if (codings.length) headers.set('Vary', 'Accept-Encoding')
+            if (coding) headers.set('Content-Encoding', coding)
+            return new Response(request.method === 'GET' ? body : null, { headers })
           }
         }
         const headers = new Headers(request.headers)

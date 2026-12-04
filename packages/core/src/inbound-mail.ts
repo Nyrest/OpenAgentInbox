@@ -23,6 +23,32 @@ export type InboundMail = {
 };
 
 type MailJob = typeof backgroundJobs.$inferSelect;
+type AutomationRule = typeof inboxAutomationRules.$inferSelect;
+
+function matchingAutomationRule(rule: AutomationRule, fromAddress: string, subject: string, recipients: readonly string[]) {
+  const parsed = inboxAutomationRuleSchema.safeParse({
+    name: rule.name, action: rule.action, conditions: rule.conditions, options: rule.options,
+  });
+  if (!parsed.success) return;
+  const { from, recipient, subjectContains } = parsed.data.conditions ?? {};
+  if (from && !matchesInboxAddress(from, fromAddress)) return;
+  if (recipient && !recipients.some((email) => matchesInboxAddress(recipient, email))) return;
+  if (subjectContains && !subject.toLowerCase().includes(subjectContains.toLowerCase())) return;
+  return parsed.data;
+}
+
+async function applyLabel(tx: MailTransaction, inboxId: string, messageId: string, labelId: string) {
+  const [label] = await tx.select({ id: labels.id }).from(labels)
+    .where(and(eq(labels.id, labelId), eq(labels.inboxId, inboxId))).for("key share");
+  if (label) await tx.insert(messageLabels).values({ inboxId, messageId, labelId }).onConflictDoNothing();
+}
+
+async function recordAutomationApplied(tx: MailTransaction, inbox: typeof inboxes.$inferSelect, messageId: string, ruleId: string) {
+  await tx.insert(outboxEvents).values({
+    organizationId: inbox.organizationId, inboxId: inbox.id, eventType: "automation.applied",
+    metadata: { messageId, ruleId },
+  });
+}
 
 async function getInboundInbox(
   db: Pick<MailTransaction, "select">, mail: InboundMail, lock = false,
@@ -142,8 +168,19 @@ export async function ingestInbound(context: MailContext, mail: InboundMail) {
       await tx.insert(outboxEvents).values({
         organizationId: current.organizationId, inboxId: current.id, eventType: "message.received", metadata: { messageId: id, threadId },
       });
+      // Webhook matching can start as soon as the received event commits.
+      const labelRules = await tx.select().from(inboxAutomationRules).where(and(
+        eq(inboxAutomationRules.inboxId, current.id), eq(inboxAutomationRules.enabled, true), eq(inboxAutomationRules.action, "label"),
+      )).orderBy(inboxAutomationRules.createdAt, inboxAutomationRules.id);
+      const recipientAddresses = rows.map(({ email }) => email);
+      for (const rule of labelRules) {
+        const matched = matchingAutomationRule(rule, senderAddress, parsed.subject, recipientAddresses);
+        if (matched?.action !== "label") continue;
+        await applyLabel(tx, current.id, id, matched.options.labelId);
+        await recordAutomationApplied(tx, current, id, rule.id);
+      }
       await tx.insert(backgroundJobs).values([
-        { organizationId: current.organizationId, jobType: MAIL_AUTOMATION_JOB, idempotencyKey: id, payload: { messageId: id } },
+        { organizationId: current.organizationId, jobType: MAIL_AUTOMATION_JOB, idempotencyKey: id, payload: { messageId: id, labelsApplied: true } },
         ...parts.map((part) => ({
           organizationId: current.organizationId, jobType: ATTACHMENT_EXTRACT_JOB, idempotencyKey: part.id,
           payload: { attachmentId: part.id! },
@@ -188,16 +225,12 @@ export async function processAutomationJob(context: MailContext, job: MailJob): 
     db.select({ email: inboxAliases.email }).from(inboxAliases).where(and(eq(inboxAliases.inboxId, inbox.id), eq(inboxAliases.active, true))),
   ]);
   const mailboxAddresses = new Set([inbox.email, ...aliases.map(({ email }) => email)].map((email) => email.toLowerCase()));
+  const recipientAddresses = recipients.map(({ email }) => email);
   for (const rule of rules) {
-    const parsed = inboxAutomationRuleSchema.safeParse({
-      name: rule.name, action: rule.action, conditions: rule.conditions, options: rule.options,
-    });
-    if (!parsed.success) continue;
-    const parsedRule = parsed.data;
-    const { from, recipient, subjectContains } = parsedRule.conditions ?? {};
-    if (from && !matchesInboxAddress(from, message.fromAddress)) continue;
-    if (recipient && !recipients.some(({ email }) => matchesInboxAddress(recipient, email))) continue;
-    if (subjectContains && !message.subject.toLowerCase().includes(subjectContains.toLowerCase())) continue;
+    // Jobs queued before label assignment moved to ingestion still apply their label rules here.
+    if (rule.action === "label" && job.payload.labelsApplied === true) continue;
+    const parsedRule = matchingAutomationRule(rule, message.fromAddress, message.subject, recipientAddresses);
+    if (!parsedRule) continue;
     if (parsedRule.action === "label" || parsedRule.action === "filter") {
       await db.transaction(async (tx) => {
         await tx.select({ id: messages.id }).from(messages).where(eq(messages.id, message.id)).for("update");
@@ -207,9 +240,7 @@ export async function processAutomationJob(context: MailContext, job: MailJob): 
         )).limit(1);
         if (applied) return;
         if (parsedRule.action === "label") {
-          const [label] = await tx.select({ id: labels.id }).from(labels)
-            .where(and(eq(labels.id, parsedRule.options.labelId), eq(labels.inboxId, inbox.id)));
-          if (label) await tx.insert(messageLabels).values({ inboxId: inbox.id, messageId: message.id, labelId: label.id }).onConflictDoNothing();
+          await applyLabel(tx, inbox.id, message.id, parsedRule.options.labelId);
         } else {
           const { read, archive } = parsedRule.options;
           const now = new Date();
@@ -218,10 +249,7 @@ export async function processAutomationJob(context: MailContext, job: MailJob): 
             archivedAt: archive === undefined ? undefined : archive ? now : null, updatedAt: now,
           }).where(eq(messages.id, message.id));
         }
-        await tx.insert(outboxEvents).values({
-          organizationId: inbox.organizationId, inboxId: inbox.id, eventType: "automation.applied",
-          metadata: { messageId: message.id, ruleId: rule.id },
-        });
+        await recordAutomationApplied(tx, inbox, message.id, rule.id);
       });
       continue;
     }

@@ -4,8 +4,9 @@ import {
 } from "@openagentinbox/db";
 import {
   ConflictError, ForbiddenError, inboxPermissionSchema, NotFoundError, ValidationError, type ActorContext, type InboxPermission,
+  type Pagination,
 } from "@openagentinbox/shared";
-import { and, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
+import { and, eq, gt, inArray, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import type { AuthzService } from "./authz";
 import { queueInboxStorageCleanup } from "./storage-cleanup";
@@ -132,6 +133,22 @@ export class InboxService {
     this.authz.requireScope(actor, "inboxes:read");
     return this.db.select().from(inboxes).where(visibleInboxPredicate(actor, organizationId))
       .orderBy(inboxes.email, inboxes.id);
+  }
+
+  async listPage(actor: ActorContext, { organizationId, cursor, limit }: Pagination & { organizationId?: string }) {
+    this.authz.requireScope(actor, "inboxes:read");
+    const visible = visibleInboxPredicate(actor, organizationId);
+    let after: SQL | undefined;
+    if (cursor) {
+      const [record] = await this.db.select({ email: inboxes.email, id: inboxes.id }).from(inboxes)
+        .where(and(visible, eq(inboxes.id, cursor)));
+      if (!record) throw new ValidationError("Invalid inbox page cursor");
+      after = or(gt(inboxes.email, record.email), and(eq(inboxes.email, record.email), gt(inboxes.id, record.id)));
+    }
+    const rows = await this.db.select().from(inboxes).where(and(visible, after))
+      .orderBy(inboxes.email, inboxes.id).limit(limit + 1);
+    const items = rows.slice(0, limit);
+    return { items, nextCursor: rows.length > limit ? items.at(-1)!.id : null };
   }
 
   async get(actor: ActorContext, inboxId: string) {

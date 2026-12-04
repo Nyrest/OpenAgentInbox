@@ -42,26 +42,6 @@ export async function runWorker({ signal: shutdown, dbClient, outboundMailConnec
     const metrics = new MetricsService(db, authz);
     const search = new SearchService(db, authz);
     const webhooks = new WebhookDeliveryService(db, webhookOptions);
-    const general: Record<string, JobHandler> = {
-      [MAIL_SEND_JOB]: (job, signal) => messages.processSend(job, async (connection) => {
-        const settings = await providers.getRuntimeConnection(connection.organizationId, connection.id, "outbound");
-        if (settings.direction !== "outbound") throw new Error("Outbound provider unavailable");
-        return createOutboundProvider(settings.driver, settings.fields,
-          settings.driver === "smtp" ? { mailConnection: outboundMailConnection } : undefined);
-      }, signal),
-      [MAIL_AUTOMATION_JOB]: (job) => messages.processAutomation(job),
-      [ATTACHMENT_EXTRACT_JOB]: (job, signal) => attachments.processExtraction(job, signal),
-      [STORAGE_DELETE_JOB]: (job) => attachments.processStorageDelete(job),
-      "storage.delete": async (job) => {
-        if (typeof job.payload.key !== "string") throw new Error("Invalid storage cleanup job");
-        await storage.delete(job.payload.key);
-      },
-      metrics_reconcile: async () => {
-        await metrics.reconcile();
-        await messages.reconcileExhaustedSends();
-        return { repeatAt: new Date(Date.now() + 60_000) };
-      },
-    };
     const discover = async () => {
       try {
         await ensureMailboxJobs(db);
@@ -80,24 +60,53 @@ export async function runWorker({ signal: shutdown, dbClient, outboundMailConnec
       }
     };
     const workerId = crypto.randomUUID();
-    const background: Record<string, JobHandler> = {
-      [SEARCH_INDEX_JOB]: (job, signal) => search.processIndexJob(job, signal),
-      [WEBHOOK_DELIVERY_JOB]: (job, signal) => webhooks.deliver(job, signal),
-      [SEARCH_BACKFILL_JOB]: async () => {
-        const enqueued = await search.enqueueIndexBackfill();
-        return { repeatAt: new Date(Date.now() + (enqueued ? 1000 : 60_000)) };
+    const { imap, pop3 } = createMailboxHandlers(db, providers, messages);
+    // Each lane processes one claimed job at a time. A slow provider or document
+    // cannot occupy the loop that sends mail or publishes events.
+    const lanes: Record<string, JobHandler>[] = [
+      {
+        [MAIL_SEND_JOB]: (job, signal) => messages.processSend(job, async (connection) => {
+          const settings = await providers.getRuntimeConnection(connection.organizationId, connection.id, "outbound");
+          if (settings.direction !== "outbound") throw new Error("Outbound provider unavailable");
+          return createOutboundProvider(settings.driver, settings.fields,
+            settings.driver === "smtp" ? { mailConnection: outboundMailConnection } : undefined);
+        }, signal),
       },
-      [WEBHOOK_DISPATCH_JOB]: async () => {
-        const count = await webhooks.dispatchPending();
-        return { repeatAt: new Date(Date.now() + (count ? 250 : 2000)) };
+      { [MAIL_AUTOMATION_JOB]: (job) => messages.processAutomation(job) },
+      { [ATTACHMENT_EXTRACT_JOB]: (job, signal) => attachments.processExtraction(job, signal) },
+      {
+        ...createMaintenanceHandlers(db, storage),
+        [STORAGE_DELETE_JOB]: (job) => attachments.processStorageDelete(job),
+        "storage.delete": async (job) => {
+          if (typeof job.payload.key !== "string") throw new Error("Invalid storage cleanup job");
+          await storage.delete(job.payload.key);
+        },
+        metrics_reconcile: async () => {
+          await metrics.reconcile();
+          await messages.reconcileExhaustedSends();
+          return { repeatAt: new Date(Date.now() + 60_000) };
+        },
       },
-    };
+      imap,
+      pop3,
+      {
+        [SEARCH_INDEX_JOB]: (job, signal) => search.processIndexJob(job, signal),
+        [SEARCH_BACKFILL_JOB]: async () => {
+          const enqueued = await search.enqueueIndexBackfill();
+          return { repeatAt: new Date(Date.now() + (enqueued ? 1000 : 60_000)) };
+        },
+      },
+      {
+        [WEBHOOK_DISPATCH_JOB]: async () => {
+          const count = await webhooks.dispatchPending();
+          return { repeatAt: new Date(Date.now() + (count ? 250 : 2000)) };
+        },
+      },
+      { [WEBHOOK_DELIVERY_JOB]: (job, signal) => webhooks.deliver(job, signal) },
+    ];
     await Promise.all([
       refreshMailboxJobs(),
-      runJobs(db, workerId, general, shutdown),
-      runJobs(db, workerId, createMailboxHandlers(db, providers, messages), shutdown),
-      runJobs(db, workerId, background, shutdown),
-      runJobs(db, workerId, createMaintenanceHandlers(db, storage), shutdown),
+      ...lanes.map((handlers) => runJobs(db, workerId, handlers, shutdown)),
     ]);
     console.log(JSON.stringify({ event: "worker.stopped" }));
   } finally {

@@ -1,37 +1,130 @@
-# OpenAgentInbox
+<div align="center">
+  <h1>📬 OpenAgentInbox</h1>
+  <p>Self-hosted email inboxes for people and AI agents.</p>
+</div>
 
-Open-source, self-hosted, multi-user, agent-native email platform built with TypeScript, Bun, TanStack Start, Shadcn/ui, Better Auth, PostgreSQL (ParadeDB), RustFS, OpenAPI + Scalar, and Streamable HTTP MCP.
+OpenAgentInbox gives your team and your agents real email addresses on your own domains. Connect the mail services you already use, read and send from a clean web inbox, and let agents work with the same mailboxes through a REST API or an MCP server.
 
-## Highlights
+<p align="center">
+  <a href="#-features">Features</a> · <a href="#-supported-providers">Providers</a> · <a href="#-quick-start">Quick start</a> · <a href="#-connect-your-agents">Agents</a> · <a href="#%EF%B8%8F-configuration">Configuration</a> · <a href="#%EF%B8%8F-development">Development</a>
+</p>
 
-- **Multi-Tenant & Agent-Native:** Organizations, granular inbox permissions, hashed scoped API keys, and OAuth 2.1 with S256 PKCE and interactive consent.
-- **Provider-Independent Mail Infrastructure:** Independently configurable inbound (**Cloudflare Email Routing / Workers**, **Resend**, **Amazon SES**, **IMAP** with `IDLE` + polling fallback, **POP3** with `UIDL`) and outbound (**Cloudflare Email Service**, **Resend**, **Amazon SES**, **SMTP** with TLS/STARTTLS) connections with honest capability discovery.
-- **Complete Email Engine:** RFC 5322 / MIME parsing and composition, raw `.eml` archival to streaming S3 storage, `Message-ID`/`In-Reply-To`/`References` threading, strict HTML sanitization, inline `cid:` attachments, PDF/DOCX/text extraction, drafts, durable scheduled sends, labels, aliases, allow/block lists, and automation rules (auto-forward, loop-safe auto-reply, filtering).
-- **Honest Delivery Analytics:** Separates unique outbound messages, recipients, submission attempts, provider acceptance, confirmed deliveries, bounces, complaints, and inbound volume. Displays `N/A` whenever a provider does not supply final delivery or complaint confirmation.
-- **Search & Optional AI Ranking:** Baseline ParadeDB BM25 search with clean PostgreSQL `tsvector` fallback, plus optional admin-configured Embedding and Reranker models for hybrid `enhanced_search` (BM25 + vector + RRF + reranker).
-- **Public HTTP API & Streamable HTTP MCP:** Versioned `/api/v1/*` REST API with Zod-generated OpenAPI 3.1 (`/api/openapi.json`) and Scalar docs (`/api/docs`), plus a Streamable HTTP MCP server at `/mcp` with a modular `McpExtensionRegistry`, transactional outbox, `events/list|subscribe|unsubscribe`, and signed Standard Webhooks (metadata-only payloads).
-- **Modern Internationalized WebUI:** Shadcn/ui + Tailwind CSS v4, responsive desktop/mobile layout, light/dark/system themes, and full 5-language support (`en`, `zh-CN`, `zh-TW`, `ja`, `es`) with a resumable First-Run Setup Wizard and verified provider setup guides.
+## ✨ Features
 
-## Quick Start (Docker Compose)
+- 📥 **One inbox for everything.** Create as many inboxes as you need and read them all in a unified view, with threads, labels, attachments, drafts and scheduled sending.
+- 🔌 **Bring your own mail service.** Mix and match receiving and sending providers per inbox, from Cloudflare, Resend and Amazon SES to any IMAP, POP3 or SMTP server.
+- 🌐 **Custom domains.** Add your domains and follow guided DNS steps. Cloudflare domains can be set up in one click, and nothing changes until you confirm the preview.
+- 🤖 **Built for agents.** Every inbox is available through a REST API and an MCP server, with scoped API keys or OAuth sign-in.
+- 🔔 **Events and webhooks.** Get notified when mail arrives or delivery status changes, through MCP subscriptions or signed webhooks.
+- 🔎 **Fast search, smarter with AI.** Full-text search works out of the box. Add an embedding model, and optionally a reranker, for semantic search.
+- 📊 **Delivery analytics you can trust.** Track sent, delivered, bounced and complained mail per inbox, domain and provider. When a provider can't confirm delivery, you see `N/A`, never a guess.
+- ⚙️ **Automation.** Aliases, auto-forwarding, auto-replies, filtering rules and allow/block lists.
+- 👥 **Teams and permissions.** Organizations, roles and inbox-level access control, with optional two-factor sign-in and passkeys.
+- 🛡️ **Safe by default.** Credentials are encrypted at rest, HTML mail is sanitized, and original messages are kept intact.
+- 🌍 **Your language, your theme.** English, 简体中文, 繁體中文, 日本語 and Español, in light or dark mode, on desktop and mobile.
 
-1. Copy `.env.example` to `.env` and fill in `BETTER_AUTH_SECRET`, `APP_ENCRYPTION_KEY`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` (at least 12 characters):
+## 🔌 Supported providers
 
-   ```bash
-   cp .env.example .env
-   ```
+| Provider | Receive | Send | Delivery tracking |
+| :--- | :---: | :---: | :--- |
+| **Cloudflare** (Email Routing / Email Service) | ✅ | ✅ | Partial: delivery and bounces reported at send time |
+| **Resend** | ✅ | ✅ | Delivery, bounces and complaints |
+| **Amazon SES** | ✅ | ✅ | Delivery, bounces and complaints |
+| **IMAP** | ✅ | — | — |
+| **POP3** | ✅ | — | — |
+| **SMTP** | — | ✅ | Accepted by server only |
 
-2. Start the full stack (**ParadeDB**, **RustFS**, **Web**, and **Worker**):
+Each provider has a step-by-step guide inside the app. See [provider capabilities](docs/provider-capabilities.md) for the details and limitations of each one.
 
-   ```bash
-   docker compose up -d --build
-   ```
+## 🚀 Quick start
 
-3. Open `http://localhost:3000`, sign in with your initial administrator account, and complete the guided Setup Wizard at `/setup` (any provider settings already supplied via environment variables are auto-detected and locked).
+You need **Docker with Compose** and **Git**.
 
-## Local Development
+### 1. Download and configure
+
+```bash
+git clone https://github.com/Nyrest/OpenAgentInbox.git
+cd OpenAgentInbox
+cp .env.example .env
+```
+
+Edit `.env` and replace every placeholder:
+
+| Variable | What to enter |
+| --- | --- |
+| `POSTGRES_PASSWORD` | A random password. Use the same value inside `DATABASE_URL`. |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Random credentials for the bundled attachment storage. |
+| `BETTER_AUTH_SECRET` | A random secret for sign-in sessions. |
+| `APP_ENCRYPTION_KEY` | A different random secret that encrypts saved credentials. |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Your administrator account. The password needs at least 12 characters. |
+
+Generate each random value with `openssl rand -hex 32`. Back up `APP_ENCRYPTION_KEY` and never change it, or saved credentials can no longer be read.
+
+### 2. Start the stack
+
+```bash
+docker compose up -d --build
+```
+
+Open [http://localhost:3000](http://localhost:3000) and sign in with your administrator account.
+
+### 3. Finish setup in the app
+
+The **Setup Guide** walks you through the rest:
+
+1. Choose how mail arrives and how it is sent, then test each connection.
+2. Add your domain and apply the suggested DNS records.
+3. Create your first inbox and send a test email.
+
+Anything you already set in `.env` is detected and skipped. You can reopen the guide any time from **Settings**.
+
+## 🤖 Connect your agents
+
+Create an API key under **API & MCP**, choosing which inboxes and actions it may use. The full key is shown only once.
+
+**MCP:** point any Streamable HTTP MCP client at `https://<your-host>/mcp`. Clients that support OAuth only need the URL; others can send the key as `Authorization: Bearer <key>`.
+
+**REST API:**
+
+```bash
+curl -H "Authorization: Bearer $API_KEY" https://<your-host>/api/v1/inboxes
+```
+
+Interactive API docs are served at `/api/docs`, and the OpenAPI spec at `/api/openapi.json`.
+
+## ⚙️ Configuration
+
+The database and attachment storage are configured only through `.env`. Mail providers, domains, AI search and everything else are managed in the app.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `BETTER_AUTH_URL` | `http://localhost:3000` | Public address of your instance. Use your HTTPS address in production. |
+| `WEB_BIND_ADDRESS`, `WEB_PORT` | `127.0.0.1`, `3000` | Where the web app listens. |
+| `AUTH_ALLOW_SIGNUP` | `false` | Let anyone create an account. Invited users can always join. |
+| `AUTH_ENABLE_TWO_FACTOR` | `false` | Enable two-factor sign-in. |
+| `AUTH_ENABLE_PASSKEY` | `false` | Enable passkeys. Requires HTTPS on public deployments. |
+| `AUTH_MAIL_FROM`, `AUTH_SMTP_*` | — | SMTP server for sending organization invitations. |
+| `AUTH_TRUSTED_PROXY_CIDRS` | — | Your reverse proxy addresses, so client IPs are read correctly. |
+
+Provider and AI search settings can also be supplied in `.env` (see [`.env.example`](.env.example)). Values set this way take priority and appear locked in the app.
+
+For external PostgreSQL or S3 storage, reverse proxies, backups and upgrades, see the [self-hosting guide](docs/self-hosting.md).
+
+## 🛠️ Development
+
+<details>
+<summary>Run and check the project locally</summary>
+
+Requires **Bun 1.4+**, plus a PostgreSQL database and S3-compatible storage reachable from your machine. Set `DATABASE_URL`, `S3_*`, `BETTER_AUTH_SECRET` and `APP_ENCRYPTION_KEY` in `.env`, then:
 
 ```bash
 bun install
+bun run dev
+```
+
+Before submitting a change:
+
+```bash
 bun run typecheck
 bun test
 bun run i18n:check
@@ -39,19 +132,6 @@ bun run skills:check
 bun run build
 ```
 
-Run web and worker in development (requires `DATABASE_URL`, `S3_*`, `BETTER_AUTH_SECRET`, and `APP_ENCRYPTION_KEY` in `.env`):
+See the [architecture overview](docs/architecture.md) for how the project is organized.
 
-```bash
-bun run dev
-```
-
-## Documentation
-
-- [Architecture Blueprint](docs/architecture.md)
-- [Provider Capabilities & Limitations](docs/provider-capabilities.md)
-- [Self-Hosting & Infrastructure Guide](docs/self-hosting.md)
-- [Cloudflare Email Worker](integrations/cloudflare-email-worker/README.md)
-- [Amazon SES inbound CloudFormation stack](integrations/aws-ses-inbound/README.md)
-- [Development Agent Skills (TanStack Intent)](skills/)
-
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https%3A%2F%2Fgithub.com%2FNyrest%2FOpenAgentInbox%2Ftree%2Fmaster%2Fintegrations%2Fcloudflare-email-worker)
+</details>
