@@ -1,19 +1,11 @@
 import { createHash } from 'node:crypto'
-import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
 import { MachineRateLimiter } from '@openagentinbox/api-mcp/auth'
 import { STORAGE_CACHE_MAX_BYTES, STORAGE_CACHE_TTL_MS, type S3AttachmentStorage } from '@openagentinbox/storage'
 
-// Load the two hash-based providers from the pinned @unavatar/core package.
-// Its full factory also loads a native RE2 addon that crashes Bun on Windows.
-const require = createRequire(import.meta.url)
-const providerDir = join(dirname(require.resolve('@unavatar/core')), 'providers')
-type AvatarProviderFactory = (options: { constants: { AVATAR_SIZE: number } }) => (hash: string) => string | Promise<string>
-const avatarProviders = ['gravatar', 'libravatar'].map((name) => {
-  const createProvider: AvatarProviderFactory = require(join(providerDir, `${name}.js`))
-  return createProvider({ constants: { AVATAR_SIZE: 96 } })
-})
-const avatarOrigins = new Set(['https://gravatar.com', 'https://seccdn.libravatar.org'])
+const avatarProviders = [
+  { origin: 'https://gravatar.com', query: 'size=96&d=404' },
+  { origin: 'https://seccdn.libravatar.org', query: 's=96&d=404&gravatarproxy=n' },
+]
 const avatarTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'])
 const fallback = () => ({ src: null, expiresAt: Date.now() + 60_000 })
 const lookupLimit = new MachineRateLimiter({ limit: 120 })
@@ -70,12 +62,9 @@ export function createAvatarResolver(request: AvatarRequest = fetch) {
 
     let notFound = true
     // Send only the hash to fixed HTTPS origins and refuse redirects.
-    for (const provider of avatarProviders) {
+    for (const { origin, query } of avatarProviders) {
       try {
-        const url = new URL(await provider(hash))
-        if (!avatarOrigins.has(url.origin) || url.username || url.password || url.pathname !== `/avatar/${hash}`) {
-          throw new Error('Invalid avatar provider URL')
-        }
+        const url = new URL(`/avatar/${hash}?${query}`, origin)
         const response = await request(url, { redirect: 'error', signal: AbortSignal.timeout(2_500) })
         if (response.status === 404) {
           await response.body?.cancel()

@@ -33,20 +33,24 @@ test('avatar resolution sends only a hash, deduplicates concurrent lookups, and 
   expect(calls).toHaveLength(1)
   expect(calls[0]!.origin).toBe('https://gravatar.com')
   expect(calls[0]!.pathname).toMatch(/^\/avatar\/[a-f0-9]{64}$/)
+  expect(Object.fromEntries(calls[0]!.searchParams)).toEqual({ size: '96', d: '404' })
   expect(calls[0]!.href).not.toContain('example.com')
   expect([...entries.keys()]).toEqual([`avatars/${calls[0]!.pathname.split('/').at(-1)}`])
 })
 
 test('avatar resolution caches confirmed misses and retries temporary or invalid responses', async () => {
   const { cache, entries } = cacheFixture()
-  let calls = 0
-  const missing = createAvatarResolver(async () => {
-    calls++
+  const calls: URL[] = []
+  const missing = createAvatarResolver(async (url) => {
+    calls.push(url)
     return new Response(null, { status: 404 })
   })
   expect((await missing(cache, 'missing@example.com', 'test-user')).src).toBeNull()
   expect((await missing(cache, 'missing@example.com', 'test-user')).src).toBeNull()
-  expect(calls).toBe(2)
+  expect(calls).toHaveLength(2)
+  expect(calls[1]!.origin).toBe('https://seccdn.libravatar.org')
+  expect(calls[1]!.pathname).toBe(calls[0]!.pathname)
+  expect(Object.fromEntries(calls[1]!.searchParams)).toEqual({ s: '96', d: '404', gravatarproxy: 'n' })
   expect([...entries.keys()][0]).toStartWith('avatar-misses/')
 
   const unavailable = createAvatarResolver(async (url) => url.hostname === 'gravatar.com'

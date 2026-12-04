@@ -12,6 +12,9 @@ export default defineConfig({
     },
   },
   plugins: [tailwindcss(), tanstackStart(), viteReact()],
+  ssr: {
+    noExternal: ['@thesvg/react', 'lucide-react'],
+  },
   environments: {
     client: {
       build: {
