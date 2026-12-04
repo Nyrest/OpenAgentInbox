@@ -4,9 +4,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-30",
   "vars": {
-    "OAI_WEBHOOK_URL": "https://openagentinbox.invalid/webhooks/inbound/cloudflare/CONNECTION_ID",
-    "ALLOWED_RECIPIENT_DOMAINS": "",
-    "MAX_MESSAGE_BYTES": "26214400"
+    "OAI_WEBHOOK_URL": "https://openagentinbox.invalid/webhooks/inbound/cloudflare/CONNECTION_ID"
   },
   "secrets": { "required": ["OAI_WEBHOOK_SECRET"] }
 }

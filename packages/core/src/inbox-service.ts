@@ -147,6 +147,7 @@ export class InboxService {
     return this.db.transaction(async (tx) => {
       await this.lockOrganization(tx, organizationId);
       await this.authz.requireOrganization(actor, organizationId, managementRoles, "inboxes:manage", tx);
+      await this.applyDomainDefaults(tx, organizationId, settings);
       await this.validateAddress(tx, organizationId, settings.email, settings.domainId);
       await this.validateAssignments(tx, organizationId, settings);
       await this.reserveEmail(tx, organizationId, settings.email);
@@ -341,6 +342,29 @@ export class InboxService {
       eq(inboxAliases.organizationId, organizationId), eq(sql`lower(${inboxAliases.email})`, address),
     ));
     if (existing || alias) throw new ConflictError("Email address is already assigned");
+  }
+
+  /**
+   * A new address on a workspace domain uses the services linked to that domain unless the caller chose others.
+   * Polling mailboxes are skipped because one mailbox can only feed one inbox.
+   */
+  private async applyDomainDefaults(tx: Transaction, organizationId: string, settings: z.output<typeof createInboxSchema>) {
+    if (settings.inboundProviderId !== undefined && settings.outboundProviderId !== undefined && settings.domainId !== undefined) return;
+    const domainName = settings.email.slice(settings.email.lastIndexOf("@") + 1).toLowerCase();
+    const [domain] = await tx.select().from(domains)
+      .where(and(eq(domains.organizationId, organizationId), eq(sql`lower(${domains.name})`, domainName)));
+    if (!domain) return;
+    if (settings.domainId === undefined && domain.status === "verified") settings.domainId = domain.id;
+    const linked = async (providerId: string | null, direction: "inbound" | "outbound") => {
+      if (!providerId) return undefined;
+      const [provider] = await tx.select({ driver: providerConnections.driver }).from(providerConnections).where(and(
+        eq(providerConnections.id, providerId), eq(providerConnections.organizationId, organizationId),
+        eq(providerConnections.direction, direction), eq(providerConnections.enabled, true),
+      ));
+      return provider && !(direction === "inbound" && (provider.driver === "imap" || provider.driver === "pop3")) ? providerId : undefined;
+    };
+    if (settings.inboundProviderId === undefined) settings.inboundProviderId = await linked(domain.inboundProviderId, "inbound");
+    if (settings.outboundProviderId === undefined) settings.outboundProviderId = await linked(domain.outboundProviderId, "outbound");
   }
 
   private async validateAddress(tx: Transaction, organizationId: string, address: string, domainId?: string | null) {

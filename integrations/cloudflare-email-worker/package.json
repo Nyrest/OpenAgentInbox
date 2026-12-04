@@ -19,9 +19,7 @@
   "cloudflare": {
     "bindings": {
       "OAI_WEBHOOK_URL": { "description": "Paste the HTTPS webhook URL from your OpenAgentInbox Cloudflare inbound connection." },
-      "OAI_WEBHOOK_SECRET": { "description": "Use the same secret of at least 32 bytes as your OpenAgentInbox Cloudflare inbound connection." },
-      "ALLOWED_RECIPIENT_DOMAINS": { "description": "Optional comma-separated list of exact recipient domains." },
-      "MAX_MESSAGE_BYTES": { "description": "Maximum raw MIME message size in bytes, up to 26214400." }
+      "OAI_WEBHOOK_SECRET": { "description": "Use the same secret of at least 32 bytes as your OpenAgentInbox Cloudflare inbound connection." }
     }
   }
 }

@@ -10,8 +10,12 @@ import { createSesInbound, createSesOutbound, sesInboundCapabilities, sesOutboun
 export * from "./contracts";
 export { ProviderError, WebhookVerificationError, type ProviderFetch, type ProviderOptions } from "./common";
 export { type SesOptions } from "./ses";
-export { cloudflareEmailWorkerDeployment, generateCloudflareEmailWorker } from "./cloudflare";
+export { generateCloudflareEmailWorker } from "./cloudflare";
 export * from "./cloudflare-dns";
+export * from "./cloudflare-setup";
+export * from "./aws-setup";
+export * from "./dns-hosts";
+export * from "./resend-domains";
 
 export function createInboundProvider(driver: InboundDriver, fields: ProviderFields, options?: SesOptions): InboundProvider {
   switch (driver) {

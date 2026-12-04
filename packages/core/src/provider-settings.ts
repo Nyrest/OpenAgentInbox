@@ -55,7 +55,19 @@ export const providerDriverSettings: Record<SetupStep, { selector: string; drive
     drivers: {
       imap: { fields: { ...mailbox("IMAP").fields, mailbox: field("IMAP_MAILBOX", identifier, false) } },
       pop3: mailbox("POP3"),
-      cloudflare: { fields: { webhookSecret: credential("CLOUDFLARE_INBOUND_WEBHOOK_SECRET") } },
+      cloudflare: {
+        fields: {
+          webhookSecret: credential("CLOUDFLARE_INBOUND_WEBHOOK_SECRET"),
+          // Filled in by guided setup so the Worker and routing can be repaired with one click.
+          apiToken: credential("CLOUDFLARE_INBOUND_API_TOKEN", false),
+          accountId: field("CLOUDFLARE_INBOUND_ACCOUNT_ID", identifier, false),
+          zoneId: field("CLOUDFLARE_INBOUND_ZONE_ID", identifier, false),
+          domain: field("CLOUDFLARE_INBOUND_DOMAIN", identifier, false),
+          workerName: field("CLOUDFLARE_INBOUND_WORKER_NAME", identifier, false),
+          routing: field("CLOUDFLARE_INBOUND_ROUTING", z.enum(["all", "addresses"]), false),
+        },
+        inferFrom: ["webhookSecret"],
+      },
       resend: {
         fields: { apiKey: credential("RESEND_API_KEY"), webhookSecret: credential("RESEND_INBOUND_WEBHOOK_SECRET") },
       },
@@ -64,6 +76,7 @@ export const providerDriverSettings: Record<SetupStep, { selector: string; drive
           ...awsFields, topicArn: field("SES_INBOUND_TOPIC_ARN"),
           bucket: field("SES_INBOUND_BUCKET", identifier, false),
           objectPrefix: field("SES_INBOUND_OBJECT_PREFIX", identifier, false),
+          domain: field("SES_INBOUND_DOMAIN", identifier, false),
         },
         paired: ["accessKeyId", "secretAccessKey"],
         inferFrom: ["topicArn", "bucket"],
@@ -100,6 +113,7 @@ export const providerDriverSettings: Record<SetupStep, { selector: string; drive
           ...awsFields, configurationSet: field("SES_CONFIGURATION_SET", identifier, false),
           topicArn: field("SES_OUTBOUND_TOPIC_ARN", identifier, false),
           format: field("SES_OUTBOUND_FORMAT", z.enum(["raw", "formatted"]), false),
+          domain: field("SES_OUTBOUND_DOMAIN", identifier, false),
         },
         paired: ["accessKeyId", "secretAccessKey"],
         inferFrom: ["configurationSet", "topicArn", "accessKeyId", "secretAccessKey"],

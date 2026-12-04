@@ -1,6 +1,6 @@
 import {
-  AttachmentService, AuthzService, ConfigService, DomainService, DraftService, InboxFilterService, InboxService, MessageService,
-  EventService, LabelService, MetricsService, OrganizationService, ProviderIngressService, ProviderService,
+  AttachmentService, AuthzService, ConfigService, DomainService, DomainSetupService, DraftService, InboxFilterService, InboxService, MessageService,
+  EventService, LabelService, MetricsService, OrganizationService, ProviderIngressService, ProviderService, ProviderSetupService,
   SearchService, UserPreferenceService,
 } from '@openagentinbox/core'
 import { bootstrapInitialAdmin, createDbClient, runMigrations, type DbClient } from '@openagentinbox/db'
@@ -47,6 +47,11 @@ async function startWebRuntime({ eventResolver, dbClient }: WebRuntimeOptions = 
       },
     })
     await config.initialize()
+    const domains = new DomainService(db, authz, { cloudflare })
+    const domainSetup = new DomainSetupService(db, authz, providers, domains, {
+      confirmationSecret: auth.options.secret!,
+      serverCloudflareToken: process.env.CLOUDFLARE_DNS_API_TOKEN || undefined,
+    })
     return {
       ...connection,
       auth,
@@ -55,7 +60,8 @@ async function startWebRuntime({ eventResolver, dbClient }: WebRuntimeOptions = 
       organizations: new OrganizationService(db, authz),
       preferences: new UserPreferenceService(db),
       providers,
-      domains: new DomainService(db, authz, { cloudflare }),
+      domains,
+      domainSetup,
       inboxes: new InboxService(db, authz),
       inboxFilters: new InboxFilterService(db, authz),
       labels: new LabelService(db, authz),
@@ -66,6 +72,10 @@ async function startWebRuntime({ eventResolver, dbClient }: WebRuntimeOptions = 
       events: new EventService(db, authz, { resolveHostname: eventResolver }),
       search: new SearchService(db, authz),
       providerIngress: new ProviderIngressService(db, storage, providers, messages),
+      providerSetup: new ProviderSetupService(db, authz, providers, {
+        publicOrigin: () => config.publicOrigin(String(auth.options.baseURL)),
+        onDomainReady: (actor, organizationId, input) => domainSetup.registerFromProvider(actor, organizationId, input),
+      }),
       storage,
     }
   } catch (error) {

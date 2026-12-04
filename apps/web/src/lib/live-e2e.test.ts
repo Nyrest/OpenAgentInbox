@@ -169,6 +169,13 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
     cleanup.push(() => app.stop())
     await app.waitUntilListening()
 
+    const clientAssets = await readdir(join(repo, 'apps/web/dist/client/assets'))
+    const sesTemplateFile = clientAssets.find((file) => /^template-.+\.yaml$/.test(file))
+    if (!sesTemplateFile) throw new Error('Missing SES CloudFormation template download')
+    const sesTemplate = await realFetch(new URL(`/assets/${sesTemplateFile}`, origin))
+    expect(sesTemplate.status).toBe(200)
+    expect(await sesTemplate.text()).toBe(await Bun.file(join(repo, 'integrations/aws-ses-inbound/template.yaml')).text())
+
     const json = async <T>(path: string, schema: z.ZodType<T>, status = 200, init?: RequestInit): Promise<T> => {
       const response = await realFetch(origin + path, init)
       expect(response.status).toBe(status)
@@ -208,6 +215,13 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
     const organizations = await json('/api/auth/organization/list', z.array(identified.extend({ slug: z.string() })), 200, { headers: { cookie } })
     const organizationId = id.parse(organizations.find(({ slug }) => slug === 'default')?.id)
     const action = await serverFunctionClient(origin, cookie)
+    const aiSettings = await realFetch(`${origin}/settings?tab=ai`, { headers: { cookie } })
+    expect(aiSettings.status).toBe(200)
+    const aiSettingsHtml = await aiSettings.text()
+    expect(aiSettingsHtml).toContain('AI Features')
+    expect(aiSettingsHtml).toContain('value="text-embedding-3-small"')
+    expect(aiSettingsHtml).toContain('value="cohere/rerank-v3.5"')
+    expect(await action('search', 'listAIProviders', undefined, z.array(z.unknown()), 'GET')).toEqual([])
     const systemSettings = z.object({ enhancedAvatar: z.boolean() })
     const readSystemSettings = () => action('system-settings', 'getSystemSettings', undefined, systemSettings, 'GET')
     const updateSystemSettings = (enabled: boolean) =>

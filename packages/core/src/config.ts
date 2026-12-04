@@ -27,8 +27,26 @@ type SetupReader = Pick<Db, "select">;
 const platformId = "platform";
 const settingsKeys = SETUP_STEPS.map(settingsKey);
 const enhancedAvatarKey = "system.enhancedAvatar";
+const publicUrlKey = "system.publicUrl";
 
-export const systemSettingsSchema = z.strictObject({ enhancedAvatar: z.boolean() });
+const publicUrlSchema = z.string().trim().max(2048).transform((value, context) => {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password && !url.search && !url.hash
+      && (url.pathname === "/" || url.pathname === "")) return url.origin;
+  } catch {
+    // Reported below.
+  }
+  context.addIssue({ code: "custom", message: "Enter an address like https://mail.example.com" });
+  return z.NEVER;
+});
+
+export const systemSettingsSchema = z.strictObject({
+  enhancedAvatar: z.boolean().optional(),
+  /** Public address providers use to deliver mail and events. Empty clears it. */
+  publicUrl: publicUrlSchema.nullable().optional(),
+});
 
 function settingsKey(step: SetupStep): string {
   return `setup.${step}`;
@@ -84,21 +102,49 @@ export class ConfigService {
     return this.readSetup(this.db, await this.setupOrganization(this.db, actor));
   }
 
-  async getSystemSettings(): Promise<z.infer<typeof systemSettingsSchema>> {
-    const [setting] = await this.db.select({ value: platformSettings.value }).from(platformSettings)
-      .where(eq(platformSettings.key, enhancedAvatarKey));
-    return systemSettingsSchema.parse({ enhancedAvatar: setting ? setting.value : true });
+  async getSystemSettings() {
+    const rows = await this.db.select({ key: platformSettings.key, value: platformSettings.value }).from(platformSettings)
+      .where(inArray(platformSettings.key, [enhancedAvatarKey, publicUrlKey]));
+    const stored = Object.fromEntries(rows.map((row) => [row.key, row.value]));
+    const envPublicUrl = this.env.PUBLIC_URL?.trim() || null;
+    return {
+      enhancedAvatar: typeof stored[enhancedAvatarKey] === "boolean" ? stored[enhancedAvatarKey] : true,
+      publicUrl: envPublicUrl ?? (typeof stored[publicUrlKey] === "string" ? stored[publicUrlKey] : null),
+      publicUrlLocked: envPublicUrl !== null,
+    };
   }
 
-  async updateSystemSettings(actor: ActorContext, input: z.infer<typeof systemSettingsSchema>) {
+  /** The origin vendors use to reach this server: PUBLIC_URL, then the saved setting, then the sign-in origin. */
+  async publicOrigin(fallback: string): Promise<string> {
+    const { publicUrl } = await this.getSystemSettings();
+    try {
+      return new URL(publicUrl ?? fallback).origin;
+    } catch {
+      return new URL(fallback).origin;
+    }
+  }
+
+  async updateSystemSettings(actor: ActorContext, input: z.input<typeof systemSettingsSchema>) {
     await this.authz.requirePlatformAdmin(actor);
     const parsed = systemSettingsSchema.safeParse(input);
-    if (!parsed.success) throw new ValidationError("Invalid system settings");
-    const value = parsed.data.enhancedAvatar;
+    if (!parsed.success) throw new ValidationError(parsed.error.issues[0]?.message ?? "Invalid system settings");
     const updatedAt = new Date();
-    await this.db.insert(platformSettings).values({ key: enhancedAvatarKey, value, updatedAt })
-      .onConflictDoUpdate({ target: platformSettings.key, set: { value, updatedAt } });
-    return parsed.data;
+    if (parsed.data.enhancedAvatar !== undefined) {
+      const value = parsed.data.enhancedAvatar;
+      await this.db.insert(platformSettings).values({ key: enhancedAvatarKey, value, updatedAt })
+        .onConflictDoUpdate({ target: platformSettings.key, set: { value, updatedAt } });
+    }
+    if (parsed.data.publicUrl !== undefined) {
+      if (this.env.PUBLIC_URL?.trim()) throw new ValidationError("The public address is set by the server environment");
+      if (parsed.data.publicUrl === null) {
+        await this.db.delete(platformSettings).where(eq(platformSettings.key, publicUrlKey));
+      } else {
+        const value = parsed.data.publicUrl;
+        await this.db.insert(platformSettings).values({ key: publicUrlKey, value, updatedAt })
+          .onConflictDoUpdate({ target: platformSettings.key, set: { value, updatedAt } });
+      }
+    }
+    return this.getSystemSettings();
   }
 
   /** Startup runs after migrations and administrator bootstrap in both runtime processes. */
@@ -235,7 +281,7 @@ export class ConfigService {
   }
 
   private decode(value: typeof platformSettings.$inferSelect.value): ProviderSettingsInput {
-    if (typeof value === "boolean") throw new ValidationError("Invalid stored provider configuration");
+    if (typeof value !== "object") throw new ValidationError("Invalid stored provider configuration");
     return parseConfig(JSON.parse(decryptSecret(value.encrypted, this.env.APP_ENCRYPTION_KEY)));
   }
 

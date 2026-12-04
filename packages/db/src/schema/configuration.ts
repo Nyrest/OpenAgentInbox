@@ -5,7 +5,7 @@ import { createdAt, entityId, time, updatedAt, type JsonObject } from "./common"
 
 export const platformSettings = pgTable("platform_settings", {
   key: text("key").primaryKey(),
-  value: jsonb("value").$type<{ encrypted: string } | boolean>().notNull(),
+  value: jsonb("value").$type<{ encrypted: string } | boolean | string>().notNull(),
   updatedAt: updatedAt(),
 }, (table) => [
   check("platform_settings_allowed_key", sql`upper(${table.key}) <> 'DATABASE_URL' and left(upper(${table.key}), 3) <> 'S3_'`),
@@ -50,6 +50,11 @@ export const domains = pgTable("domains", {
   name: text("name").notNull(),
   status: domainStatus("status").notNull().default("pending"),
   cloudflareZoneId: text("cloudflare_zone_id"),
+  /** Provider connections this domain receives and sends with. Stale IDs are treated as unlinked. */
+  inboundProviderId: text("inbound_provider_id"),
+  outboundProviderId: text("outbound_provider_id"),
+  /** Encrypted DNS API credentials the user connected for one-click record setup. Never returned to clients. */
+  dnsCredentials: jsonb("dns_credentials").$type<{ encrypted: string }>(),
   lastVerifiedAt: time("last_verified_at"),
   createdAt: createdAt(),
   updatedAt: updatedAt(),

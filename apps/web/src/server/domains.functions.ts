@@ -8,9 +8,43 @@ const organization = z.strictObject({ organizationId: id })
 const domain = organization.extend({ domainId: id })
 const dns = domain.extend({ records: domainDnsRecordsInputSchema })
 
+const domainInput = domain.extend({ input: z.unknown().optional() })
+
 export const listDomains = createServerFn().validator(organization).handler(async ({ data }) => {
   const { actor, domains } = await requireWebSession()
   return domains.list(actor, data.organizationId)
+})
+
+/** Domains with their linked services and record progress, for the Domains page. */
+export const listDomainSummaries = createServerFn().validator(organization).handler(async ({ data }) => {
+  const { actor, domainSetup } = await requireWebSession()
+  return domainSetup.summaries(actor, data.organizationId)
+})
+
+/** Prepares the linked services and checks every record in live DNS. */
+export const checkDomainSetup = createServerFn({ method: 'POST' }).validator(domain).handler(async ({ data }) => {
+  const { actor, domainSetup } = await requireWebSession()
+  return domainSetup.check(actor, data.organizationId, data.domainId)
+})
+
+export const linkDomainServices = createServerFn({ method: 'POST' }).validator(domainInput).handler(async ({ data }) => {
+  const { actor, domainSetup } = await requireWebSession()
+  return domainSetup.link(actor, data.organizationId, data.domainId, data.input)
+})
+
+export const connectDomainCloudflare = createServerFn({ method: 'POST' }).validator(domainInput).handler(async ({ data }) => {
+  const { actor, domainSetup } = await requireWebSession()
+  return domainSetup.connectCloudflare(actor, data.organizationId, data.domainId, data.input)
+})
+
+export const disconnectDomainDns = createServerFn({ method: 'POST' }).validator(domain).handler(async ({ data }) => {
+  const { actor, domainSetup } = await requireWebSession()
+  return domainSetup.disconnectDns(actor, data.organizationId, data.domainId)
+})
+
+export const autoConfigureDomain = createServerFn({ method: 'POST' }).validator(domainInput).handler(async ({ data }) => {
+  const { actor, domainSetup } = await requireWebSession()
+  return domainSetup.autoConfigure(actor, data.organizationId, data.domainId, data.input ?? {})
 })
 
 export const getDomain = createServerFn().validator(domain).handler(async ({ data }) => {

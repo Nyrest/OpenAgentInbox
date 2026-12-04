@@ -53,3 +53,5 @@ bun run dev
 - [Cloudflare Email Worker](integrations/cloudflare-email-worker/README.md)
 - [Amazon SES inbound CloudFormation stack](integrations/aws-ses-inbound/README.md)
 - [Development Agent Skills (TanStack Intent)](skills/)
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https%3A%2F%2Fgithub.com%2FNyrest%2FOpenAgentInbox%2Ftree%2Fmaster%2Fintegrations%2Fcloudflare-email-worker)

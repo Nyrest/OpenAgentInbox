@@ -1,9 +1,13 @@
+import AiStudioGoogle from '@thesvg/react/ai-studio-google'
 import AwsAmazonSimpleEmailService from '@thesvg/react/aws-amazon-simple-email-service'
 import Cloudflare from '@thesvg/react/cloudflare'
 import Cohere from '@thesvg/react/cohere'
 import JinaAi from '@thesvg/react/jina-ai'
 import Openai from '@thesvg/react/openai'
+import Openrouter from '@thesvg/react/openrouter'
 import Resend from '@thesvg/react/resend'
+import Vercel from '@thesvg/react/vercel'
+import WorkersaiCloudflare from '@thesvg/react/workersai-cloudflare'
 import {
   Cpu,
   Download,
@@ -80,6 +84,14 @@ function renderProviderMark(driver: string, glyph: string) {
   switch (driver) {
     case 'cloudflare':
       return <Cloudflare aria-hidden="true" className={glyph} variant="default" />
+    case 'cloudflare-workers-ai':
+      return <WorkersaiCloudflare aria-hidden="true" className={glyph} variant="mono" />
+    case 'google-ai-studio':
+      return <AiStudioGoogle aria-hidden="true" className={glyph} variant="mono" />
+    case 'openrouter':
+      return <Openrouter aria-hidden="true" className={glyph} variant="mono" />
+    case 'vercel-ai-gateway':
+      return <Vercel aria-hidden="true" className={glyph} variant="mono" />
     case 'resend':
       return (
         <>
@@ -94,6 +106,7 @@ function renderProviderMark(driver: string, glyph: string) {
       return <Cohere aria-hidden="true" className={glyph} variant="default" />
     case 'jina':
       return <JinaAi aria-hidden="true" className={glyph} variant="default" />
+    case 'openai':
     case 'openai-compatible':
       return (
         <>

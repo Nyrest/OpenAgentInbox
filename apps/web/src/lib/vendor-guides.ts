@@ -59,7 +59,7 @@ export const VERIFIED_VENDOR_LINKS: Record<GuideKey, { dashboardUrl?: string; do
   },
   sesInbound: {
     dashboardUrl: 'https://console.aws.amazon.com/ses/',
-    docsUrl: 'https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-s3.html',
+    docsUrl: 'https://github.com/Nyrest/OpenAgentInbox/tree/master/integrations/aws-ses-inbound',
   },
   sesOutbound: {
     dashboardUrl: 'https://console.aws.amazon.com/ses/',

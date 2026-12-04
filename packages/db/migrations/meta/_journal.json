@@ -92,6 +92,13 @@
       "when": 1796307600000,
       "tag": "0012_catch_all_inbox",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796307700000,
+      "tag": "0013_domain_services",
+      "breakpoints": true
     }
   ]
 }

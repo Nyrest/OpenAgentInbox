@@ -2,6 +2,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  Download,
   ExternalLink,
   HelpCircle,
   Sparkles,
@@ -16,6 +17,7 @@ import { Button } from './ui/button'
 import { Card } from './ui/card'
 import { cn } from '@/lib/utils'
 import { VERIFIED_VENDOR_LINKS, type GuideKey } from '@/lib/vendor-guides'
+import sesInboundTemplateUrl from '../../../../integrations/aws-ses-inbound/template.yaml?url'
 
 function driverForGuide(guideKey: GuideKey): string {
   switch (guideKey) {
@@ -160,6 +162,22 @@ export function ProviderGuidePanel({
               </a>
             </Button>
           )}
+        </div>
+      )}
+      {guideKey === 'sesInbound' && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" asChild>
+            <a href="https://console.aws.amazon.com/cloudformation/home" target="_blank" rel="noreferrer">
+              <span>AWS CloudFormation</span>
+              <ExternalLink className="size-3.5 opacity-70" />
+            </a>
+          </Button>
+          <Button variant="outline" size="sm" asChild>
+            <a href={sesInboundTemplateUrl} download="openagentinbox-ses-inbound.yaml">
+              <Download className="size-3.5" />
+              <span>{t('inbox.downloadAttachment')}</span>
+            </a>
+          </Button>
         </div>
       )}
     </div>

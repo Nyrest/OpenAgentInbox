@@ -5,8 +5,14 @@ import { pinnedHttpRequest } from "@openagentinbox/shared/pinned-http";
 import { assertSafeExternalUrl, type HostResolver } from "@openagentinbox/shared/ssrf";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
+import { discoverAIProviderModels } from "./ai-provider-catalog";
+import { requestEmbeddings, requestRerank } from "./ai-provider-inference";
+import { AI_PROVIDER_PRESETS, resolveAIProviderEndpoint } from "./ai-provider-presets";
 import type { AuthzService } from "./authz";
-import { aiProviderInputSchema, parseSearchInput, type AIProviderInput } from "./search-input";
+import {
+  aiModelSelectionSchema, aiProviderCatalogInputSchema, aiProviderInputSchema, parseSearchInput,
+  type AIModelSelection, type AIProviderCatalogInput, type AIProviderInput,
+} from "./search-input";
 
 type ProviderRow = typeof aiProviderConfigs.$inferSelect;
 type ProviderReader = Pick<Db, "select">;
@@ -24,9 +30,7 @@ export type SearchServiceOptions = {
   resolveHostname?: HostResolver;
 };
 
-const weights = z.array(z.number()).min(1).max(4096);
-const embeddingResponse = z.object({ data: z.array(z.object({ index: z.number().int().nonnegative(), embedding: weights })) });
-const rerankResponse = z.object({ results: z.array(z.object({ index: z.number().int().nonnegative(), relevance_score: z.number() })) });
+const connectionTestInput = ["OpenAgentInbox model connection test"];
 
 function publicProvider(row: ProviderRow, effective?: AIModel, lockedFields: LockedField[] = []) {
   return {
@@ -91,6 +95,44 @@ export class AIProviderSettings {
     });
   }
 
+  async discoverModels(actor: ActorContext, input: AIProviderCatalogInput, signal?: AbortSignal) {
+    await this.authz.requirePlatformAdmin(actor);
+    input = parseSearchInput(aiProviderCatalogInputSchema, input);
+    let apiKey = input.apiKey;
+    if (apiKey === undefined && AI_PROVIDER_PRESETS[input.provider].discoveryAuth !== "none") {
+      const existing = await this.slot(this.db, input.kind);
+      const { driver, endpoint } = this.selectionDestination(input, existing);
+      const overrides = this.environment(input.kind, driver);
+      if (overrides.endpoint === endpoint && (overrides.driver ?? driver) === driver) apiKey = overrides.apiKey;
+      if (apiKey === undefined && existing) {
+        const { model } = this.effectiveModel(this.readModel(existing));
+        if (model.driver === driver && model.endpoint === endpoint) apiKey = model.apiKey ?? undefined;
+      }
+    }
+    return discoverAIProviderModels({ ...input, apiKey }, {
+      request: this.request, resolveHostname: this.options.resolveHostname, signal,
+    });
+  }
+
+  async saveSelection(actor: ActorContext, input: AIModelSelection) {
+    await this.authz.requirePlatformAdmin(actor);
+    const { draft } = await this.prepareSelection(input);
+    return this.save(actor, draft);
+  }
+
+  async testSelection(actor: ActorContext, input: AIModelSelection): ReturnType<AIProviderSettings["test"]> {
+    await this.authz.requirePlatformAdmin(actor);
+    try {
+      const { draft, detectedDimensions } = await this.prepareSelection(input);
+      return detectedDimensions === undefined
+        ? await this.test(actor, draft)
+        : { status: "passed", dimensions: detectedDimensions };
+    } catch (error) {
+      if (error instanceof SsrfBlockedError) throw error;
+      return { status: "failed" };
+    }
+  }
+
   async save(actor: ActorContext, input: AIProviderInput) {
     await this.authz.requirePlatformAdmin(actor);
     const data = parseSearchInput(aiProviderInputSchema, input);
@@ -112,12 +154,9 @@ export class AIProviderSettings {
     };
     if (kind === "reranker") return parseSearchInput(aiProviderInputSchema, model);
     if (fields.dimensions) return parseSearchInput(aiProviderInputSchema, { ...model, dimensions: Number(fields.dimensions) });
-    const probe = parseSearchInput(aiProviderInputSchema, { ...model, dimensions: 1 });
+    const probe = parseSearchInput(aiProviderInputSchema.options[0], { ...model, dimensions: 1 });
     if (probe.apiKey && !probe.endpoint.startsWith("https:")) throw new ValidationError("AI credentials require HTTPS");
-    const response = embeddingResponse.parse(await this.post(probe, { model: probe.model, input: ["OpenAgentInbox model connection test"] }));
-    const [result] = response.data;
-    if (response.data.length !== 1 || result?.index !== 0) throw new ValidationError("Embedding dimensions could not be detected");
-    return parseSearchInput(aiProviderInputSchema, { ...model, dimensions: result.embedding.length });
+    return parseSearchInput(aiProviderInputSchema, { ...model, dimensions: await this.detectDimensions(probe) });
   }
 
   /** The caller holds the setup transaction and has already authorized the settings change. */
@@ -132,7 +171,7 @@ export class AIProviderSettings {
 
   async testSetup(model: AIModel): Promise<void> {
     if (model.apiKey && !model.endpoint.startsWith("https:")) throw new ValidationError("AI credentials require HTTPS");
-    if (model.kind === "embedding") await this.embed(model, ["OpenAgentInbox model connection test"]);
+    if (model.kind === "embedding") await this.embed(model, connectionTestInput);
     else await this.rerank(model, "connection test", ["connection test", "unrelated"]);
   }
 
@@ -156,7 +195,7 @@ export class AIProviderSettings {
     const { model } = this.effectiveModel(stored);
     try {
       if (model.kind === "embedding") {
-        const [embedding] = await this.embed(model, ["OpenAgentInbox model connection test"]);
+        const [embedding] = await this.embed(model, connectionTestInput);
         return { status: "passed", dimensions: embedding?.length };
       }
       await this.rerank(model, "connection test", ["connection test", "unrelated"]);
@@ -189,31 +228,16 @@ export class AIProviderSettings {
   }
 
   async embed(model: EmbeddingModel, inputs: string[], signal?: AbortSignal): Promise<number[][]> {
-    const response = embeddingResponse.parse(await this.post(model, {
-      model: model.model, input: inputs, encoding_format: "float", dimensions: model.dimensions,
-    }, signal));
-    if (response.data.length !== inputs.length) throw new Error("Embedding model returned an unexpected result count");
-    const ordered = response.data.slice().sort((a, b) => a.index - b.index);
-    if (ordered.some(({ index, embedding }, position) => index !== position || embedding.length !== model.dimensions)) {
-      throw new Error("Embedding model returned unexpected dimensions or indices");
-    }
-    return ordered.map(({ embedding }) => normalizeVector(embedding));
+    return (await requestEmbeddings(model, inputs, this.post, signal)).map(normalizeVector);
   }
 
   async rerank(model: RerankingModel, query: string, documents: string[], signal?: AbortSignal) {
-    const response = rerankResponse.parse(await this.post(model, {
-      model: model.model, query, documents, top_n: documents.length,
-      ...(model.driver === "jina" ? { return_documents: false } : {}),
-    }, signal));
-    const entries = response.results;
-    if (!entries.length || entries.length > documents.length
-      || new Set(entries.map(({ index }) => index)).size !== entries.length
-      || entries.some(({ index }) => index >= documents.length)) throw new Error("Reranker returned invalid document indices");
-    return entries.slice().sort((a, b) => b.relevance_score - a.relevance_score || a.index - b.index);
+    return requestRerank(model, query, documents, this.post, signal);
   }
 
-  private async post(model: { endpoint: string; apiKey?: string | null }, data: object, signal?: AbortSignal) {
-    const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json" };
+  private post = async (model: { endpoint: string; apiKey?: string | null }, data: object, signal?: AbortSignal,
+    extraHeaders?: Record<string, string>) => {
+    const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json", ...extraHeaders };
     if (model.apiKey) headers.Authorization = `Bearer ${model.apiKey}`;
     const response = await this.request(model.endpoint, {
       method: "POST", headers, body: JSON.stringify(data), signal, resolveHostname: this.options.resolveHostname,
@@ -221,6 +245,49 @@ export class AIProviderSettings {
     });
     if (!response.ok) throw new Error("AI model request failed");
     return response.json() as Promise<unknown>;
+  };
+
+  private selectionDestination(input: Omit<AIProviderCatalogInput, "apiKey">, existing?: ProviderRow) {
+    const driver = input.provider === "custom"
+      ? input.kind === "embedding" ? "openai-compatible" : input.customDriver ?? "openai-compatible"
+      : input.provider;
+    const preserveEndpoint = input.provider === "custom" && input.baseUrl && existing &&
+      existing.driver === driver && existing.endpoint === input.baseUrl;
+    const endpoint = preserveEndpoint ? existing.endpoint
+      : resolveAIProviderEndpoint(input.kind, input.provider, input.baseUrl, input.customDriver);
+    return { driver, endpoint };
+  }
+
+  private selectionDraft(kind: AIModel["kind"], driver: string, endpoint: string,
+    fields: { model: string; apiKey?: string; dimensions: number }) {
+    const { dimensions, model, apiKey } = fields;
+    return parseSearchInput(aiProviderInputSchema, {
+      model, apiKey, kind, driver, endpoint, ...(kind === "embedding" ? { dimensions } : {}),
+    });
+  }
+
+  private async prepareSelection(input: AIModelSelection): Promise<{ draft: AIModel; detectedDimensions?: number }> {
+    const data = parseSearchInput(aiModelSelectionSchema, input);
+    const existing = await this.slot(this.db, data.kind);
+    const { driver, endpoint } = this.selectionDestination(data, existing);
+    const dimensions = data.dimensions ?? this.environment(data.kind, driver).dimensions;
+    const draft = this.selectionDraft(data.kind, driver, endpoint, { ...data, dimensions: dimensions ?? 1 });
+    const stored = this.preserveLockedFields(draft, existing);
+    const { model } = this.effectiveModel(this.resolveModel(stored, existing).model);
+    if (AI_PROVIDER_PRESETS[data.provider].requiresApiKey && !model.apiKey) {
+      throw new ValidationError("An API key is required for this AI provider");
+    }
+    if (draft.kind === "embedding" && model.kind === "embedding" && dimensions === undefined) {
+      const detectedDimensions = await this.detectDimensions(model);
+      return { draft: { ...draft, dimensions: detectedDimensions }, detectedDimensions };
+    }
+    return { draft };
+  }
+
+  private async detectDimensions(model: EmbeddingModel) {
+    const [values] = await requestEmbeddings({ ...model, dimensions: undefined }, connectionTestInput, this.post);
+    if (!values) throw new ValidationError("Embedding dimensions could not be detected");
+    return normalizeVector(values).length;
   }
 
   private async slot(db: ProviderReader, kind: AIModel["kind"]) {

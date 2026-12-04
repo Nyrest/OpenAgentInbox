@@ -159,29 +159,3 @@ export default {
 };
 `;
 }
-
-export function cloudflareEmailWorkerDeployment({ endpoint }: { endpoint: string }) {
-  const source = generateCloudflareEmailWorker({ endpoint });
-  const webhookUrl = new URL(endpoint).href;
-  const wranglerConfig = JSON.stringify({
-    $schema: "node_modules/wrangler/config-schema.json",
-    name: "openagentinbox-email-worker",
-    main: "src/index.ts",
-    compatibility_date: "2026-11-30",
-    vars: {
-      OAI_WEBHOOK_URL: webhookUrl,
-      ALLOWED_RECIPIENT_DOMAINS: "",
-      MAX_MESSAGE_BYTES: String(cfMaxBytes),
-    },
-    secrets: { required: ["OAI_WEBHOOK_SECRET"] },
-  }, null, 2);
-  const quotedUrl = `'${webhookUrl.replaceAll("'", "'\"'\"'")}'`;
-  const cliCommands = [
-    "cd integrations/cloudflare-email-worker",
-    "npm ci",
-    `npm run configure -- ${quotedUrl}`,
-    "npx wrangler secret put OAI_WEBHOOK_SECRET",
-    "npx wrangler deploy",
-  ].join("\n");
-  return { endpoint: webhookUrl, source, wranglerConfig, cliCommands };
-}

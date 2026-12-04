@@ -1,5 +1,6 @@
-import { aiProviderInputSchema, inboxMessageSearchSchema, searchQuerySchema } from '@openagentinbox/core'
+import { aiModelSelectionSchema, aiProviderCatalogInputSchema, inboxMessageSearchSchema, searchQuerySchema } from '@openagentinbox/core'
 import { createServerFn } from '@tanstack/react-start'
+import { getRequest } from '@tanstack/react-start/server'
 import { z } from 'zod'
 import { requireWebSession } from './session.server'
 
@@ -20,14 +21,19 @@ export const listAIProviders = createServerFn().handler(async () => {
   return search.listAIProviders(actor)
 })
 
-export const saveAIProvider = createServerFn({ method: 'POST' }).validator(aiProviderInputSchema).handler(async ({ data }) => {
+export const discoverAIModels = createServerFn({ method: 'POST' }).validator(aiProviderCatalogInputSchema).handler(async ({ data }) => {
   const { actor, search } = await requireWebSession()
-  return search.saveAIProvider(actor, data)
+  return search.discoverAIModels(actor, data, getRequest().signal)
 })
 
-export const testAIProvider = createServerFn({ method: 'POST' }).validator(aiProviderInputSchema).handler(async ({ data }) => {
+export const saveAIModel = createServerFn({ method: 'POST' }).validator(aiModelSelectionSchema).handler(async ({ data }) => {
   const { actor, search } = await requireWebSession()
-  return search.testAIProvider(actor, data)
+  return search.saveAIModel(actor, data)
+})
+
+export const testAIModel = createServerFn({ method: 'POST' }).validator(aiModelSelectionSchema).handler(async ({ data }) => {
+  const { actor, search } = await requireWebSession()
+  return search.testAIModel(actor, data)
 })
 
 export const removeAIProvider = createServerFn({ method: 'POST' })

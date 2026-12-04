@@ -11,7 +11,10 @@ import { inboxMessageSearchSchema, type InboxFilterCriteria, type InboxFolder } 
 import { inboxMessagePredicate, outboundRecipientPreview, withRecipientPreview } from "./inbox-message-scope";
 import { visibleInboxPredicate } from "./inbox-service";
 import { enqueueSearchBackfill, processSearchIndex, SEARCH_INDEX_JOB } from "./search-index";
-import { parseSearchInput, searchQuerySchema, searchResultSchema, type AIProviderInput, type SearchInput, type SearchResult } from "./search-input";
+import {
+  parseSearchInput, searchQuerySchema, searchResultSchema,
+  type AIModelSelection, type AIProviderCatalogInput, type AIProviderInput, type SearchInput, type SearchResult,
+} from "./search-input";
 
 type Query = z.output<typeof searchQuerySchema> & { folder?: InboxFolder; criteria?: InboxFilterCriteria };
 type SearchHit = SearchResult["items"][number];
@@ -222,6 +225,18 @@ export class SearchService {
 
   listAIProviders(actor: ActorContext) {
     return this.ai.list(actor);
+  }
+
+  discoverAIModels(actor: ActorContext, input: AIProviderCatalogInput, signal?: AbortSignal) {
+    return this.ai.discoverModels(actor, input, signal);
+  }
+
+  saveAIModel(actor: ActorContext, input: AIModelSelection) {
+    return this.ai.saveSelection(actor, input);
+  }
+
+  testAIModel(actor: ActorContext, input: AIModelSelection) {
+    return this.ai.testSelection(actor, input);
   }
 
   saveAIProvider(actor: ActorContext, input: AIProviderInput) {

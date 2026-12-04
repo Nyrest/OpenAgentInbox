@@ -13,7 +13,6 @@ import {
   Image as ImageIcon,
   KeyRound,
   Languages,
-  Lock,
   Mail,
   Monitor,
   Moon,
@@ -33,8 +32,10 @@ import {
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
-import { LetterAvatar, ProviderBrandIcon, StatusPulse, TintedIcon } from '@/components/brand-icons'
+import { AIModelSettings } from '@/components/ai-model-settings'
+import { LetterAvatar, StatusPulse, TintedIcon } from '@/components/brand-icons'
 import { PageHeader } from '@/components/page-header'
+import { PublicAddressSetting } from '@/components/provider-setup'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -64,9 +65,6 @@ import {
   getSearchIndexStatus,
   listAIProviders,
   reindexMail,
-  removeAIProvider,
-  saveAIProvider,
-  testAIProvider,
 } from '@/server/search.functions'
 import { updateSystemSettings } from '@/server/system-settings.functions'
 
@@ -326,17 +324,6 @@ function SettingsPage() {
   const [inviteRole, setInviteRole] = useState<'admin' | 'member' | 'viewer'>('member')
   const [busy, setBusy] = useState(false)
 
-  // AI Search forms
-  const [embEndpoint, setEmbEndpoint] = useState('https://api.openai.com/v1/embeddings')
-  const [embModel, setEmbModel] = useState('text-embedding-3-small')
-  const [embDims, setEmbDims] = useState('1536')
-  const [embKey, setEmbKey] = useState('')
-
-  const [rerankDriver, setRerankDriver] = useState<'cohere' | 'jina' | 'openai-compatible'>('cohere')
-  const [rerankEndpoint, setRerankEndpoint] = useState('')
-  const [rerankModel, setRerankModel] = useState('')
-  const [rerankKey, setRerankKey] = useState('')
-
   useEffect(() => {
     setWsName(activeOrganization?.name ?? '')
     setWsSlug(activeOrganization?.slug ?? '')
@@ -367,19 +354,6 @@ function SettingsPage() {
 
   const embeddingCfg = aiProvidersQuery.data?.find((p) => p.kind === 'embedding')
   const rerankerCfg = aiProvidersQuery.data?.find((p) => p.kind === 'reranker')
-
-  useEffect(() => {
-    if (embeddingCfg) {
-      setEmbEndpoint(embeddingCfg.endpoint)
-      setEmbModel(embeddingCfg.model)
-      if (embeddingCfg.dimensions) setEmbDims(String(embeddingCfg.dimensions))
-    }
-    if (rerankerCfg) {
-      setRerankDriver(rerankerCfg.driver as 'cohere' | 'jina' | 'openai-compatible')
-      setRerankEndpoint(rerankerCfg.endpoint)
-      setRerankModel(rerankerCfg.model)
-    }
-  }, [embeddingCfg, rerankerCfg])
 
   async function saveWorkspace(event: FormEvent) {
     event.preventDefault()
@@ -429,56 +403,6 @@ function SettingsPage() {
       reportInvitationDelivery(result.delivery)
     } catch {
       notify(t('invitation.sendFailed'), 'error')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function handleSaveEmbedding(event: FormEvent) {
-    event.preventDefault()
-    setBusy(true)
-    try {
-      await saveAIProvider({
-        data: {
-          kind: 'embedding',
-          driver: 'openai-compatible',
-          endpoint: embEndpoint.trim(),
-          model: embModel.trim(),
-          dimensions: Number(embDims) || 1536,
-          ...(embKey.trim() ? { apiKey: embKey.trim() } : {}),
-          enabled: true,
-        },
-      })
-      setEmbKey('')
-      void queryClient.invalidateQueries({ queryKey: ['ai-providers'] })
-      void queryClient.invalidateQueries({ queryKey: ['search-index-status'] })
-      notify(t('common.savedSuccessfully'), 'success')
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function handleSaveReranker(event: FormEvent) {
-    event.preventDefault()
-    setBusy(true)
-    try {
-      await saveAIProvider({
-        data: {
-          kind: 'reranker',
-          driver: rerankDriver,
-          endpoint: rerankEndpoint.trim(),
-          model: rerankModel.trim(),
-          ...(rerankKey.trim() ? { apiKey: rerankKey.trim() } : {}),
-          enabled: true,
-        },
-      })
-      setRerankKey('')
-      void queryClient.invalidateQueries({ queryKey: ['ai-providers'] })
-      notify(t('common.savedSuccessfully'), 'success')
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     } finally {
       setBusy(false)
     }
@@ -1125,7 +1049,7 @@ function SettingsPage() {
             </>
           )}
 
-          {/* ADMIN SETTINGS: AI Search (Platform Admin Only) */}
+          {/* ADMIN SETTINGS: AI Features (Platform Admin Only) */}
           {activeTab === 'ai' && isPlatformAdmin && (
             <>
               <Alert variant="info">
@@ -1193,195 +1117,8 @@ function SettingsPage() {
                 </Card>
               )}
 
-              <Card>
-                <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-4 border-b border-border/70">
-                  <div className="flex items-start gap-3">
-                    <ProviderBrandIcon driver="embedding" />
-                    <div>
-                      <CardTitle>{t('settings.embeddingTitle')}</CardTitle>
-                      <CardDescription>{t('settings.aiSearchSubtitle')}</CardDescription>
-                    </div>
-                  </div>
-                  {embeddingCfg?.envDetected && (
-                    <Badge variant="secondary" className="gap-1">
-                      <Lock className="size-3" />
-                      <span>{t('common.lockedByEnv')}</span>
-                    </Badge>
-                  )}
-                </CardHeader>
-                <CardContent className="pt-5">
-                  <form onSubmit={handleSaveEmbedding} className="space-y-3.5 max-w-lg">
-                    <div className="space-y-1.5">
-                      <Label>{t('settings.aiEndpoint')}</Label>
-                      <Input
-                        type="url"
-                        value={embEndpoint}
-                        onChange={(e) => setEmbEndpoint(e.target.value)}
-                        disabled={embeddingCfg?.lockedFields.includes('endpoint')}
-                        required
-                      />
-                    </div>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div className="space-y-1.5">
-                        <Label>{t('settings.aiModel')}</Label>
-                        <Input
-                          value={embModel}
-                          onChange={(e) => setEmbModel(e.target.value)}
-                          disabled={embeddingCfg?.lockedFields.includes('model')}
-                          required
-                        />
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label>{t('settings.aiDimensions')}</Label>
-                        <Input
-                          type="number"
-                          min={1}
-                          max={4096}
-                          value={embDims}
-                          onChange={(e) => setEmbDims(e.target.value)}
-                          disabled={embeddingCfg?.lockedFields.includes('dimensions')}
-                          required
-                        />
-                      </div>
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label>{t('settings.aiApiKey')}</Label>
-                      <Input
-                        type="password"
-                        value={embKey}
-                        onChange={(e) => setEmbKey(e.target.value)}
-                        placeholder={embeddingCfg?.hasApiKey ? t('common.leaveBlankToKeep') : undefined}
-                        disabled={embeddingCfg?.lockedFields.includes('apiKey')}
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={busy}
-                        onClick={async () => {
-                          setBusy(true)
-                          try {
-                            const res = await testAIProvider({
-                              data: {
-                                kind: 'embedding',
-                                driver: 'openai-compatible',
-                                endpoint: embEndpoint.trim(),
-                                model: embModel.trim(),
-                                dimensions: Number(embDims) || 1536,
-                                ...(embKey.trim() ? { apiKey: embKey.trim() } : {}),
-                              },
-                            })
-                            notify(
-                              res.status === 'passed' ? t('providers.testPassed') : t('providers.testFailed'),
-                              res.status === 'passed' ? 'success' : 'error',
-                            )
-                          } catch {
-                            notify(t('providers.testFailed'), 'error')
-                          } finally {
-                            setBusy(false)
-                          }
-                        }}
-                      >
-                        {t('settings.testModel')}
-                      </Button>
-                      <Button type="submit" size="sm" disabled={busy}>
-                        {t('settings.saveModel')}
-                      </Button>
-                      {embeddingCfg && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="text-destructive hover:text-destructive hover:bg-destructive-soft"
-                          onClick={async () => {
-                            await removeAIProvider({ data: { configId: embeddingCfg.id } })
-                            void queryClient.invalidateQueries({ queryKey: ['ai-providers'] })
-                            notify(t('common.deletedSuccessfully'), 'success')
-                          }}
-                        >
-                          {t('settings.removeModel')}
-                        </Button>
-                      )}
-                    </div>
-                  </form>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader className="pb-4 border-b border-border/70">
-                  <div className="flex items-center gap-3">
-                    <ProviderBrandIcon driver={rerankDriver} />
-                    <CardTitle>{t('settings.rerankerTitle')}</CardTitle>
-                  </div>
-                </CardHeader>
-                <CardContent className="pt-5">
-                  <form onSubmit={handleSaveReranker} className="space-y-3.5 max-w-lg">
-                    <div className="space-y-1.5">
-                      <Label>{t('settings.aiDriver')}</Label>
-                      <Select value={rerankDriver} onValueChange={(v) => setRerankDriver(v as typeof rerankDriver)}>
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="cohere">Cohere</SelectItem>
-                          <SelectItem value="jina">Jina</SelectItem>
-                          <SelectItem value="openai-compatible">OpenAI-compatible</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label>{t('settings.aiEndpoint')}</Label>
-                      <Input
-                        type="url"
-                        value={rerankEndpoint}
-                        onChange={(e) => setRerankEndpoint(e.target.value)}
-                        placeholder="https://api.cohere.com/v2/rerank"
-                        required
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label>{t('settings.aiModel')}</Label>
-                      <Input
-                        value={rerankModel}
-                        onChange={(e) => setRerankModel(e.target.value)}
-                        placeholder="rerank-v3.5"
-                        required
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label>{t('settings.aiApiKey')}</Label>
-                      <Input
-                        type="password"
-                        value={rerankKey}
-                        onChange={(e) => setRerankKey(e.target.value)}
-                        placeholder={rerankerCfg?.hasApiKey ? t('common.leaveBlankToKeep') : undefined}
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <Button type="submit" size="sm" disabled={busy}>
-                        {t('settings.saveModel')}
-                      </Button>
-                      {rerankerCfg && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="text-destructive hover:text-destructive hover:bg-destructive-soft"
-                          onClick={async () => {
-                            await removeAIProvider({ data: { configId: rerankerCfg.id } })
-                            void queryClient.invalidateQueries({ queryKey: ['ai-providers'] })
-                            notify(t('common.deletedSuccessfully'), 'success')
-                          }}
-                        >
-                          {t('settings.removeModel')}
-                        </Button>
-                      )}
-                    </div>
-                  </form>
-                </CardContent>
-              </Card>
+              <AIModelSettings key={embeddingCfg ? `${embeddingCfg.id}:${embeddingCfg.updatedAt}` : 'embedding'} kind="embedding" config={embeddingCfg} />
+              <AIModelSettings key={rerankerCfg ? `${rerankerCfg.id}:${rerankerCfg.updatedAt}` : 'reranker'} kind="reranker" config={rerankerCfg} />
             </>
           )}
 
@@ -1417,6 +1154,18 @@ function SettingsPage() {
                       onCheckedChange={(checked) => setEnhancedAvatar.mutate(checked)}
                       className="mt-0.5 shrink-0"
                     />
+                  </div>
+
+                  <div className="space-y-3 px-6 py-4">
+                    <div className="min-w-0 space-y-1">
+                      <Label htmlFor="public-address" className="text-sm font-medium">
+                        {t('providerSetup.publicAddress.label')}
+                      </Label>
+                      <p id="public-address-description" className="text-xs text-muted-foreground leading-relaxed">
+                        {t('settings.publicAddressDescription')}
+                      </p>
+                    </div>
+                    <PublicAddressSetting />
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-4">

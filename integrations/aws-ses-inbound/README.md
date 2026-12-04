@@ -10,7 +10,9 @@
 
 ### Launch in the AWS console
 
-Upload `template.yaml` to an S3 location that CloudFormation can read. Open a quick-create URL using the URL-encoded S3 template URL and your chosen Region and stack name. You can also upload the local file on the CloudFormation **Create stack** page. Acknowledge that the template creates IAM resources. [CloudFormation quick-create links](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-create-stacks-quick-create-links.html)
+Save [the template from GitHub](https://raw.githubusercontent.com/Nyrest/OpenAgentInbox/master/integrations/aws-ses-inbound/template.yaml) as `template.yaml`. Open [CloudFormation](https://console.aws.amazon.com/cloudformation/home), select the SES receiving Region, and choose **Create stack → With new resources (standard) → Upload a template file**. Upload the saved file, enter the parameters from the steps above, and acknowledge that the template creates IAM resources. [Create a stack from the CloudFormation console](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-create-stack.html)
+
+For a quick-create link, first upload the template to an S3 location that CloudFormation can read. Replace the template URL below with the URL-encoded S3 URL and use your chosen Region and stack name. [CloudFormation quick-create links](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-create-stacks-quick-create-links.html)
 
 ```text
 https://us-east-1.console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/create/review?templateURL=URL_ENCODED_S3_TEMPLATE_URL&stackName=openagentinbox-ses-inbound
@@ -18,9 +20,10 @@ https://us-east-1.console.aws.amazon.com/cloudformation/home?region=us-east-1#/s
 
 ### Deploy with AWS CLI
 
-Run the command from this integration directory with a verified recipient domain and the connection's webhook URL. Add `CreateWebhookSubscription=false` to `--parameter-overrides` if you will configure credentials from the stack outputs.
+Run these commands with a verified recipient domain and the connection's webhook URL. Add `CreateWebhookSubscription=false` to `--parameter-overrides` if you will configure credentials from the stack outputs.
 
 ```sh
+curl -fL -o template.yaml https://raw.githubusercontent.com/Nyrest/OpenAgentInbox/master/integrations/aws-ses-inbound/template.yaml &&
 aws cloudformation deploy \
   --region us-east-1 \
   --stack-name openagentinbox-ses-inbound \

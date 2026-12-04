@@ -1,5 +1,6 @@
 import { paginationSchema, ValidationError } from "@openagentinbox/shared";
 import { z } from "zod";
+import { aiProviderPresetIds } from "./ai-provider-presets";
 
 const identifier = z.string().min(1).max(128);
 
@@ -35,23 +36,41 @@ const endpoint = z.url({ protocol: /^https?$/ }).max(2048).refine((value) => {
   const url = new URL(value);
   return !url.username && !url.password && !url.search && !url.hash;
 }).transform((value) => new URL(value).href);
+const apiKey = z.string().min(1).max(4096).regex(/^[!-~]+$/);
 const providerFields = {
   endpoint,
   model: z.string().trim().min(1).max(256),
-  apiKey: z.string().min(1).max(4096).regex(/^[!-~]+$/).nullable().optional(),
+  apiKey: apiKey.nullable().optional(),
   enabled: z.boolean().optional(),
 };
 
 export const aiProviderInputSchema = z.discriminatedUnion("kind", [
   z.strictObject({
-    ...providerFields, kind: z.literal("embedding"), driver: z.literal("openai-compatible"),
+    ...providerFields, kind: z.literal("embedding"),
+    driver: z.enum(["openai-compatible", "openai", "google-ai-studio", "cloudflare-workers-ai", "openrouter", "vercel-ai-gateway"]),
     dimensions: z.number().int().min(1).max(4096),
   }),
   z.strictObject({
-    ...providerFields, kind: z.literal("reranker"), driver: z.enum(["cohere", "jina", "openai-compatible"]),
+    ...providerFields, kind: z.literal("reranker"),
+    driver: z.enum(["cohere", "jina", "openai-compatible", "cloudflare-workers-ai", "openrouter", "vercel-ai-gateway"]),
   }),
 ]);
 export type AIProviderInput = z.input<typeof aiProviderInputSchema>;
+
+export const aiProviderCatalogInputSchema = z.strictObject({
+  kind: z.enum(["embedding", "reranker"]),
+  provider: z.enum(aiProviderPresetIds),
+  baseUrl: z.string().trim().max(2048).optional(),
+  customDriver: z.enum(["cohere", "jina", "openai-compatible"]).optional(),
+  apiKey: apiKey.trim().optional(),
+});
+export type AIProviderCatalogInput = z.input<typeof aiProviderCatalogInputSchema>;
+
+export const aiModelSelectionSchema = aiProviderCatalogInputSchema.extend({
+  model: providerFields.model,
+  dimensions: z.number().int().min(1).max(4096).optional(),
+});
+export type AIModelSelection = z.input<typeof aiModelSelectionSchema>;
 
 export function parseSearchInput<T>(schema: z.ZodType<T>, input: unknown): T {
   const parsed = schema.safeParse(input);

@@ -107,15 +107,30 @@ describe("AuthzService", () => {
 describe("ConfigService", () => {
   test("defaults to enhanced avatars and persists platform administrator changes", async () => {
     const service = new ConfigService(db, authz, { env: {} });
-    expect(await service.getSystemSettings()).toEqual({ enhancedAvatar: true });
+    const defaults = { publicUrl: null, publicUrlLocked: false };
+    expect(await service.getSystemSettings()).toEqual({ enhancedAvatar: true, ...defaults });
     await expect(service.updateSystemSettings(outsider, { enhancedAvatar: false })).rejects.toBeInstanceOf(ForbiddenError);
     await expect(service.updateSystemSettings({ credential: "oauth", userId: "admin", scopes: [] }, { enhancedAvatar: false }))
       .rejects.toBeInstanceOf(UnauthorizedError);
-    await expect(service.updateSystemSettings(admin, { enhancedAvatar: false })).resolves.toEqual({ enhancedAvatar: false });
+    await expect(service.updateSystemSettings(admin, { enhancedAvatar: false })).resolves.toEqual({ enhancedAvatar: false, ...defaults });
     const restarted = new ConfigService(db, authz, { env: {} });
-    expect(await restarted.getSystemSettings()).toEqual({ enhancedAvatar: false });
+    expect(await restarted.getSystemSettings()).toEqual({ enhancedAvatar: false, ...defaults });
     await restarted.updateSystemSettings(admin, { enhancedAvatar: true });
-    expect(await service.getSystemSettings()).toEqual({ enhancedAvatar: true });
+    expect(await service.getSystemSettings()).toEqual({ enhancedAvatar: true, ...defaults });
+  });
+
+  test("stores a public address for provider webhooks unless the environment sets one", async () => {
+    const service = new ConfigService(db, authz, { env: {} });
+    expect(await service.publicOrigin("http://localhost:3000")).toBe("http://localhost:3000");
+    await expect(service.updateSystemSettings(admin, { publicUrl: "https://mail.example.com/inbox" })).rejects.toBeInstanceOf(ValidationError);
+    expect(await service.updateSystemSettings(admin, { publicUrl: " https://Mail.Example.com/ " }))
+      .toMatchObject({ publicUrl: "https://mail.example.com", publicUrlLocked: false, enhancedAvatar: true });
+    expect(await service.publicOrigin("http://localhost:3000")).toBe("https://mail.example.com");
+    const locked = new ConfigService(db, authz, { env: { PUBLIC_URL: "https://edge.example.net" } });
+    expect(await locked.getSystemSettings()).toMatchObject({ publicUrl: "https://edge.example.net", publicUrlLocked: true });
+    await expect(locked.updateSystemSettings(admin, { publicUrl: null })).rejects.toBeInstanceOf(ValidationError);
+    await service.updateSystemSettings(admin, { publicUrl: null });
+    expect(await service.publicOrigin("http://localhost:3000")).toBe("http://localhost:3000");
   });
 
   test("auto-completes fully configured providers and locks fields without exposing infrastructure or credentials", async () => {
@@ -160,7 +175,7 @@ describe("ConfigService", () => {
       service.skipStep(admin, "reranker"),
     ]);
     const [stored] = await db.select().from(platformSettings).where(eq(platformSettings.key, "setup.outbound"));
-    if (!stored || typeof stored.value === "boolean") throw new Error("Expected stored provider settings");
+    if (!stored || typeof stored.value !== "object") throw new Error("Expected stored provider settings");
     expect(stored.value.encrypted).toBeString();
     expect(JSON.stringify(stored)).not.toContain("stored-password");
     expect(decryptSecret(stored.value.encrypted, configurationKey)).toContain("stored-password");

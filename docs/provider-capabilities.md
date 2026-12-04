@@ -28,3 +28,18 @@
 - Cloudflare DNS requires zone read and DNS write access through `CLOUDFLARE_DNS_API_TOKEN` and a verified domain ownership TXT record. Protected MX and SPF changes require the confirmation token and expiration from the exact DNS preview. [Cloudflare DNS API](https://developers.cloudflare.com/api/resources/dns/subresources/records/)
 - Delivery rate is `delivered / (delivered + bounced)` when final recipient evidence exists. Deferred, queued, pending, and unknown recipients are excluded. Complaint rate requires complaint tracking and delivered recipients. An ambiguous SMTP submission is recorded as unknown. A verified temporary rejection can be retried.
 - Baseline search uses BM25 when the ParadeDB index is available and PostgreSQL full-text ranking otherwise. Enhanced search requires an embedding configuration. Vector ranking uses pgvector when present or exact cosine similarity over stored embedding arrays.
+
+## AI Features
+
+Platform administrators can select an embedding model and an optional reranker in **Settings → AI Features**. Cloudflare Workers AI uses your account URL, `https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai`. Custom accepts a base URL or a compatible inference endpoint. The other presets use fixed provider URLs.
+
+| Provider | Default embedding model | Default reranker | Model catalog |
+| --- | --- | --- | --- |
+| OpenAI | `text-embedding-3-small` | Unavailable | Requires an API key. [Models API](https://developers.openai.com/api/reference/resources/models/methods/list) |
+| Google AI Studio | `gemini-embedding-2` | Unavailable | Requires an API key. [Models API](https://aistudio.google.com/api-reference/models/list-models) |
+| Cloudflare Workers AI | `@cf/qwen/qwen3-embedding-0.6b` | `@cf/baai/bge-reranker-base` | Requires an account URL and API token. [Model catalog API](https://developers.cloudflare.com/api/typescript/resources/ai/subresources/models/methods/list/) |
+| OpenRouter | `openai/text-embedding-3-small` | `cohere/rerank-v3.5` | Public catalog. Inference requires an API key. [Models API](https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties) |
+| Vercel AI Gateway | `openai/text-embedding-3-small` | `cohere/rerank-v3.5` | Public catalog. Inference requires an API key. [Models API](https://vercel.com/docs/ai-gateway/models-and-providers#filtering-models-by-type) |
+| Cohere | — | `rerank-v5.0-pro` | Requires an API key. [Models API](https://docs.cohere.com/reference/list-models) |
+| Jina | — | `jina-reranker-v3.5` | Public catalog. Inference requires an API key. [Models API](https://api.jina.ai/docs) |
+| Custom | Enter a model ID | Enter a model ID | Autocomplete uses a compatible model catalog when the service exposes one. Manual entry works with compatible inference APIs. |

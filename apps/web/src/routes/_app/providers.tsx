@@ -6,8 +6,8 @@ import {
   BookOpen,
   CheckCircle2,
   ChevronRight,
-  Code2,
   ExternalLink,
+  Loader2,
   Pencil,
   Plug,
   Plus,
@@ -23,6 +23,14 @@ import { ProviderBrandIcon, StatusPulse, TintedIcon } from '@/components/brand-i
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState, PageHeader } from '@/components/page-header'
 import { ProviderGuidePanel } from '@/components/provider-guide-panel'
+import {
+  CloudflareSetupDialog,
+  ProviderChooserDialog,
+  ProviderChooserGrid,
+  SesSetupDialog,
+  useCloudflareRepair,
+  type SetupChoice,
+} from '@/components/provider-setup'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -57,7 +65,6 @@ import { useWorkspace } from '@/lib/workspace'
 import {
   createProviderConnection,
   deleteProviderConnection,
-  getCloudflareEmailWorker,
   listProviderConnections,
   testProviderConnection,
   updateProviderConnection,
@@ -105,10 +112,29 @@ function ProvidersPage() {
 
   const [busy, setBusy] = useState(false)
   const [guideKey, setGuideKey] = useState<GuideKey | null>(null)
-  const [workerModal, setWorkerModal] = useState<{
-    connection: ProviderRow
-    data: Awaited<ReturnType<typeof getCloudflareEmailWorker>>
-  } | null>(null)
+  const [chooserOpen, setChooserOpen] = useState(false)
+  const [cloudflareSetup, setCloudflareSetup] = useState<{ connectionId?: string } | null>(null)
+  const [sesSetupOpen, setSesSetupOpen] = useState(false)
+  const refreshProviders = () => void queryClient.invalidateQueries({ queryKey: ['providers', organizationId] })
+  const repairCloudflare = useCloudflareRepair(refreshProviders)
+
+  function openManualForm(nextDirection: 'inbound' | 'outbound', nextDriver: string) {
+    setDirection(nextDirection)
+    setDriver(nextDriver)
+    setFields({})
+    setName('')
+    setModalTestStatus(null)
+    setRevealCreateSecret(false)
+    setCreateOpen(true)
+  }
+
+  function handleChoose(choice: SetupChoice) {
+    setChooserOpen(false)
+    if (choice === 'cloudflare') setCloudflareSetup({})
+    else if (choice === 'ses') setSesSetupOpen(true)
+    else if (choice === 'resend') openManualForm('outbound', 'resend')
+    else openManualForm('outbound', 'smtp')
+  }
 
   const providersQuery = useQuery({
     queryKey: ['providers', organizationId],
@@ -129,14 +155,30 @@ function ProvidersPage() {
       : (OUTBOUND_DRIVER_FIELDS[selectedProvider.driver] ?? [])
     : []
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : ''
-
   function webhookUrlFor(p: ProviderRow) {
-    if (p.direction === 'inbound' && p.driver === 'cloudflare') return `${origin}/webhooks/inbound/cloudflare/${p.id}`
-    if (p.direction === 'inbound' && p.driver === 'resend') return `${origin}/webhooks/inbound/resend/${p.id}`
-    if (p.direction === 'outbound' && p.driver === 'resend') return `${origin}/webhooks/events/resend/${p.id}`
-    if (p.driver === 'ses') return `${origin}/webhooks/inbound/ses/${p.id}`
-    return null
+    return p.webhookUrl
+  }
+
+  /** Connections built by guided setup are configured by OpenAgentInbox, so the user never sees raw webhook details. */
+  function isGuided(p: ProviderRow) {
+    const pub = p.fields as Record<string, string | undefined>
+    return (p.driver === 'cloudflare' && p.direction === 'inbound' && Boolean(pub.zoneId))
+      || (p.driver === 'ses' && Boolean(pub.domain))
+  }
+
+  async function handleRepairCloudflare(p: ProviderRow) {
+    const pub = p.fields as Record<string, string | undefined>
+    if (!pub.zoneId || !p.configuredSecretFields.includes('apiToken')) {
+      setCloudflareSetup({ connectionId: p.id })
+      return
+    }
+    try {
+      const result = await repairCloudflare.mutateAsync(p.id)
+      if (result.status === 'completed') notify(t('providerSetup.results.successTitle'), 'success')
+      else setCloudflareSetup({ connectionId: p.id })
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+    }
   }
 
   function isSetupManaged(p: ProviderRow) {
@@ -150,6 +192,7 @@ function ProvidersPage() {
   function summaryTextFor(p: ProviderRow) {
     const caps = p.capabilities as Record<string, unknown>
     const pub = p.fields as Record<string, string | undefined>
+    if (pub.domain) return pub.region ? `@${pub.domain} · ${pub.region}` : `@${pub.domain}`
     if (p.direction === 'outbound') {
       if (pub.host) return pub.port ? `${pub.host}:${pub.port}` : pub.host
       if (pub.region) return pub.region
@@ -166,7 +209,7 @@ function ProvidersPage() {
     return t('providers.webhookHint')
   }
 
-  function openDetail(p: ProviderRow, tab: 'overview' | 'edit' = 'overview') {
+  function openDetail(p: Omit<ProviderRow, 'webhookUrl'>, tab: 'overview' | 'edit' = 'overview') {
     setSelectedProviderId(p.id)
     setDetailTab(tab)
     setEditName(p.name)
@@ -384,30 +427,13 @@ function ProvidersPage() {
     }
   }
 
-  async function handleOpenWorker(p: ProviderRow) {
-    if (!organizationId) return
-    try {
-      const data = await getCloudflareEmailWorker({ data: { organizationId, connectionId: p.id } })
-      setWorkerModal({ connection: p, data })
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
-    }
-  }
-
   function renderList(list: ProviderRow[]) {
     if (list.length === 0) {
       return (
-        <EmptyState
-          icon={Plug}
-          title={t('providers.emptyTitle')}
-          description={t('providers.emptyHint')}
-          action={
-            <Button size="sm" onClick={() => setCreateOpen(true)}>
-              <Plus className="size-3.5" />
-              <span>{t('providers.addProvider')}</span>
-            </Button>
-          }
-        />
+        <div className="space-y-4">
+          <EmptyState icon={Plug} title={t('providers.emptyTitle')} description={t('providerSetup.chooserDescription')} />
+          <ProviderChooserGrid onChoose={handleChoose} />
+        </div>
       )
     }
 
@@ -424,7 +450,7 @@ function ProvidersPage() {
           const statusLabel = !p.enabled ? t('common.disabled') : t(`common.${p.health}`)
           const summary = summaryTextFor(p)
           const isCloudflareInbound = p.direction === 'inbound' && p.driver === 'cloudflare'
-          const isWebhookInbound = p.direction === 'inbound' && (p.driver === 'resend' || p.driver === 'ses')
+          const isWebhookInbound = p.direction === 'inbound' && (p.driver === 'resend' || p.driver === 'ses') && !isGuided(p)
 
           return (
             <Card
@@ -485,10 +511,13 @@ function ProvidersPage() {
                         variant="outline"
                         size="sm"
                         className="h-7 px-2.5 text-xs"
-                        onClick={() => void handleOpenWorker(p)}
+                        disabled={repairCloudflare.isPending}
+                        onClick={() => void handleRepairCloudflare(p)}
                       >
-                        <Code2 className="size-3.5 text-primary" />
-                        <span>{t('providers.openWorker')}</span>
+                        {repairCloudflare.isPending && repairCloudflare.variables === p.id
+                          ? <Loader2 className="size-3.5 animate-spin" />
+                          : <Wand2 className="size-3.5 text-primary" />}
+                        <span>{isGuided(p) ? t('providers.repairSetup') : t('providers.automaticSetup')}</span>
                       </Button>
                       <Tooltip>
                         <TooltipTrigger asChild>
@@ -627,11 +656,7 @@ function ProvidersPage() {
         actions={
           <Button
             size="sm"
-            onClick={() => {
-              setModalTestStatus(null)
-              setRevealCreateSecret(false)
-              setCreateOpen(true)
-            }}
+            onClick={() => setChooserOpen(true)}
             disabled={!organizationId}
           >
             <Plus className="size-3.5" />
@@ -767,7 +792,7 @@ function ProvidersPage() {
                     </div>
 
                     {/* Self-explanatory Webhook & Next-Step Configuration */}
-                    {selectedWebhookUrl && (
+                    {selectedWebhookUrl && !isGuided(selectedProvider) && (
                       <div className="rounded-xl border border-border/80 bg-muted/20 p-4 space-y-3">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5">
@@ -789,10 +814,11 @@ function ProvidersPage() {
                           {selectedProvider.direction === 'inbound' && selectedProvider.driver === 'cloudflare' && (
                             <Button
                               size="sm"
-                              onClick={() => void handleOpenWorker(selectedProvider)}
+                              disabled={repairCloudflare.isPending}
+                              onClick={() => void handleRepairCloudflare(selectedProvider)}
                             >
-                              <Code2 className="size-3.5" />
-                              <span>{t('providers.openWorker')}</span>
+                              <Wand2 className="size-3.5" />
+                              <span>{t('providers.automaticSetup')}</span>
                             </Button>
                           )}
                           {selectedVendorLinks?.dashboardUrl && (
@@ -812,6 +838,28 @@ function ProvidersPage() {
                             <span>{t('providers.setupGuideLink')}</span>
                           </Button>
                         </div>
+                      </div>
+                    )}
+
+                    {isGuided(selectedProvider) && (
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/80 bg-muted/20 px-4 py-3">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <CheckCircle2 className="size-4 shrink-0 text-success" />
+                          <span className="text-sm truncate">
+                            {t('providerSetup.automatic')} · {(selectedProvider.fields as Record<string, string>).domain}
+                          </span>
+                        </div>
+                        {selectedProvider.direction === 'inbound' && selectedProvider.driver === 'cloudflare' && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={repairCloudflare.isPending}
+                            onClick={() => void handleRepairCloudflare(selectedProvider)}
+                          >
+                            {repairCloudflare.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <Wand2 className="size-3.5" />}
+                            <span>{t('providers.repairSetup')}</span>
+                          </Button>
+                        )}
                       </div>
                     )}
 
@@ -1216,6 +1264,24 @@ function ProvidersPage() {
                   </Button>
                 </div>
 
+                {(driver === 'cloudflare' || driver === 'ses') && (
+                  <Alert variant="info">
+                    <Wand2 className="size-4" />
+                    <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{t(`providerSetup.options.${driver}.description`)}</span>
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          setCreateOpen(false)
+                          if (driver === 'cloudflare') setCloudflareSetup({})
+                          else setSesSetupOpen(true)
+                        }}
+                      >
+                        {t('providers.automaticSetup')}
+                      </Button>
+                    </AlertDescription>
+                  </Alert>
+                )}
                 {createHintKey && (
                   <p className="text-xs text-muted-foreground leading-relaxed">{t(createHintKey)}</p>
                 )}
@@ -1353,93 +1419,14 @@ function ProvidersPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Self-Explanatory Cloudflare Email Worker Deployment Modal */}
-      <Dialog open={Boolean(workerModal)} onOpenChange={(o) => !o && setWorkerModal(null)}>
-        <DialogContent padded={false} className="max-w-2xl">
-          <DialogHeader
-            className="border-b border-border/70 px-6 py-4"
-            icon={<ProviderBrandIcon driver="cloudflare" size="md" />}
-          >
-            <DialogTitle>{t('providers.workerTemplate')}</DialogTitle>
-            <DialogDescription>{t('providers.workerDeployHint')}</DialogDescription>
-          </DialogHeader>
-          {workerModal && (
-            <>
-              <DialogBody className="space-y-4">
-                {/* Inline Endpoint + Exact Secret & Routing Binding Instruction */}
-                <div className="rounded-xl border border-border/80 bg-muted/25 p-3.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="eyebrow">{t('providers.webhookEndpoint')}</span>
-                    <CopyButton value={webhookUrlFor(workerModal.connection) ?? ''} />
-                  </div>
-                  <code className="block rounded-lg border code-surface px-3 py-2 font-mono text-xs break-all text-code-accent">
-                    {webhookUrlFor(workerModal.connection)}
-                  </code>
-                  <p className="text-xs text-muted-foreground leading-relaxed">
-                    {t('providers.nextStepHint.cloudflare')}
-                  </p>
-                </div>
-
-                <Tabs defaultValue="cli">
-                  <TabsList>
-                    <TabsTrigger value="cli">{t('providers.workerCliTab')}</TabsTrigger>
-                    <TabsTrigger value="wrangler">{t('providers.workerWranglerTab')}</TabsTrigger>
-                    <TabsTrigger value="script">{t('providers.workerScriptTab')}</TabsTrigger>
-                  </TabsList>
-                  <TabsContent value="cli" className="space-y-2.5">
-                    <pre className="rounded-xl border code-surface p-4 text-xs font-mono overflow-x-auto max-h-72">
-                      {workerModal.data.cliCommands}
-                    </pre>
-                    <div className="flex justify-end">
-                      <CopyButton value={workerModal.data.cliCommands} />
-                    </div>
-                  </TabsContent>
-                  <TabsContent value="wrangler" className="space-y-2.5">
-                    <pre className="rounded-xl border code-surface p-4 text-xs font-mono overflow-x-auto max-h-72">
-                      {workerModal.data.wranglerConfig}
-                    </pre>
-                    <div className="flex justify-end">
-                      <CopyButton value={workerModal.data.wranglerConfig} />
-                    </div>
-                  </TabsContent>
-                  <TabsContent value="script" className="space-y-2.5">
-                    <pre className="rounded-xl border code-surface p-4 text-xs font-mono overflow-x-auto max-h-72">
-                      {workerModal.data.source}
-                    </pre>
-                    <div className="flex justify-end">
-                      <CopyButton value={workerModal.data.source} label={t('providers.copyWorker')} />
-                    </div>
-                  </TabsContent>
-                </Tabs>
-              </DialogBody>
-
-              <DialogFooter className="border-t border-border/70 bg-muted/35 px-6 py-3.5">
-                <div className="flex flex-wrap items-center justify-between w-full gap-2">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setGuideKey('cloudflareInbound')}
-                  >
-                    <BookOpen className="size-3.5" />
-                    <span>{t('providers.setupGuideLink')}</span>
-                  </Button>
-                  <div className="flex items-center gap-2">
-                    <Button variant="outline" size="sm" asChild>
-                      <a href={VERIFIED_VENDOR_LINKS.cloudflareInbound.dashboardUrl} target="_blank" rel="noreferrer">
-                        <span>{t('common.openDashboard')}</span>
-                        <ExternalLink className="size-3.5 opacity-70" />
-                      </a>
-                    </Button>
-                    <Button size="sm" onClick={() => setWorkerModal(null)}>
-                      {t('common.close')}
-                    </Button>
-                  </div>
-                </div>
-              </DialogFooter>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
+      <ProviderChooserDialog open={chooserOpen} onOpenChange={setChooserOpen} onChoose={handleChoose} />
+      <CloudflareSetupDialog
+        open={Boolean(cloudflareSetup)}
+        onOpenChange={(open) => !open && setCloudflareSetup(null)}
+        connectionId={cloudflareSetup?.connectionId}
+        onFinished={refreshProviders}
+      />
+      <SesSetupDialog open={sesSetupOpen} onOpenChange={setSesSetupOpen} onFinished={refreshProviders} />
 
       {/* Slide-over Guided Setup Sheet */}
       <Sheet open={Boolean(guideKey)} onOpenChange={(o) => !o && setGuideKey(null)}>
@@ -1452,9 +1439,7 @@ function ProvidersPage() {
               copyableValues={
                 selectedProvider && selectedWebhookUrl && guideKeyFor(selectedProvider.direction, selectedProvider.driver) === guideKey
                   ? [{ label: t('providers.webhookEndpoint'), value: selectedWebhookUrl }]
-                  : workerModal && guideKey === 'cloudflareInbound'
-                    ? [{ label: t('providers.webhookEndpoint'), value: webhookUrlFor(workerModal.connection) ?? '' }]
-                    : undefined
+                  : undefined
               }
             />
           )}

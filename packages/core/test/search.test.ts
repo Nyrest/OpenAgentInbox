@@ -336,3 +336,75 @@ test("hybrid cursors cover all results beyond the old candidate ceiling and rera
     await search.removeAIProvider(admin, reranker.id);
   }
 });
+
+test("AI model settings discover, test and save presets without accepting a destination override", async () => {
+  const calls: { endpoint: string; authorization?: string; method: string }[] = [];
+  const service = new SearchService(db, authz, {
+    ...options,
+    request: async (url, request) => {
+      calls.push({ endpoint: String(url), authorization: request.headers?.Authorization, method: request.method });
+      return request.method === "GET" ? Response.json({ data: [{ id: "openai/text-embedding-3-small" }] })
+        : Response.json({ data: [{ index: 0, embedding: [0, 1, 0] }] });
+    },
+  });
+  const selection = {
+    kind: "embedding", provider: "openrouter", model: "openai/text-embedding-3-small",
+    baseUrl: "https://different.example.org/v1", apiKey: "openrouter-test-secret",
+  } as const;
+  await expect(service.discoverAIModels(owner, selection)).rejects.toBeInstanceOf(ForbiddenError);
+  await expect(service.testAIModel(owner, selection)).rejects.toBeInstanceOf(ForbiddenError);
+  await expect(service.saveAIModel(owner, selection)).rejects.toBeInstanceOf(ForbiddenError);
+  expect(calls).toHaveLength(0);
+
+  const { model: _model, ...catalog } = selection;
+  expect(await service.discoverAIModels(admin, catalog)).toEqual([{ id: selection.model }]);
+  expect(await service.testAIModel(admin, selection)).toEqual({ status: "passed", dimensions: 3 });
+  expect(calls).toEqual([
+    { endpoint: "https://openrouter.ai/api/v1/embeddings/models", method: "GET", authorization: undefined },
+    { endpoint: "https://openrouter.ai/api/v1/embeddings", method: "POST", authorization: `Bearer ${selection.apiKey}` },
+  ]);
+
+  const saved = await service.saveAIModel(admin, selection);
+  expect(saved).toMatchObject({ driver: "openrouter", endpoint: "https://openrouter.ai/api/v1/embeddings", dimensions: 3, hasApiKey: true });
+  expect(JSON.stringify(saved)).not.toContain(selection.apiKey);
+  expect(await service.testAIModel(admin, { ...selection, dimensions: 3, apiKey: undefined }))
+    .toEqual({ status: "passed", dimensions: 3 });
+  expect(calls.at(-1)?.authorization).toBe(`Bearer ${selection.apiKey}`);
+  await service.removeAIProvider(admin, saved.id);
+});
+
+test("Custom model discovery reuses a saved API key only at its configured destination", async () => {
+  const calls: { endpoint: string; authorization?: string }[] = [];
+  const service = new SearchService(db, authz, {
+    ...options,
+    request: async (url, request) => {
+      calls.push({ endpoint: String(url), authorization: request.headers?.Authorization });
+      return Response.json({ data: [{ id: "fixture-embedding" }] });
+    },
+  });
+  const saved = await service.saveAIProvider(admin, embedding);
+  const catalog = { kind: "embedding", provider: "custom", baseUrl: saved.endpoint } as const;
+  await service.discoverAIModels(admin, catalog);
+  await service.discoverAIModels(admin, { ...catalog, baseUrl: "https://different.example.org/v1" });
+  expect(calls).toEqual([
+    { endpoint: "https://models.example.org/v1/models", authorization: `Bearer ${embedding.apiKey}` },
+    { endpoint: "https://different.example.org/v1/models", authorization: undefined },
+  ]);
+  await service.removeAIProvider(admin, saved.id);
+});
+
+test("native reranker presets retain existing Cohere and Jina configurations and keys", async () => {
+  for (const { provider, endpoint } of [
+    { provider: "cohere", endpoint: "https://api.cohere.com/v2/rerank" },
+    { provider: "jina", endpoint: "https://api.jina.ai/v1/rerank" },
+  ] as const) {
+    const saved = await search.saveAIProvider(admin, {
+      kind: "reranker", driver: provider, endpoint, model: "existing-model", apiKey: "existing-key",
+    });
+    const selection = { kind: "reranker", provider, model: saved.model } as const;
+    expect(await search.testAIModel(admin, selection)).toEqual({ status: "passed" });
+    expect(requests.at(-1)).toMatchObject({ endpoint, authorization: "Bearer existing-key" });
+    expect(await search.saveAIModel(admin, selection)).toMatchObject({ id: saved.id, hasApiKey: true });
+    await search.removeAIProvider(admin, saved.id);
+  }
+});

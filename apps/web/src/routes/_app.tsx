@@ -13,7 +13,6 @@ import {
   PenSquare,
   Plug,
   Plus,
-  Settings,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -74,7 +73,7 @@ function AccountApp() {
 }
 
 type NavItem = {
-  to: '/' | '/inboxes' | '/providers' | '/domains' | '/metrics' | '/developer' | '/settings'
+  to: '/' | '/inboxes' | '/providers' | '/domains' | '/metrics' | '/developer'
   key:
     | 'nav.dashboard'
     | 'nav.inboxes'
@@ -82,7 +81,6 @@ type NavItem = {
     | 'nav.domains'
     | 'nav.metrics'
     | 'nav.developer'
-    | 'nav.settings'
   icon: typeof LayoutDashboard
   exact: boolean
   extraPrefixes?: readonly string[]
@@ -114,8 +112,6 @@ const NAV_GROUPS: readonly {
     ],
   },
 ]
-
-const SETTINGS_NAV_ITEM: NavItem = { to: '/settings', key: 'nav.settings', icon: Settings, exact: false }
 
 function AppShell() {
   const { t } = useTranslation()
@@ -360,11 +356,7 @@ function AppShell() {
         </nav>
 
         {/* Footer Utilities */}
-        <div className={cn('border-t border-sidebar-border', compact ? 'p-2.5 space-y-2 flex flex-col items-center' : 'p-3.5 space-y-2.5')}>
-          <nav aria-label={t('nav.settings')}>
-            {renderNavItem(SETTINGS_NAV_ITEM, compact)}
-          </nav>
-
+        <div className={cn('border-t border-sidebar-border', compact ? 'p-2.5' : 'p-3.5')}>
           {compact ? (
             <div className="flex flex-col items-center gap-1.5">
               <Tooltip>

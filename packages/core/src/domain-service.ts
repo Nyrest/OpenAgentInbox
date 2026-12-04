@@ -4,11 +4,12 @@ import { domainToASCII } from "node:url";
 import { domainDnsRecords, domains, type Db } from "@openagentinbox/db";
 import type { CloudflareDnsRecord, CloudflareDnsService } from "@openagentinbox/providers";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError, type ActorContext } from "@openagentinbox/shared";
-import { and, eq, ne, or } from "drizzle-orm";
+import { and, eq, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { AuthzService } from "./authz";
 
 const managers = ["owner", "admin"] as const;
+const notSetupRecord = sql`coalesce(${domainDnsRecords.details}->>'source', '') <> 'setup'`;
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const underscoreLabel = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/;
 
@@ -60,6 +61,12 @@ export const updateDomainSchema = z.strictObject({
 });
 
 type Domain = typeof domains.$inferSelect;
+export type PublicDomain = Omit<Domain, "dnsCredentials"> & { dnsConnected: boolean };
+
+/** Domain fields that are safe to return. Stored DNS credentials never leave the server. */
+export function publicDomain({ dnsCredentials, ...domain }: Domain): PublicDomain {
+  return { ...domain, dnsConnected: Boolean(dnsCredentials) };
+}
 type RecordRow = typeof domainDnsRecords.$inferSelect;
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 export type DomainDnsResolver = Pick<Resolver, "resolveTxt" | "resolveMx"> & Partial<Pick<Resolver, "resolveCname">>;
@@ -129,12 +136,13 @@ export class DomainService {
 
   async list(actor: ActorContext, organizationId: string) {
     await this.authorize(actor, organizationId);
-    return this.db.select().from(domains).where(eq(domains.organizationId, organizationId)).orderBy(domains.name, domains.id);
+    const rows = await this.db.select().from(domains).where(eq(domains.organizationId, organizationId)).orderBy(domains.name, domains.id);
+    return rows.map(publicDomain);
   }
 
   async get(actor: ActorContext, organizationId: string, domainId: string) {
     await this.authorize(actor, organizationId);
-    return { ...await this.load(organizationId, domainId), dnsRecords: await this.records(this.db, domainId) };
+    return { ...publicDomain(await this.load(organizationId, domainId)), dnsRecords: await this.records(this.db, domainId) };
   }
 
   async create(actor: ActorContext, organizationId: string, input: z.input<typeof createDomainSchema>) {
@@ -154,7 +162,7 @@ export class DomainService {
       } else {
         await this.saveMxRecords(tx, domain, settings.mxRecords ?? []);
       }
-      return { ...domain, dnsRecords: await this.records(tx, domain.id) };
+      return { ...publicDomain(domain), dnsRecords: await this.records(tx, domain.id) };
     });
   }
 
@@ -166,20 +174,21 @@ export class DomainService {
       const domain = await this.lock(tx, organizationId, domainId);
       if (settings.dnsRecords !== undefined) {
         const scoped = this.validateManagedRecords(domain.name, settings.dnsRecords);
-        // Preserve the system-managed ownership TXT record while replacing user-managed records.
+        // Preserve the ownership TXT record and records guided setup manages while replacing user-managed records.
         await tx.delete(domainDnsRecords).where(and(
           eq(domainDnsRecords.domainId, domainId),
           or(ne(domainDnsRecords.type, "TXT"), ne(domainDnsRecords.name, ownerRecordName(domain.name))),
+          notSetupRecord,
         ));
         await this.saveManagedRecords(tx, domain, scoped);
       } else if (settings.mxRecords !== undefined) {
-        await tx.delete(domainDnsRecords).where(and(eq(domainDnsRecords.domainId, domainId), eq(domainDnsRecords.type, "MX")));
+        await tx.delete(domainDnsRecords).where(and(eq(domainDnsRecords.domainId, domainId), eq(domainDnsRecords.type, "MX"), notSetupRecord));
         await this.saveMxRecords(tx, domain, settings.mxRecords);
       }
       const [updated] = await tx.update(domains).set({ updatedAt: new Date() })
         .where(this.scope(organizationId, domainId)).returning();
       if (!updated) throw new NotFoundError();
-      return { ...updated, dnsRecords: await this.records(tx, domainId) };
+      return { ...publicDomain(updated), dnsRecords: await this.records(tx, domainId) };
     });
   }
 
@@ -251,7 +260,7 @@ export class DomainService {
         status: ownershipVerified ? "verified" : "failed", lastVerifiedAt: now, updatedAt: now,
       }).where(this.scope(organizationId, domainId)).returning();
       if (!updated) throw new NotFoundError();
-      return { ...updated, dnsRecords: await this.records(tx, domainId), observedMx };
+      return { ...publicDomain(updated), dnsRecords: await this.records(tx, domainId), observedMx };
     });
   }
 
@@ -382,7 +391,11 @@ export class DomainService {
       .orderBy(domainDnsRecords.type, domainDnsRecords.name, domainDnsRecords.value);
     return records.map((record) => ({
       ...record,
-      details: typeof record.details.priority === "number" ? { priority: record.details.priority } : {},
+      details: {
+        ...(typeof record.details.priority === "number" ? { priority: record.details.priority } : {}),
+        ...(typeof record.details.purpose === "string" ? { purpose: record.details.purpose } : {}),
+        ...(record.details.source === "setup" ? { source: "setup" as const } : {}),
+      } as { priority?: number; purpose?: string; source?: "setup" },
     }));
   }
 
@@ -395,13 +408,14 @@ export class DomainService {
 
   private async saveManagedRecords(tx: Transaction, domain: Domain, records: CloudflareDnsRecord[]) {
     if (!records.length) return;
+    // Records guided setup already manages are kept as they are.
     await tx.insert(domainDnsRecords).values(records.map((record) => ({
       domainId: domain.id,
       type: record.type,
       name: record.name,
       value: record.content,
       details: record.type === "MX" && typeof record.priority === "number" ? { priority: record.priority } : {},
-    })));
+    }))).onConflictDoNothing();
   }
 
   private recordMatches(

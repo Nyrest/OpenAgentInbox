@@ -279,6 +279,22 @@ export class ProviderService {
     return { status };
   }
 
+  /** Server-side only: stored settings, including secrets, for guided setup repairs. Never return these to a client. */
+  async readStoredFields(actor: ActorContext, organizationId: string, providerId: string) {
+    await this.authorize(actor, organizationId);
+    const row = await this.load(organizationId, providerId);
+    return { direction: row.direction, driver: row.driver, fields: this.readFields(row) };
+  }
+
+  /**
+   * Trusted server entry point for guided domain setup: effective settings (including secrets) of a connection.
+   * The caller must authorize the actor for the organization first and must never return these fields to a client.
+   */
+  async readConnectionSettings(organizationId: string, providerId: string) {
+    const row = await this.load(organizationId, providerId);
+    return { id: row.id, name: row.name, direction: row.direction, driver: row.driver, enabled: row.enabled, fields: this.resolveConnection(row).effective };
+  }
+
   /** Trusted worker entry point. The caller scopes the provider using its persisted organization and job direction. */
   async getRuntimeConnection(organizationId: string, providerId: string, direction: Direction) {
     const row = await this.load(organizationId, providerId);
