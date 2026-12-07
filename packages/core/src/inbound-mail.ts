@@ -1,20 +1,23 @@
 import {
-  attachments, backgroundJobs, inboxAccessRules, inboxAliases, inboxAutomationRules, inboxes, inboundDedup, labels,
-  messageLabels, messageRecipients, messages, outboxEvents, providerConnections, threads,
+  attachments, backgroundJobs, domains, failBackgroundJob, inboxAccessRules, inboxAliases, inboxAutomationRules, inboxes, inboundDedup, labels,
+  messageLabels, messageRecipients, messages, organization, outboxEvents, providerConnections, threads,
 } from "@openagentinbox/db";
 import { limitMimeSource, normalizeSubject, parseMime, sanitizeEmailHtml, type MimeSource, type ParsedMessage } from "@openagentinbox/mail-engine";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@openagentinbox/shared";
-import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { ATTACHMENT_EXTRACT_JOB } from "./attachment-service";
 import { inboxAutomationRuleSchema, isInboxAddressAllowed, matchesInboxAddress } from "./inbox-service";
 import { mailAddressSchema } from "./mail-input";
 import { discardUnreferenced, inlineAttachmentPath, storagePath, type MailContext, type MailTransaction } from "./mail-storage";
-import { mailFingerprint, queueOutbound, saveThread } from "./outbound-mail";
+import { mailFingerprint, NoSendingProviderError, queueOutbound, saveThread } from "./outbound-mail";
 
 export const MAIL_AUTOMATION_JOB = "mail.automation";
 
 export type InboundMail = {
+  organizationId: string;
   inboxId: string;
+  route?: { domainId: string; recipient: string };
   providerConnectionId: string;
   providerMessageKey: string;
   raw: MimeSource;
@@ -53,17 +56,29 @@ async function recordAutomationApplied(tx: MailTransaction, inbox: typeof inboxe
 async function getInboundInbox(
   db: Pick<MailTransaction, "select">, mail: InboundMail, lock = false,
 ) {
-  const query = db.select({ inbox: inboxes }).from(inboxes).innerJoin(providerConnections, and(
-    eq(providerConnections.organizationId, inboxes.organizationId),
-    or(
-      eq(providerConnections.id, inboxes.inboundProviderId),
-      and(isNull(inboxes.inboundProviderId), eq(providerConnections.isDefault, true)),
-    ),
-  )).where(and(
-    eq(inboxes.id, mail.inboxId), eq(inboxes.active, true), eq(providerConnections.id, mail.providerConnectionId),
-    eq(providerConnections.direction, "inbound"), eq(providerConnections.enabled, true),
+  const recipientAlias = mail.route && db.select({ id: inboxAliases.id }).from(inboxAliases).where(and(
+    eq(inboxAliases.organizationId, mail.organizationId), eq(inboxAliases.inboxId, mail.inboxId),
+    eq(inboxAliases.domainId, mail.route.domainId), eq(inboxAliases.active, true),
+    eq(sql`lower(${inboxAliases.email})`, mail.route.recipient),
   ));
-  const [result] = lock ? await query.for("update", { of: inboxes }) : await query;
+  const inboxDomain = alias(domains, "inbox_domain");
+  const query = db.select({ inbox: inboxes }).from(inboxes).innerJoin(inboxDomain, and(
+    eq(inboxDomain.organizationId, inboxes.organizationId), eq(inboxDomain.id, inboxes.domainId), eq(inboxDomain.status, "verified"),
+  )).innerJoin(domains, and(
+    eq(domains.organizationId, inboxes.organizationId), eq(domains.status, "verified"),
+    mail.route ? eq(domains.id, mail.route.domainId) : eq(domains.id, inboxes.domainId),
+    mail.route ? eq(sql`lower(${domains.name})`, mail.route.recipient.slice(mail.route.recipient.lastIndexOf("@") + 1)) : undefined,
+  )).innerJoin(providerConnections, and(
+    eq(providerConnections.organizationId, domains.organizationId), eq(providerConnections.id, domains.receiveProviderId),
+  )).where(and(
+    eq(inboxes.organizationId, mail.organizationId), eq(inboxes.id, mail.inboxId), eq(inboxes.active, true),
+    eq(providerConnections.id, mail.providerConnectionId), eq(providerConnections.enabled, true), isNull(providerConnections.archivedAt),
+    mail.route && recipientAlias ? or(exists(recipientAlias), and(
+      eq(inboxes.domainId, mail.route.domainId),
+      or(eq(sql`lower(${inboxes.email})`, mail.route.recipient), eq(inboxes.isCatchAll, true)),
+    )) : undefined,
+  ));
+  const [result] = lock ? await query.for("update", { of: [inboxes, inboxDomain, domains] }) : await query;
   if (!result) throw new NotFoundError();
   return result.inbox;
 }
@@ -138,6 +153,9 @@ export async function ingestInbound(context: MailContext, mail: InboundMail) {
     const senderAddress = sender?.address ?? "";
     const recipients = [parsed.to, parsed.cc, parsed.bcc];
     const result = await db.transaction(async (tx) => {
+      const [workspace] = await tx.select({ id: organization.id }).from(organization)
+        .where(eq(organization.id, mail.organizationId)).for("share");
+      if (!workspace) throw new NotFoundError();
       const current = await getInboundInbox(tx, mail, true);
       const [duplicate] = await tx.select({ messageId: inboundDedup.messageId }).from(inboundDedup).where(dedupScope);
       if (duplicate) return { status: "duplicate" as const, messageId: duplicate.messageId };
@@ -226,6 +244,7 @@ export async function processAutomationJob(context: MailContext, job: MailJob): 
   ]);
   const mailboxAddresses = new Set([inbox.email, ...aliases.map(({ email }) => email)].map((email) => email.toLowerCase()));
   const recipientAddresses = recipients.map(({ email }) => email);
+  let missingProvider = false;
   for (const rule of rules) {
     // Jobs queued before label assignment moved to ingestion still apply their label rules here.
     if (rule.action === "label" && job.payload.labelsApplied === true) continue;
@@ -273,9 +292,17 @@ export async function processAutomationJob(context: MailContext, job: MailJob): 
           ? await db.select().from(attachments).where(eq(attachments.messageId, message.id)) : undefined,
       }, undefined, inbox.organizationId);
     } catch (error) {
-      if (!(error instanceof ForbiddenError || error instanceof ConflictError)) throw error;
+      if (error instanceof NoSendingProviderError) {
+        missingProvider = true;
+        console.warn(JSON.stringify({
+          event: "automation_send_failed", reason: "no_send_provider", inboxId: inbox.id, ruleId: rule.id,
+        }));
+      } else if (!(error instanceof ForbiddenError || error instanceof ConflictError)) {
+        throw error;
+      }
     }
   }
+  if (missingProvider) await failBackgroundJob(db, job.id, job.lockToken, { safeError: "no_send_provider" });
 }
 
 export function forwardedText(message: typeof messages.$inferSelect, introduction?: string | null): string {

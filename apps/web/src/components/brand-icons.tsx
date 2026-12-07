@@ -10,9 +10,6 @@ import Vercel from '@thesvg/react/vercel'
 import WorkersaiCloudflare from '@thesvg/react/workersai-cloudflare'
 import {
   Cpu,
-  Download,
-  Inbox,
-  Send,
   Sparkles,
   type LucideIcon,
 } from 'lucide-react'
@@ -141,8 +138,7 @@ export function ProviderBrandIcon({
 
   if (mark) return <div className={tile}>{mark}</div>
 
-  const Glyph =
-    driver === 'smtp' ? Send : driver === 'imap' ? Inbox : driver === 'pop3' ? Download : driver === 'embedding' ? Sparkles : Cpu
+  const Glyph = driver === 'embedding' ? Sparkles : Cpu
   return (
     <div className={cn(tile, 'text-muted-foreground')}>
       <Glyph className={glyph} />

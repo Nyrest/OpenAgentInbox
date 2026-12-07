@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
 import worker, { createEmailWorker } from "./index";
 
-const endpoint = "https://inbox.example.com/webhooks/inbound/cloudflare/connection-example";
+const endpoint = "https://inbox.example.com/webhooks/providers/provider-example";
 const secret = "interoperability-fixture-signing-secret";
 const raw = Buffer.concat([
   Buffer.from("From: sender@example.net\r\nTo: mail@example.com\r\nSubject: Test message\r\n"

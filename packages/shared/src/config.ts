@@ -21,7 +21,7 @@ export const userPreferencesSchema = z.object({
 });
 export type UserPreferences = z.infer<typeof userPreferencesSchema>;
 
-export const SETUP_STEPS = ["inbound", "outbound", "embedding", "reranker"] as const;
+export const SETUP_STEPS = ["mail", "embedding", "reranker"] as const;
 export const setupStepSchema = z.enum(SETUP_STEPS);
 export const setupStepStatusSchema = z.enum(["pending", "completed", "skipped"]);
 export const providerSettingsInputSchema = z.strictObject({

@@ -1,1 +1,0 @@
-ALTER TABLE "messages" ADD COLUMN "raw_is_original" boolean DEFAULT true NOT NULL;

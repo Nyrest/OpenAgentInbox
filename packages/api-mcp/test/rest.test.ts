@@ -2,11 +2,11 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import {
-  AttachmentService, AuthzService, DomainService, DraftService, EventService, InboxService, LabelService,
-  MessageService, MetricsService, SearchService,
+  AttachmentService, AuthzService, DomainService, DomainSetupService, DraftService, EventService, InboxService, LabelService,
+  MessageService, MetricsService, ProviderService, SearchService,
 } from "@openagentinbox/core";
 import {
-  apiIdempotency, backgroundJobs, createDbClient, eventSubscriptions, inboxes, member, messages as messageTable,
+  apiIdempotency, backgroundJobs, createDbClient, domains, eventSubscriptions, inboxes, member, messages as messageTable,
   organization, providerConnections, runMigrations, threads, user,
 } from "@openagentinbox/db";
 import { type Scope } from "@openagentinbox/shared";
@@ -21,7 +21,7 @@ const { db } = client;
 const storage = new MemoryStreamingStorage();
 const scopes: Scope[] = [
   "inboxes:read", "inboxes:manage", "messages:read", "messages:send", "drafts:manage", "attachments:read",
-  "labels:manage", "events:read", "events:manage", "metrics:read", "domains:manage",
+  "labels:manage", "events:read", "events:manage", "metrics:read", "domains:manage", "providers:manage",
 ];
 let cookieChecks = 0;
 const authz = new AuthzService(db, {
@@ -39,10 +39,16 @@ const authz = new AuthzService(db, {
   },
 });
 const messages = new MessageService(db, authz, storage);
+const dns = {
+  resolveNs: async () => [], resolveTxt: async () => [], resolveMx: async () => [], resolveCname: async () => [],
+};
+const domainService = new DomainService(db, authz, { dns });
+const providers = new ProviderService(db, authz, { env: { APP_ENCRYPTION_KEY: "ac".repeat(32) } });
 const services: TransportServices = {
   db, authz, messages,
   attachments: new AttachmentService(db, authz, storage),
-  domains: new DomainService(db, authz),
+  domains: domainService,
+  domainSetup: new DomainSetupService(db, authz, providers, domainService, { dns, confirmationSecret: "rest-fixture" }),
   drafts: new DraftService(db, authz, messages),
   events: new EventService(db, authz, {
     encryptionKey: "89".repeat(32),
@@ -51,6 +57,7 @@ const services: TransportServices = {
   inboxes: new InboxService(db, authz),
   labels: new LabelService(db, authz),
   metrics: new MetricsService(db, authz),
+  providers,
   search: new SearchService(db, authz),
 };
 const handler = createRestHandler(services, { resourceUrl, resourceMetadataUrl: origin + "/.well-known/oauth-protected-resource/api/v1" });
@@ -75,14 +82,17 @@ beforeAll(async () => {
   ]);
   await db.insert(user).values({ id: "user-a", email: "user@example.com", name: "User" });
   await db.insert(member).values({ id: "member-a", organizationId: "org-a", userId: "user-a", role: "owner" });
-  await db.insert(providerConnections).values({
-    id: "smtp", organizationId: "org-a", direction: "outbound", driver: "smtp", name: "SMTP",
-    encryptedConfig: { encrypted: "fixture-not-used" },
+  const provider = await services.providers.create({ credential: "session", userId: "user-a", scopes: [] }, "org-a", {
+    driver: "resend", name: "Resend", fields: { apiKey: "re_transport_fixture" },
   });
+  await db.insert(domains).values([
+    { id: "domain-a", organizationId: "org-a", name: "example.com", status: "verified", sendProviderId: provider.id },
+    { id: "domain-b", organizationId: "org-b", name: "other.example.com", status: "verified" },
+  ]);
   await db.insert(inboxes).values([
-    { id: "box-a", email: "box-a@example.com", organizationId: "org-a", outboundProviderId: "smtp" },
-    { id: "box-hidden", email: "box-hidden@example.com", organizationId: "org-a" },
-    { id: "box-b", email: "box-b@example.com", organizationId: "org-b" },
+    { id: "box-a", email: "box-a@example.com", organizationId: "org-a", domainId: "domain-a" },
+    { id: "box-hidden", email: "box-hidden@example.com", organizationId: "org-a", domainId: "domain-a" },
+    { id: "box-b", email: "box-b@other.example.com", organizationId: "org-b", domainId: "domain-b" },
   ]);
 }, 20_000);
 
@@ -158,9 +168,11 @@ test("manages inbox aliases, access rules, automation rules, labels, members and
   const updated = await request(inbox, json("PATCH", { displayName: "Primary inbox" }, "name-once"));
   expect(updated.status).toBe(200);
   expect(await updated.json()).toMatchObject({ displayName: "Primary inbox" });
-  const alias = await request(inbox + "/aliases", json("POST", { email: "alias@example.com" }));
+  const alias = await request(inbox + "/aliases", json("POST", { domainId: "domain-a", localPart: "O'Hare" }));
   expect(alias.status).toBe(201);
-  expect(await (await request(inbox + "/aliases")).json()).toEqual([expect.objectContaining({ email: "alias@example.com" })]);
+  expect(await (await request(inbox + "/aliases")).json()).toEqual([
+    expect.objectContaining({ domainId: "domain-a", email: "o'hare@example.com" }),
+  ]);
   const access = await request(inbox + "/access-rules", json("POST", {
     action: "block", operation: "receive", pattern: "*@spam.example.com",
   }));
@@ -180,8 +192,61 @@ test("manages inbox aliases, access rules, automation rules, labels, members and
   const domain = await request("/organizations/org-a/domains", json("POST", { name: "organization.example.org" }));
   expect(domain.status).toBe(201);
   const detail = await domain.json() as { id: string; dnsRecords: Array<{ type: string }> };
+  expect(detail).toMatchObject({ receiveProviderId: null, sendProviderId: null });
   expect(detail.dnsRecords[0]?.type).toBe("TXT");
   expect((await request(`/organizations/org-b/domains/${detail.id}`)).status).toBe(403);
+});
+
+test("publishes provider capabilities and domain roles and archives unlinked connections", async () => {
+  const path = "/organizations/org-a/providers";
+  const list = await request(path);
+  const [linked] = await list.json() as { id: string }[];
+  expect(list.status).toBe(200);
+  expect(linked).toMatchObject({
+    capabilities: { receive: false, send: true, deliveryEvents: false },
+    domains: [{ id: "domain-a", name: "example.com", role: "send" }],
+  });
+  expect((await request(`${path}/${linked!.id}`, { method: "DELETE" })).status).toBe(409);
+  expect((await request(path, {}, "limited")).status).toBe(403);
+  const created = await request(path, json("POST", {
+    driver: "resend", name: "Unlinked", fields: { apiKey: "re_unlinked_fixture" },
+  }));
+  expect(created.status).toBe(201);
+  const provider = await created.json() as { id: string };
+  expect(provider).toMatchObject({ fields: {}, configuredSecretFields: ["apiKey"], domains: [] });
+  const providerPath = `${path}/${provider.id}`;
+  expect((await request(providerPath, { method: "DELETE" })).status).toBe(204);
+  expect((await request(providerPath)).status).toBe(404);
+  expect(await (await request(path)).json()).toEqual([linked]);
+  const [stored] = await db.select().from(providerConnections).where(eq(providerConnections.id, provider.id));
+  expect(stored).toMatchObject({ enabled: false, archivedAt: expect.any(Date) });
+});
+
+test("assigns domain providers with the domain scope and rejects local parts that cannot receive outbound mail", async () => {
+  const provider = await providers.create({ credential: "session", userId: "user-a", scopes: [] }, "org-a", {
+    driver: "cloudflare", name: "Domain link fixture", fields: {
+      accountId: "fixture-account", apiToken: "fixture-token", webhookSecret: "cloudflare-domain-link-fixture-secret",
+    },
+  });
+  await db.insert(domains).values({ id: "domain-link", organizationId: "org-a", name: "api-link.example" });
+  const path = "/domains/domain-link/providers";
+  expect((await request(path, json("PUT", { receiveProviderId: provider.id }), "limited")).status).toBe(403);
+  expect((await request("/domains/domain-b/providers", json("PUT", { receiveProviderId: provider.id }))).status).toBe(404);
+  const linked = await request(path, json("PUT", { receiveProviderId: provider.id, sendProviderId: provider.id }));
+  expect(linked.status).toBe(200);
+  expect(await linked.json()).toMatchObject({ id: "domain-link", receiveProviderId: provider.id, sendProviderId: provider.id });
+  const cleared = await request(path, {
+    ...json("PUT", { sendProviderId: null }),
+    headers: { "content-type": "application/json", authorization: "Bearer oauth-api" },
+  }, null);
+  expect(cleared.status).toBe(200);
+  expect(await cleared.json()).toMatchObject({ receiveProviderId: provider.id, sendProviderId: null });
+  expect(getOpenApiDocument().paths?.["/domains/{domainId}/providers"]?.put).toMatchObject({ operationId: "setDomainProviders" });
+
+  const invalid = { domainId: "domain-a", localPart: "orders!ops" };
+  expect((await request("/organizations/org-a/inboxes", json("POST", invalid))).status).toBe(400);
+  expect((await request("/inboxes/box-a", json("PATCH", { localPart: invalid.localPart }))).status).toBe(400);
+  expect((await request("/inboxes/box-a/aliases", json("POST", invalid))).status).toBe(400);
 });
 
 test("queues a send exactly once for an idempotency key and validates media types and method", async () => {
@@ -320,6 +385,7 @@ test("generates only the public routes in OpenAPI 3.1 and serves the pinned Scal
   expect(spec.openapi).toBe("3.1.0");
   expect(spec.servers).toEqual([{ url: "/api/v1" }]);
   expect(spec.paths?.["/inboxes/{inboxId}/messages"]?.post?.security).toEqual([{ ApiKey: [] }, { OAuthBearer: [] }]);
+  expect(spec.paths?.["/organizations/{organizationId}/providers/{providerId}"]?.delete?.summary).toBe("Archive a provider connection");
   expect(spec.paths?.["/search"]?.get).toBeDefined();
   expect(spec.paths?.["/api/auth"]).toBeUndefined();
   expect(spec.paths?.["/mcp"]).toBeUndefined();

@@ -1,2 +1,2 @@
-# Copy to .dev.vars for local development. Use the value from the inbound connection.
+# Copy to .dev.vars for local development. Use the value from the provider.
 OAI_WEBHOOK_SECRET=

@@ -17,14 +17,13 @@ function endpointError(error: unknown, event: string, fallbackStatus = 500): Res
 }
 
 export function createWebhookHandler(
-  route: 'cloudflare' | 'resend-inbound' | 'resend-events' | 'ses',
   getServices: () => Promise<{ providerIngress: Pick<ProviderIngressService, 'receive'> }> = getWebRuntime,
 ) {
-  return async ({ request, params }: { request: Request; params: { connectionId: string } }) => {
+  return async ({ request, params }: { request: Request; params: { providerId: string } }) => {
     try {
-      if (params.connectionId.length > 128) throw new NotFoundError()
+      if (params.providerId.length > 128) throw new NotFoundError()
       const { providerIngress } = await getServices()
-      await providerIngress.receive(params.connectionId, route, request)
+      await providerIngress.receive(params.providerId, request)
       return new Response(null, { status: 204 })
     } catch (error) {
       if (error instanceof WebhookVerificationError) return new Response(null, { status: 401 })

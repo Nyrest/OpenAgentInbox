@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import {
-  aiProviderConfigs, attachments, backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, inboxes, member, messageEmbeddings,
+  aiProviderConfigs, attachments, backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, domains, inboxes, member, messageEmbeddings,
   messageRecipients, messages, messageSearchDocuments, organization, runMigrations, threads, user,
 } from "@openagentinbox/db";
 import { ForbiddenError, SsrfBlockedError, ValidationError, type ActorContext } from "@openagentinbox/shared";
@@ -65,9 +65,13 @@ beforeAll(async () => {
     { id: "search-owner-member", organizationId: "search-org", userId: owner.userId!, role: "owner" },
     { id: "search-outsider-member", organizationId: "private-org", userId: outsider.userId!, role: "owner" },
   ]);
+  await db.insert(domains).values([
+    { id: "search-domain", organizationId: "search-org", name: "example.org", status: "verified" },
+    { id: "private-domain", organizationId: "private-org", name: "private.example.org", status: "verified" },
+  ]);
   await db.insert(inboxes).values([
-    { id: "search-inbox", organizationId: "search-org", email: "search@example.org" },
-    { id: "private-inbox", organizationId: "private-org", email: "private@example.org" },
+    { id: "search-inbox", organizationId: "search-org", domainId: "search-domain", email: "search@example.org" },
+    { id: "private-inbox", organizationId: "private-org", domainId: "private-domain", email: "private@private.example.org" },
   ]);
   await db.insert(threads).values([
     { id: "search-thread", organizationId: "search-org", inboxId: "search-inbox" },
@@ -300,7 +304,9 @@ test("locks environment overrides and indexes them separately from stored model 
 
 test("hybrid cursors cover all results beyond the old candidate ceiling and reranked prefix", async () => {
   const ids = Array.from({ length: 213 }, (_, index) => `hybrid-page-${String(index).padStart(3, "0")}`);
-  await db.insert(inboxes).values({ id: "hybrid-page", organizationId: "search-org", email: "hybrid-page@example.org" });
+  await db.insert(inboxes).values({
+    id: "hybrid-page", organizationId: "search-org", domainId: "search-domain", email: "hybrid-page@example.org",
+  });
   await db.insert(threads).values({ id: "hybrid-page", inboxId: "hybrid-page", organizationId: "search-org" });
   await db.insert(messages).values(ids.map((id, index) => ({
     id, inboxId: "hybrid-page", organizationId: "search-org", threadId: "hybrid-page",

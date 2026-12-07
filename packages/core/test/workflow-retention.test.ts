@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
 import {
-  backgroundJobs, createDbClient, eventSubscriptions, inboxes, messages, organization, outboxEvents,
+  backgroundJobs, createDbClient, domains, eventSubscriptions, inboxes, messages, organization, outboxEvents,
   runMigrations, threads, webhookDeliveries,
 } from "@openagentinbox/db";
 import { ConflictError } from "@openagentinbox/shared";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
 import { AuthzService } from "../src/authz";
 import { MAIL_SEND_JOB, queueOutbound } from "../src/outbound-mail";
+import { ProviderService } from "../src/provider-service";
 import { WEBHOOK_DELIVERY_JOB } from "../src/webhook-delivery";
 import { pruneWorkflowHistory } from "../src/workflow-retention";
 
@@ -20,7 +21,8 @@ test("retention prunes old terminal work and metadata while preserving delivery 
     const organizationId = "retention-org";
     const inboxId = "receipt-box";
     await db.insert(organization).values({ id: organizationId, name: "Retention", slug: "retention" });
-    await db.insert(inboxes).values({ id: inboxId, organizationId, email: "receipt@example.com" });
+    await db.insert(domains).values({ id: "receipt-domain", organizationId, name: "example.com", status: "verified" });
+    await db.insert(inboxes).values({ id: inboxId, organizationId, domainId: "receipt-domain", email: "receipt@example.com" });
     await db.insert(threads).values({ id: "active-thread", organizationId, inboxId });
     await db.insert(messages).values({
       id: "active-message", organizationId, inboxId, threadId: "active-thread", fromAddress: "receipt@example.com",
@@ -61,7 +63,7 @@ test("retention prunes old terminal work and metadata while preserving delivery 
     const authz = new AuthzService(db, {
       verifySession: async () => null, verifyApiKey: async () => null, verifyOAuthToken: async () => null,
     });
-    const context = { db, authz, storage: new MemoryStreamingStorage() };
+    const context = { db, authz, storage: new MemoryStreamingStorage(), providers: new ProviderService(db, authz) };
     const retry = { inboxId, idempotencyKey: "retry-send", fingerprint: "original" };
     await expect(queueOutbound(context, retry, undefined, organizationId)).resolves.toEqual({
       duplicate: true, messageId: "sent", jobId: "send", scheduledId: "schedule",

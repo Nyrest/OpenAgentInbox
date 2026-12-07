@@ -2,7 +2,7 @@ import { request } from "node:https";
 import { Readable } from "node:stream";
 import { nodeReadable } from "@openagentinbox/mail-engine";
 import { ValidationError } from "@openagentinbox/shared";
-import { assertSafeExternalUrl, resolveAndValidateHostname, type HostResolver } from "@openagentinbox/shared/ssrf";
+import { assertSafeExternalUrl, type HostResolver } from "@openagentinbox/shared/ssrf";
 import type { BinarySource, OutboundMessage, ProviderFields, WebhookResult } from "./contracts";
 
 export type ProviderFetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
@@ -10,7 +10,6 @@ export type ProviderOptions = {
   fetch?: ProviderFetch;
   resolver?: HostResolver;
   download?: (url: string) => Promise<ReadableStream<Uint8Array>>;
-  mailConnection?: { resolveAddress(hostname: string): Promise<string>; ca?: string };
 };
 
 export class ProviderError extends Error {
@@ -133,20 +132,6 @@ export async function requestJson(
   } catch {
     throw new ProviderError("Provider returned an invalid response", method === "GET" || idempotent ? "temporary" : "unknown");
   }
-}
-
-export async function mailTarget(fields: ProviderFields, options: ProviderOptions) {
-  const hostname = required(fields, "host").replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  const port = Number(required(fields, "port"));
-  const tls = required(fields, "tls");
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || !["implicit", "starttls"].includes(tls)) {
-    throw new ValidationError("Mail provider requires a valid port and TLS mode");
-  }
-  const host = options.mailConnection
-    ? await options.mailConnection.resolveAddress(hostname)
-    : (await resolveAndValidateHostname(hostname, options.resolver))[0]?.address;
-  if (!host) throw new ValidationError("Missing provider host address");
-  return { host, hostname, port, secure: tls === "implicit", ca: options.mailConnection?.ca };
 }
 
 /** Download only over pinned HTTPS, with no redirects and no provider auth headers. */

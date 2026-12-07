@@ -1,22 +1,20 @@
+import { getProviderCapabilities, type ProviderDriver, type ProviderFields } from "@openagentinbox/providers";
 import {
   type ProviderSettingsInput, type SetupStep, type SetupStepState, ValidationError,
 } from "@openagentinbox/shared";
-import { assertSafeExternalUrl, resolveAndValidateHostname, type HostResolver } from "@openagentinbox/shared/ssrf";
+import { assertSafeExternalUrl, type HostResolver } from "@openagentinbox/shared/ssrf";
 import { z } from "zod";
 
 type Env = Record<string, string | undefined>;
 type Field = { env: string; schema: z.ZodType<string>; required: boolean; secret: boolean };
 type Driver = {
   fields: Record<string, Field>;
-  paired?: readonly [string, string];
+  complete?: (fields: ProviderFields) => boolean;
   inferFrom?: readonly string[];
 };
 
 const identifier = z.string().trim().min(1).max(256);
 const secret = z.string().min(1).max(4096);
-const host = z.string().trim().min(1).max(253).regex(/^[a-z\d.:[\]-]+$/i);
-const port = z.string().regex(/^\d{1,5}$/).refine((value) => Number(value) >= 1 && Number(value) <= 65535);
-const tls = z.enum(["implicit", "starttls"]);
 const httpUrl = z.url({ protocol: /^https?$/ }).max(2048).refine((value) => {
   const url = new URL(value);
   return !url.username && !url.password && !url.search && !url.hash;
@@ -30,94 +28,54 @@ function credential(env: string, required = true): Field {
   return { env, schema: secret, required, secret: true };
 }
 
-function mailbox(prefix: string): Driver {
+function mailDriver(driver: ProviderDriver, fields: Driver["fields"], inferFrom?: readonly string[]): Driver {
   return {
-    fields: {
-      host: field(`${prefix}_HOST`, host),
-      port: field(`${prefix}_PORT`, port),
-      tls: field(`${prefix}_TLS`, tls),
-      username: field(`${prefix}_USERNAME`),
-      password: credential(`${prefix}_PASSWORD`),
+    fields, inferFrom,
+    complete(values) {
+      if (driver === "ses") {
+        const { inboundTopicArn, eventsTopicArn, region } = values;
+        if (inboundTopicArn && inboundTopicArn === eventsTopicArn) return false;
+        if ([inboundTopicArn, eventsTopicArn].some((topic) => topic && topic.split(":")[3] !== region)) return false;
+      }
+      const { receive, send } = getProviderCapabilities(driver, values);
+      return receive || send;
     },
   };
 }
 
-const awsFields = {
-  region: field("AWS_REGION"),
-  accessKeyId: credential("AWS_ACCESS_KEY_ID", false),
-  secretAccessKey: credential("AWS_SECRET_ACCESS_KEY", false),
-  sessionToken: credential("AWS_SESSION_TOKEN", false),
-};
+const mailField = (env: string, schema: z.ZodType<string> = identifier) => field(env, schema, false);
+const mailSecret = (env: string, schema: z.ZodType<string> = secret): Field => ({ env, schema, required: false, secret: true });
+const snsTopic = identifier.regex(/^arn:(aws|aws-us-gov|aws-cn):sns:[a-z0-9-]+:\d{12}:[A-Za-z\d_\-.]{1,256}$/);
 
 export const providerDriverSettings: Record<SetupStep, { selector: string; drivers: Record<string, Driver> }> = {
-  inbound: {
-    selector: "INBOUND_PROVIDER",
+  mail: {
+    selector: "MAIL_PROVIDER",
     drivers: {
-      imap: { fields: { ...mailbox("IMAP").fields, mailbox: field("IMAP_MAILBOX", identifier, false) } },
-      pop3: mailbox("POP3"),
-      cloudflare: {
-        fields: {
-          webhookSecret: credential("CLOUDFLARE_INBOUND_WEBHOOK_SECRET"),
-          // Filled in by guided setup so the Worker and routing can be repaired with one click.
-          apiToken: credential("CLOUDFLARE_INBOUND_API_TOKEN", false),
-          accountId: field("CLOUDFLARE_INBOUND_ACCOUNT_ID", identifier, false),
-          zoneId: field("CLOUDFLARE_INBOUND_ZONE_ID", identifier, false),
-          domain: field("CLOUDFLARE_INBOUND_DOMAIN", identifier, false),
-          workerName: field("CLOUDFLARE_INBOUND_WORKER_NAME", identifier, false),
-          routing: field("CLOUDFLARE_INBOUND_ROUTING", z.enum(["all", "addresses"]), false),
-        },
-        inferFrom: ["webhookSecret"],
-      },
-      resend: {
-        fields: { apiKey: credential("RESEND_API_KEY"), webhookSecret: credential("RESEND_INBOUND_WEBHOOK_SECRET") },
-      },
-      ses: {
-        fields: {
-          ...awsFields, topicArn: field("SES_INBOUND_TOPIC_ARN"),
-          bucket: field("SES_INBOUND_BUCKET", identifier, false),
-          objectPrefix: field("SES_INBOUND_OBJECT_PREFIX", identifier, false),
-          domain: field("SES_INBOUND_DOMAIN", identifier, false),
-        },
-        paired: ["accessKeyId", "secretAccessKey"],
-        inferFrom: ["topicArn", "bucket"],
-      },
-    },
-  },
-  outbound: {
-    selector: "OUTBOUND_PROVIDER",
-    drivers: {
-      smtp: {
-        fields: {
-          host: field("SMTP_HOST", host),
-          port: field("SMTP_PORT", port),
-          tls: field("SMTP_TLS", tls),
-          username: field("SMTP_USERNAME", identifier, false),
-          password: credential("SMTP_PASSWORD", false),
-        },
-        paired: ["username", "password"],
-      },
-      cloudflare: {
-        fields: {
-          accountId: field("CLOUDFLARE_ACCOUNT_ID"), apiToken: credential("CLOUDFLARE_API_TOKEN"),
-          transport: field("CLOUDFLARE_EMAIL_TRANSPORT", z.enum(["rest", "smtp"]), false),
-        },
-      },
-      resend: {
-        fields: {
-          apiKey: credential("RESEND_API_KEY"),
-          webhookSecret: credential("RESEND_OUTBOUND_WEBHOOK_SECRET", false),
-        },
-      },
-      ses: {
-        fields: {
-          ...awsFields, configurationSet: field("SES_CONFIGURATION_SET", identifier, false),
-          topicArn: field("SES_OUTBOUND_TOPIC_ARN", identifier, false),
-          format: field("SES_OUTBOUND_FORMAT", z.enum(["raw", "formatted"]), false),
-          domain: field("SES_OUTBOUND_DOMAIN", identifier, false),
-        },
-        paired: ["accessKeyId", "secretAccessKey"],
-        inferFrom: ["configurationSet", "topicArn", "accessKeyId", "secretAccessKey"],
-      },
+      cloudflare: mailDriver("cloudflare", {
+        accountId: mailField("CLOUDFLARE_ACCOUNT_ID"),
+        apiToken: mailSecret("CLOUDFLARE_API_TOKEN"),
+        webhookSecret: mailSecret("CLOUDFLARE_INBOUND_WEBHOOK_SECRET", secret.refine((value) => Buffer.byteLength(value) >= 32)),
+        workerName: mailField("CLOUDFLARE_EMAIL_WORKER_NAME"),
+        routing: mailField("CLOUDFLARE_EMAIL_ROUTING", z.enum(["all", "addresses"])),
+        transport: mailField("CLOUDFLARE_EMAIL_TRANSPORT", z.enum(["rest", "smtp"])),
+      }),
+      resend: mailDriver("resend", {
+        apiKey: mailSecret("RESEND_API_KEY"),
+        webhookSecret: mailSecret("RESEND_WEBHOOK_SECRET", secret.regex(/^whsec_[A-Za-z0-9+/]+={0,2}$/)
+          .refine((value) => Buffer.from(value.slice(6), "base64").length >= 16)),
+      }),
+      ses: mailDriver("ses", {
+        region: mailField("AWS_REGION", identifier.regex(/^[a-z]{2}(?:-gov)?-[a-z]+-\d$/)),
+        accessKeyId: mailSecret("AWS_ACCESS_KEY_ID"),
+        secretAccessKey: mailSecret("AWS_SECRET_ACCESS_KEY"),
+        sessionToken: mailSecret("AWS_SESSION_TOKEN"),
+        inboundTopicArn: mailField("SES_INBOUND_TOPIC_ARN", snsTopic),
+        inboundBucket: mailField("SES_INBOUND_BUCKET"),
+        inboundObjectPrefix: mailField("SES_INBOUND_OBJECT_PREFIX"),
+        configurationSet: mailField("SES_CONFIGURATION_SET"),
+        eventsTopicArn: mailField("SES_EVENTS_TOPIC_ARN", snsTopic),
+        format: mailField("SES_OUTBOUND_FORMAT", z.enum(["raw", "formatted"])),
+      }, ["inboundTopicArn", "inboundBucket", "configurationSet", "eventsTopicArn", "accessKeyId", "secretAccessKey"]),
     },
   },
   embedding: {
@@ -148,9 +106,7 @@ export const providerDriverSettings: Record<SetupStep, { selector: string; drive
   },
 };
 
-export type ProviderTarget =
-  | ({ kind: "http" } & Awaited<ReturnType<typeof assertSafeExternalUrl>>)
-  | { kind: "mail"; hostname: string; addresses: Awaited<ReturnType<typeof resolveAndValidateHostname>> };
+export type ProviderTarget = { kind: "http" } & Awaited<ReturnType<typeof assertSafeExternalUrl>>;
 export type ResolvedProviderSettings = {
   step: SetupStep;
   driver: string;
@@ -164,9 +120,6 @@ export async function verifyProviderTarget(
   fields: Readonly<Record<string, string>>, resolve?: HostResolver,
 ): Promise<ProviderTarget | undefined> {
   if (fields.baseUrl) return { kind: "http", ...await assertSafeExternalUrl(fields.baseUrl, resolve) };
-  if (fields.host) {
-    return { kind: "mail", hostname: fields.host, addresses: await resolveAndValidateHostname(fields.host, resolve) };
-  }
   return undefined;
 }
 
@@ -197,8 +150,7 @@ function validateValues(definition: Driver, fields: Record<string, string>): boo
     if (value === undefined && !setting.required) continue;
     if (!setting.schema.safeParse(value).success) return false;
   }
-  const pair = definition.paired;
-  return !pair || (fields[pair[0]] === undefined) === (fields[pair[1]] === undefined);
+  return definition.complete?.(fields) ?? true;
 }
 
 function selectEnvironmentDriver(step: SetupStep, env: Env): { locked?: string; suggested?: string; detected: boolean } {

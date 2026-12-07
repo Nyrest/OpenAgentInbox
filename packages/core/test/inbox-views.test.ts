@@ -1,10 +1,11 @@
 import { PGlite } from "@electric-sql/pglite";
-import { attachments, createDbClient, inboxes, member, messageRecipients, messages, organization, runMigrations, threads, user } from "@openagentinbox/db";
-import { ForbiddenError, ValidationError, type ActorContext } from "@openagentinbox/shared";
+import { attachments, createDbClient, domains, inboxes, member, messageRecipients, messages, organization, runMigrations, threads, user } from "@openagentinbox/db";
+import { ConflictError, ForbiddenError, ValidationError, type ActorContext } from "@openagentinbox/shared";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { AuthzService } from "../src/authz";
 import type { InboxFolder } from "../src/inbox-filter-input";
+import { InboxService } from "../src/inbox-service";
 import { MessageService } from "../src/message-service";
 import { SearchService } from "../src/search-service";
 
@@ -13,6 +14,7 @@ const { db } = connection;
 const authz = new AuthzService(db, { verifySession: async () => null, verifyApiKey: async () => null, verifyOAuthToken: async () => null });
 const mail = new MessageService(db, authz, new MemoryStreamingStorage());
 const search = new SearchService(db, authz, { env: {} });
+const managedInboxes = new InboxService(db, authz);
 const owner: ActorContext = { credential: "session", userId: "owner", scopes: [] };
 const outsider: ActorContext = { credential: "session", userId: "outsider", scopes: [] };
 const scope = { organizationId: "org-a" };
@@ -33,9 +35,15 @@ beforeAll(async () => {
     { id: "member-b", organizationId: "org-b", userId: "owner", role: "owner" },
     { id: "member-c", organizationId: "org-b", userId: "outsider", role: "owner" },
   ]);
+  await db.insert(domains).values([
+    { id: "domain-a", organizationId: "org-a", name: "example.com", status: "verified" },
+    { id: "domain-a-alternate", organizationId: "org-a", name: "alternate.example.com", status: "verified" },
+    { id: "domain-a-pending", organizationId: "org-a", name: "pending.example.com" },
+    { id: "domain-b", organizationId: "org-b", name: "private.example.com", status: "verified" },
+  ]);
   await db.insert(inboxes).values([
-    { id: "inbox-a", organizationId: "org-a", email: "a@example.com" },
-    { id: "inbox-b", organizationId: "org-b", email: "b@example.com" },
+    { id: "inbox-a", organizationId: "org-a", domainId: "domain-a", email: "a@example.com" },
+    { id: "inbox-b", organizationId: "org-b", domainId: "domain-b", email: "b@private.example.com" },
   ]);
   await db.insert(threads).values([
     { id: "thread-a", organizationId: "org-a", inboxId: "inbox-a" },
@@ -104,4 +112,45 @@ test("structured criteria precede pagination and combine with text search", asyn
     expect.objectContaining({ id: "outbound", status: "sent", recipientAddress: "client@example.com", readAt: date(5), archivedAt: null, starred: false }),
   ]);
   expect((await search.searchInboxMessages(outsider, { ...scope, folder: "all", query: "Invoice" })).items).toEqual([]);
+});
+
+test("inboxes and aliases require a verified domain in the same workspace and use dot-atom local parts", async () => {
+  for (const domainId of ["domain-a-pending", "domain-b"]) {
+    await expect(managedInboxes.create(owner, "org-a", { domainId, localPart: "address" })).rejects.toThrow("Select a verified domain");
+    await expect(managedInboxes.addAlias(owner, "inbox-a", { domainId, localPart: "address" })).rejects.toThrow("Select a verified domain");
+  }
+  for (const localPart of [".start", "end.", "two..dots", "has space", "a@b", "x".repeat(65)]) {
+    await expect(managedInboxes.create(owner, "org-a", { domainId: "domain-a", localPart })).rejects.toBeInstanceOf(ValidationError);
+  }
+  const inbox = await managedInboxes.create(owner, "org-a", { domainId: "domain-a", localPart: "Mail.Team+Tag" });
+  expect(inbox.email).toBe("mail.team+tag@example.com");
+  const renamed = await managedInboxes.update(owner, inbox.id, { localPart: "Mail.Team" });
+  expect(renamed).toMatchObject({ domainId: "domain-a", email: "mail.team@example.com" });
+  const alias = await managedInboxes.addAlias(owner, inbox.id, { domainId: "domain-a-alternate", localPart: "Alias+Tag" });
+  expect(alias).toMatchObject({ domainId: "domain-a-alternate", email: "alias+tag@alternate.example.com" });
+  await expect(managedInboxes.create(owner, "org-a", { domainId: "domain-a-alternate", localPart: "ALIAS+TAG" }))
+    .rejects.toBeInstanceOf(ConflictError);
+  await expect(managedInboxes.addAlias(owner, inbox.id, { domainId: "domain-a", localPart: "Mail.Team" }))
+    .rejects.toBeInstanceOf(ConflictError);
+});
+
+test("replacing a catch-all leaves the other domains' catch-alls intact", async () => {
+  const first = await managedInboxes.create(owner, "org-a", { domainId: "domain-a", localPart: "first", isCatchAll: true });
+  const alternate = await managedInboxes.create(owner, "org-a", { domainId: "domain-a-alternate", localPart: "alternate", isCatchAll: true });
+  const last = await managedInboxes.create(owner, "org-a", { domainId: "domain-a", localPart: "last", isCatchAll: true });
+  expect((await managedInboxes.get(owner, first.id)).isCatchAll).toBe(false);
+  expect((await managedInboxes.get(owner, alternate.id)).isCatchAll).toBe(true);
+  await managedInboxes.update(owner, first.id, { isCatchAll: true });
+  expect((await managedInboxes.get(owner, last.id)).isCatchAll).toBe(false);
+  expect((await managedInboxes.get(owner, alternate.id)).isCatchAll).toBe(true);
+});
+
+test("an address stays reserved when another workspace verifies its domain", async () => {
+  await db.insert(domains).values([
+    { id: "old-domain", organizationId: "org-a", name: "transfer.example.com", status: "failed" },
+    { id: "new-domain", organizationId: "org-b", name: "transfer.example.com", status: "verified" },
+  ]);
+  await db.insert(inboxes).values({ organizationId: "org-a", domainId: "old-domain", email: "existing@transfer.example.com" });
+  await expect(managedInboxes.addAlias(outsider, "inbox-b", { domainId: "new-domain", localPart: "Existing" }))
+    .rejects.toBeInstanceOf(ConflictError);
 });

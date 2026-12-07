@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
 import { createDbClient, domains, member, organization, runMigrations, user, type DbClient } from "@openagentinbox/db";
 import type { AwsSetupClient, LiveDnsResolver } from "@openagentinbox/providers";
-import { ForbiddenError, NotFoundError, type ActorContext } from "@openagentinbox/shared";
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError, type ActorContext } from "@openagentinbox/shared";
 import { eq } from "drizzle-orm";
 import { AuthzService } from "../src/authz";
 import { DomainService } from "../src/domain-service";
@@ -172,7 +172,7 @@ describe("DomainSetupService", () => {
   test("links a Resend sending service, prepares the domain at Resend and lists every record it needs", async () => {
     domainId = (await domainService.create(owner, "dom-a", { name: "acme.com" })).id;
     resendId = (await providers.create(owner, "dom-a", {
-      direction: "outbound", driver: "resend", name: "Resend", fields: { apiKey: resendKey },
+      driver: "resend", name: "Resend", fields: { apiKey: resendKey },
     })).id;
 
     const view = await setup.link(owner, "dom-a", domainId, { sending: resendId });
@@ -209,20 +209,29 @@ describe("DomainSetupService", () => {
     await expect(setup.view(otherOwner, "dom-a", domainId)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(setup.view(viewer, "dom-a", domainId)).rejects.toBeInstanceOf(ForbiddenError);
     const foreign = await providers.create(otherOwner, "dom-b", {
-      direction: "outbound", driver: "resend", name: "Foreign", fields: { apiKey: resendKey },
+      driver: "resend", name: "Foreign", fields: { apiKey: resendKey },
     });
-    await expect(setup.link(owner, "dom-a", domainId, { sending: foreign.id })).rejects.toBeInstanceOf(NotFoundError);
+    await expect(setup.link(owner, "dom-a", domainId, { sending: foreign.id })).rejects.toBeInstanceOf(ValidationError);
     // A sending connection can't be chosen for receiving.
-    await expect(setup.link(owner, "dom-a", domainId, { receiving: resendId })).rejects.toBeInstanceOf(NotFoundError);
-    expect(await setup.registerFromProvider(otherOwner, "dom-b", { domain: "acme.com" })).toBeNull();
+    await expect(setup.link(owner, "dom-a", domainId, { receiving: resendId })).rejects.toBeInstanceOf(ValidationError);
+  });
+
+  test("reports action for a verified Resend domain with sending disabled", async () => {
+    const domain = await domainService.create(owner, "dom-a", { name: "receive-only.example" });
+    resendDomains.set("rd-no-send", {
+      id: "rd-no-send", name: domain.name, status: "verified",
+      capabilities: { sending: "disabled", receiving: "enabled" }, records: [],
+    });
+    const view = await setup.link(owner, "dom-a", domain.id, { sending: resendId });
+    expect(view.services.sending).toMatchObject({ status: "action", reason: "resendSendingOff" });
   });
 
   test("warns before moving mail away from the current mail host when SES receives", async () => {
     sesId = (await providers.create(owner, "dom-a", {
-      direction: "inbound", driver: "ses", name: "SES inbound",
+      driver: "ses", name: "SES receiving",
       fields: {
         region: "us-east-1", accessKeyId: "AKIAIOSFODNN7EXAMPLE", secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-        topicArn: "arn:aws:sns:us-east-1:123456789012:inbound",
+        inboundTopicArn: "arn:aws:sns:us-east-1:123456789012:inbound",
       },
     })).id;
     const view = await setup.link(owner, "dom-a", domainId, { receiving: sesId });
@@ -274,7 +283,7 @@ describe("DomainSetupService", () => {
     expect((await setup.disconnectDns(owner, "dom-a", domainId)).domain.dnsConnected).toBe(false);
   });
 
-  test("reports the domain ready once live DNS matches, and new inboxes inherit its services", async () => {
+  test("verifies domain ownership once live DNS matches and creates an inbox on the linked domain", async () => {
     for (const record of cloudflareRecords) {
       if (record.type === "MX") mx.set(record.name, [...(record.name === "acme.com" ? [] : mx.get(record.name) ?? []), { exchange: record.content, priority: record.priority ?? 10 }]);
       else if (record.type === "CNAME") cname.set(record.name, [record.content]);
@@ -288,7 +297,52 @@ describe("DomainSetupService", () => {
     expect(view.services.receiving?.status).toBe("pending");
     expect(view.ready).toBe(false);
 
-    const inbox = await inboxes.create(owner, "dom-a", { email: "hello@acme.com" });
-    expect(inbox).toMatchObject({ inboundProviderId: sesId, outboundProviderId: resendId });
+    const inbox = await inboxes.create(owner, "dom-a", { domainId, localPart: "hello" });
+    expect(inbox).toMatchObject({ domainId, email: "hello@acme.com" });
+    expect(view.domain).toMatchObject({ receiveProviderId: sesId, sendProviderId: resendId, status: "verified" });
+    await expect(domainService.remove(owner, "dom-a", domainId)).rejects.toThrow("Domain still has inboxes");
+    const aliasDomain = await domainService.create(owner, "dom-a", { name: "alias.acme.com" });
+    txt.set("_openagentinbox.alias.acme.com", [[aliasDomain.dnsRecords[0]!.value]]);
+    await domainService.verify(owner, "dom-a", aliasDomain.id);
+    await inboxes.addAlias(owner, inbox.id, { domainId: aliasDomain.id, localPart: "contact" });
+    await expect(domainService.remove(owner, "dom-a", aliasDomain.id)).rejects.toThrow("Domain still has inboxes");
+    expect(await setup.registerFromProvider(otherOwner, "dom-b", { domain: "acme.com" })).toBeNull();
+  });
+
+  test("allows a shared pending name, then reserves it for the first workspace to verify", async () => {
+    const name = "pending.example.org";
+    const first = await domainService.create(owner, "dom-a", { name });
+    const second = await domainService.create(otherOwner, "dom-b", { name: "PENDING.Example.ORG" });
+    expect(second.id).not.toBe(first.id);
+    await expect(domainService.create(owner, "dom-a", { name })).rejects.toBeInstanceOf(ConflictError);
+    txt.set(`_openagentinbox.${name}`, [[first.dnsRecords[0]!.value], [second.dnsRecords[0]!.value]]);
+    const results = await Promise.allSettled([
+      domainService.verify(owner, "dom-a", first.id),
+      domainService.verify(otherOwner, "dom-b", second.id),
+    ]);
+    const verified = results.find((result) => result.status === "fulfilled");
+    const rejected = results.find((result) => result.status === "rejected");
+    expect(verified?.value.status).toBe("verified");
+    expect(rejected?.reason).toBeInstanceOf(ConflictError);
+    if (verified?.value.id === second.id) {
+      // Replace the losing claim, then confirm the verified name is unavailable for a new registration.
+      await domainService.remove(owner, "dom-a", first.id);
+      await expect(domainService.create(owner, "dom-a", { name })).rejects.toBeInstanceOf(ConflictError);
+    } else {
+      await domainService.remove(otherOwner, "dom-b", second.id);
+      await expect(domainService.create(otherOwner, "dom-b", { name })).rejects.toBeInstanceOf(ConflictError);
+    }
+  });
+
+  test("discovers a Cloudflare zone through any workspace provider and ignores archived providers", async () => {
+    const provider = await providers.create(owner, "dom-a", {
+      driver: "cloudflare", name: "DNS access", fields: { accountId: "acct-1", apiToken: cloudflareToken },
+    });
+    const subdomain = await domainService.create(owner, "dom-a", { name: "new.acme.com" });
+    ns.set(subdomain.name, ["ada.ns.cloudflare.com", "bob.ns.cloudflare.com"]);
+    expect((await setup.view(owner, "dom-a", subdomain.id)).automation?.state).toBe("ready");
+    await providers.remove(owner, "dom-a", provider.id);
+    expect((await setup.view(owner, "dom-a", subdomain.id)).automation?.state).toBe("needsToken");
+    await expect(setup.link(owner, "dom-a", subdomain.id, { sending: provider.id })).rejects.toBeInstanceOf(ValidationError);
   });
 });

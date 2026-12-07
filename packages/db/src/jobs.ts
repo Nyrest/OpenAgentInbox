@@ -61,11 +61,13 @@ export async function failBackgroundJob(
   db: Db,
   id: string,
   lockToken: string,
-  failure: { safeError: string; retryAt: Date },
+  failure: { safeError: string; retryAt?: Date },
 ): Promise<boolean> {
   const [job] = await db.update(jobs).set({
     ...unlocked,
-    status: sql`(case when ${jobs.attempts} < ${jobs.maxAttempts} then 'pending' else 'failed' end)::job_status`,
+    status: failure.retryAt
+      ? sql`(case when ${jobs.attempts} < ${jobs.maxAttempts} then 'pending' else 'failed' end)::job_status`
+      : "failed",
     runAt: failure.retryAt,
     lastError: failure.safeError,
     updatedAt: now,

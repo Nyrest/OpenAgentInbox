@@ -10,7 +10,7 @@ import {
   required, strings, textField, timestamp, timeoutMs, WebhookVerificationError, type ProviderOptions,
 } from "./common";
 import type {
-  InboundProvider, InboundProviderCapabilities, OutboundMessage, OutboundProvider, OutboundProviderCapabilities, ProviderFields,
+  InboundProvider, InboundProviderCapabilities, OutboundMessage, OutboundProvider, OutboundProviderCapabilities, ProviderFields, ProviderWebhook, WebhookResult,
 } from "./contracts";
 
 export type SesOptions = ProviderOptions & {
@@ -21,12 +21,11 @@ export type SesOptions = ProviderOptions & {
 };
 
 export const sesInboundCapabilities: InboundProviderCapabilities = {
-  supportsPush: true, supportsPolling: false, rawMessage: "original",
-  supportsFolderSync: false, supportsFlagSync: false, supportsIdle: false, supportsUidl: false, supportsRawMime: true,
+  supportsPush: true, rawMessage: "original", supportsRawMime: true,
 };
 
 export function sesOutboundCapabilities(fields: ProviderFields): OutboundProviderCapabilities {
-  const webhook = Boolean(fields.topicArn);
+  const webhook = Boolean(fields.eventsTopicArn);
   return {
     supportsDeliveryEvents: webhook, supportsBounceEvents: webhook, supportsComplaintEvents: webhook,
     supportsCustomHeaders: true, supportsAttachments: true, supportsRawMime: true,
@@ -78,8 +77,7 @@ function snsReceiver(topicArn: string, fields: ProviderFields, options: SesOptio
     }
   });
 
-  return async (request: Request) => {
-    const envelope = parseJson((await readWebhookBody(request)).toString("utf8"));
+  return async (envelope: Record<string, unknown>) => {
     if (envelope.TopicArn !== topicArn || !["1", "2"].includes(String(envelope.SignatureVersion))
       || !["Notification", "SubscriptionConfirmation", "UnsubscribeConfirmation"].includes(String(envelope.Type))) {
       throw new WebhookVerificationError();
@@ -131,11 +129,11 @@ function snsReceiver(topicArn: string, fields: ProviderFields, options: SesOptio
   };
 }
 
-export function createSesInbound(fields: ProviderFields, options: SesOptions = {}): InboundProvider {
+function createSesReceiptHandler(fields: ProviderFields, options: SesOptions) {
   const config = awsConfig(fields);
-  const receive = snsReceiver(required(fields, "topicArn"), fields, options);
+  const receive = snsReceiver(required(fields, "inboundTopicArn"), fields, options);
   const s3 = new S3Client(config);
-  const configuredBucket = fields.bucket;
+  const configuredBucket = fields.inboundBucket;
   const getRawObject = options.getRawObject ?? (async (bucket: string, key: string) => {
     const item = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }), { abortSignal: AbortSignal.timeout(timeoutMs) });
     if (!item.Body) throw new ProviderError("SES source object is empty", "temporary");
@@ -145,8 +143,6 @@ export function createSesInbound(fields: ProviderFields, options: SesOptions = {
     return item.Body.transformToWebStream() as ReadableStream<Uint8Array>;
   });
   return {
-    driver: "ses",
-    capabilities: sesInboundCapabilities,
     async testConnection() {
       if (!configuredBucket) return;
       try {
@@ -156,8 +152,8 @@ export function createSesInbound(fields: ProviderFields, options: SesOptions = {
         throw new ProviderError("SES source bucket verification failed", "temporary");
       }
     },
-    async handleWebhook(request) {
-      const result = await receive(request);
+    async receive(envelope: Record<string, unknown>): Promise<WebhookResult> {
+      const result = await receive(envelope);
       if (!result || result.payload.notificationType !== "Received") return emptyWebhook();
       const mail = parseObject(result.payload.mail);
       const receipt = parseObject(result.payload.receipt);
@@ -167,7 +163,7 @@ export function createSesInbound(fields: ProviderFields, options: SesOptions = {
       let raw: Uint8Array | ReadableStream<Uint8Array>;
       if (action.type === "S3") {
         const key = textField(action.objectKey);
-        if (!configuredBucket || action.bucketName !== configuredBucket || !key || (fields.objectPrefix && !key.startsWith(fields.objectPrefix))) {
+        if (!configuredBucket || action.bucketName !== configuredBucket || !key || (fields.inboundObjectPrefix && !key.startsWith(fields.inboundObjectPrefix))) {
           throw new WebhookVerificationError();
         }
         try {
@@ -193,6 +189,18 @@ export function createSesInbound(fields: ProviderFields, options: SesOptions = {
         recipients: actualRecipients.length ? actualRecipients : strings(mail.destination), originalRaw: true,
       }], events: [] };
     },
+  };
+}
+
+async function readEnvelope(request: Request) {
+  return parseJson((await readWebhookBody(request)).toString("utf8"));
+}
+
+export function createSesInbound(fields: ProviderFields, options: SesOptions = {}): InboundProvider {
+  const receipt = createSesReceiptHandler(fields, options);
+  return {
+    driver: "ses", capabilities: sesInboundCapabilities, testConnection: receipt.testConnection,
+    async handleWebhook(request) { return receipt.receive(await readEnvelope(request)); },
   };
 }
 
@@ -237,7 +245,7 @@ export function createSesOutbound(fields: ProviderFields, options: SesOptions = 
     const requestOptions = { abortSignal: AbortSignal.timeout(timeoutMs) };
     return command instanceof SendEmailCommand ? client.send(command, requestOptions) : client.send(command, requestOptions);
   });
-  const receive = fields.topicArn && snsReceiver(fields.topicArn, fields, options);
+  const receive = fields.eventsTopicArn ? createSesEventHandler(fields.eventsTopicArn, fields, options) : undefined;
   return {
     driver: "ses",
     capabilities: sesOutboundCapabilities(fields),
@@ -269,27 +277,45 @@ export function createSesOutbound(fields: ProviderFields, options: SesOptions = 
       if (!result.MessageId) throw new ProviderError("Amazon SES returned no message ID", "unknown");
       return { messageId: result.MessageId, accepted: recipients(message).map(address), rejected: [] };
     },
-    handleWebhook: receive ? async (request) => {
-      const result = await receive(request);
-      if (!result) return emptyWebhook();
-      const { id, payload, eventTime } = result;
-      const type = textField(payload.eventType) ?? textField(payload.notificationType);
-      if (!type || !Object.hasOwn(sesEvents, type)) return emptyWebhook();
-      const { status, property, recipientKey } = sesEvents[type]!;
-      const mail = parseObject(payload.mail);
-      const fields = payload[property] ? parseObject(payload[property]) : {};
-      const messageId = textField(mail.messageId);
-      if (!messageId) throw new ValidationError("SES event is missing the message ID");
-      const list = recipientKey ? fields[recipientKey] : mail.destination;
-      const recipients = (Array.isArray(list) ? list : []).flatMap((value) => {
-        const email = typeof value === "string" ? value : textField(parseObject(value).emailAddress);
-        return email ? [email] : [];
-      });
-      if (!recipients.length) return emptyWebhook();
-      return { messages: [], events: [{
-        id, type, status, messageId, recipients,
-        occurredAt: fields.timestamp ? timestamp(fields.timestamp) : eventTime,
-      }] };
-    } : undefined,
+    handleWebhook: receive ? async (request) => receive(await readEnvelope(request)) : undefined,
+  };
+}
+
+function createSesEventHandler(topicArn: string, fields: ProviderFields, options: SesOptions) {
+  const receive = snsReceiver(topicArn, fields, options);
+  return async (envelope: Record<string, unknown>): Promise<WebhookResult> => {
+    const result = await receive(envelope);
+    if (!result) return emptyWebhook();
+    const { id, payload, eventTime } = result;
+    const type = textField(payload.eventType) ?? textField(payload.notificationType);
+    if (!type || !Object.hasOwn(sesEvents, type)) return emptyWebhook();
+    const { status, property, recipientKey } = sesEvents[type]!;
+    const mail = parseObject(payload.mail);
+    const fields = payload[property] ? parseObject(payload[property]) : {};
+    const messageId = textField(mail.messageId);
+    if (!messageId) throw new ValidationError("SES event is missing the message ID");
+    const list = recipientKey ? fields[recipientKey] : mail.destination;
+    const recipients = (Array.isArray(list) ? list : []).flatMap((value) => {
+      const email = typeof value === "string" ? value : textField(parseObject(value).emailAddress);
+      return email ? [email] : [];
+    });
+    if (!recipients.length) return emptyWebhook();
+    return { messages: [], events: [{
+      id, type, status, messageId, recipients,
+      occurredAt: fields.timestamp ? timestamp(fields.timestamp) : eventTime,
+    }] };
+  };
+}
+
+export function createSesWebhook(fields: ProviderFields, options: SesOptions = {}): ProviderWebhook {
+  const receipt = fields.inboundTopicArn ? createSesReceiptHandler(fields, options) : undefined;
+  const events = fields.eventsTopicArn ? createSesEventHandler(fields.eventsTopicArn, fields, options) : undefined;
+  return {
+    async handleWebhook(request) {
+      const envelope = await readEnvelope(request);
+      if (receipt && envelope.TopicArn === fields.inboundTopicArn) return receipt.receive(envelope);
+      if (events && envelope.TopicArn === fields.eventsTopicArn) return events(envelope);
+      throw new WebhookVerificationError();
+    },
   };
 }

@@ -1,14 +1,14 @@
-import { attachmentSchema, inboxSchema, messageSchema, metricsSchema, threadSchema } from "@openagentinbox/shared";
+import { domainLinkInputSchema } from "@openagentinbox/core";
+import {
+  attachmentSchema, inboxSchema, messageSchema, metricsSchema, providerCapabilitiesSchema, providerDriverSchema, threadSchema,
+} from "@openagentinbox/shared";
 import { z } from "zod";
 
 const id = z.string();
 const date = z.iso.datetime();
 const bodyText = z.string().nullable();
 export const labels = z.object({ id, name: z.string(), color: z.string().nullable() });
-export const inbox = inboxSchema.extend({
-  active: z.boolean(), isCatchAll: z.boolean().optional(), signature: bodyText, domainId: id.nullable(), inboundProviderId: id.nullable(),
-  outboundProviderId: id.nullable(), updatedAt: date,
-});
+export const inbox = inboxSchema;
 export const thread = threadSchema.extend({
   organizationId: id, participants: z.array(z.string()), createdAt: date, updatedAt: date,
 });
@@ -52,7 +52,20 @@ export const sendReceipt = z.object({
 });
 export const domain = z.object({
   id, organizationId: id, name: z.string(), status: z.enum(["pending", "verified", "failed"]),
+  receiveProviderId: id.nullable(), sendProviderId: id.nullable(),
   cloudflareZoneId: id.nullable(), lastVerifiedAt: date.nullable(), createdAt: date, updatedAt: date,
+});
+export const setDomainProviders = z.strictObject({
+  receiveProviderId: domainLinkInputSchema.shape.receiving.describe("Receiving provider ID. Pass null to unlink."),
+  sendProviderId: domainLinkInputSchema.shape.sending.describe("Sending provider ID. Pass null to unlink."),
+});
+const providerHealth = z.enum(["unknown", "healthy", "unhealthy"]);
+export const provider = z.object({
+  id, organizationId: id, name: z.string(), driver: providerDriverSchema,
+  capabilities: providerCapabilitiesSchema, enabled: z.boolean(),
+  fields: z.record(z.string(), z.string()), configuredSecretFields: z.array(z.string()),
+  domains: z.array(z.object({ id, name: z.string(), role: z.enum(["receive", "send"]) })),
+  health: providerHealth, lastHealthCheckAt: date.nullable(), archivedAt: date.nullable(), createdAt: date, updatedAt: date,
 });
 export const event = z.object({
   id, organizationId: id, inboxId: id.nullable(), eventType: z.string(), occurredAt: date,
@@ -78,8 +91,7 @@ export const metricBreakdowns = z.object({
   breakdowns: z.object({
     organization: z.array(breakdown), inbox: z.array(breakdown), domain: z.array(breakdown),
     provider: z.array(breakdown.extend({ provider: z.object({
-      id, name: z.string(), driver: z.string(), direction: z.enum(["inbound", "outbound"]),
-      health: z.enum(["unknown", "healthy", "unhealthy"]), lastHealthCheckAt: date.nullable(),
+      id, name: z.string(), driver: providerDriverSchema, health: providerHealth, lastHealthCheckAt: date.nullable(),
     }).nullable() })),
   }),
 });

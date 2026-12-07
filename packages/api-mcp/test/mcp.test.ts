@@ -3,11 +3,11 @@ import { PGlite } from "@electric-sql/pglite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
-  AttachmentService, AuthzService, DomainService, DraftService, EventService, InboxService,
-  LabelService, MessageService, MetricsService, SearchService,
+  AttachmentService, AuthzService, DomainService, DomainSetupService, DraftService, EventService, InboxService,
+  LabelService, MessageService, MetricsService, ProviderService, SearchService,
 } from "@openagentinbox/core";
 import {
-  attachments, createDbClient, inboxes, member, messages, organization, outboxEvents, providerConnections,
+  attachments, createDbClient, domains, encryptSecret, inboxes, member, messages, organization, outboxEvents, providerConnections,
   runMigrations, threads, user,
 } from "@openagentinbox/db";
 import { scopeSchema } from "@openagentinbox/shared";
@@ -20,6 +20,7 @@ const keyHeaders = { "x-api-key": "test-readable-key" };
 const bearerHeaders = { authorization: "Bearer test-account-access-token" };
 const storedBytes = Buffer.from("attachment sample bytes");
 const storage = new MemoryStreamingStorage();
+const encryptionKey = "ad".repeat(32);
 let connection: ReturnType<typeof createDbClient>;
 let http: Bun.Server<undefined>;
 let endpoint: URL;
@@ -36,12 +37,18 @@ beforeAll(async () => {
   await db.insert(user).values({ id: "mcp-user", email: "mcp@example.net", name: "Account user" });
   await db.insert(member).values({ id: "mcp-member", userId: "mcp-user", organizationId: "mcp-org", role: "owner" });
   await db.insert(providerConnections).values({
-    id: "mcp-smtp", organizationId: "mcp-org", direction: "outbound", driver: "smtp", name: "Test SMTP",
-    encryptedConfig: { encrypted: "unused-in-transport-test" },
+    id: "mcp-resend", organizationId: "mcp-org", driver: "resend", name: "Test Resend",
+    encryptedConfig: { encrypted: encryptSecret(JSON.stringify({
+      organizationId: "mcp-org", driver: "resend", fields: { apiKey: "re_mcp_fixture" },
+    }), encryptionKey) }, capabilities: { send: true },
   });
+  await db.insert(domains).values([
+    { id: "mcp-domain", organizationId: "mcp-org", name: "example.net", status: "verified", sendProviderId: "mcp-resend" },
+    { id: "other-domain", organizationId: "other-org", name: "other.example.net", status: "verified" },
+  ]);
   await db.insert(inboxes).values([
-    { id: "mcp-inbox", organizationId: "mcp-org", email: "first@example.net", outboundProviderId: "mcp-smtp" },
-    { id: "other-inbox", organizationId: "other-org", email: "other@example.net" },
+    { id: "mcp-inbox", organizationId: "mcp-org", domainId: "mcp-domain", email: "first@example.net" },
+    { id: "other-inbox", organizationId: "other-org", domainId: "other-domain", email: "other@other.example.net" },
   ]);
   await db.insert(threads).values([
     { id: "mcp-thread", organizationId: "mcp-org", inboxId: "mcp-inbox", subject: "Incoming" },
@@ -86,6 +93,17 @@ beforeAll(async () => {
     },
   });
   const messageService = new MessageService(db, authz, storage);
+  const dns = {
+    resolveNs: async () => [], resolveTxt: async () => [], resolveMx: async () => [], resolveCname: async () => [],
+  };
+  const domainService = new DomainService(db, authz, { dns });
+  const providers = new ProviderService(db, authz, { env: { APP_ENCRYPTION_KEY: encryptionKey } });
+  const receiver = await providers.create({ credential: "session", userId: "mcp-user", scopes: [] }, "mcp-org", {
+    driver: "cloudflare", name: "MCP receiving provider", fields: { webhookSecret: "mcp-cloudflare-webhook-fixture-secret" },
+  });
+  await db.insert(domains).values({
+    id: "mcp-link-domain", organizationId: "mcp-org", name: "mcp-link.example", receiveProviderId: receiver.id,
+  });
   const registry = new McpExtensionRegistry()
     .registerTool("extension_actor", { inputSchema: z.strictObject({}), description: "Read the extension actor." },
       (_, { actor }) => dataResult({ credential: actor.credential }))
@@ -100,12 +118,14 @@ beforeAll(async () => {
   handle = createMcpHandler({
     db, authz,
     inboxes: new InboxService(db, authz),
-    domains: new DomainService(db, authz),
+    domains: domainService,
+    domainSetup: new DomainSetupService(db, authz, providers, domainService, { dns, confirmationSecret: "mcp-fixture" }),
     attachments: new AttachmentService(db, authz, storage),
     messages: messageService,
     drafts: new DraftService(db, authz, messageService),
     labels: new LabelService(db, authz),
     metrics: new MetricsService(db, authz),
+    providers,
     search: new SearchService(db, authz),
     events: new EventService(db, authz, {
       encryptionKey: "ab".repeat(32), resolveHostname: async () => [{ address: "8.8.8.8", family: 4 }],
@@ -138,6 +158,7 @@ test("official MCP client discovers and calls all core tool families with a scop
   await withClient(keyHeaders, async (client) => {
     const names = (await client.listTools()).tools.map(({ name }) => name);
     expect(names).toEqual(expect.arrayContaining([
+      "domains_set_providers",
       "inboxes_list", "inboxes_get", "inboxes_create", "inboxes_update", "threads_list", "threads_get",
       "messages_list", "messages_get", "messages_search", "messages_send", "messages_reply", "messages_forward",
       "drafts_list", "drafts_create", "drafts_update", "drafts_delete", "drafts_send",
@@ -145,8 +166,12 @@ test("official MCP client discovers and calls all core tool families with a scop
       "labels_list", "labels_apply", "access_rules_list", "access_rules_create", "access_rules_delete",
       "events_list", "events_subscribe", "events_unsubscribe", "metrics_overview", "metrics_breakdowns", "extension_actor",
     ]));
-    expect(names).toHaveLength(33);
+    expect(names).toHaveLength(34);
     expect(names.every((name) => /^[A-Za-z0-9._-]+$/.test(name))).toBe(true);
+    const unlinked = await client.callTool({
+      name: "domains_set_providers", arguments: { domainId: "mcp-link-domain", receiveProviderId: null },
+    });
+    expect(unlinked.structuredContent).toMatchObject({ id: "mcp-link-domain", receiveProviderId: null });
     const inboxes = await client.callTool({ name: "inboxes_list" });
     expect(inboxes.structuredContent).toMatchObject({ items: [{ id: "mcp-inbox" }], nextCursor: null });
     const other = await client.callTool({ name: "messages_get", arguments: { inboxId: "other-inbox", messageId: "other-message" } });
@@ -165,8 +190,9 @@ test("official MCP client discovers and calls all core tool families with a scop
     const extension = await client.callTool({ name: "extension_actor" });
     expect(extension.structuredContent).toEqual({ credential: "apiKey" });
     const created = await client.callTool({ name: "inboxes_create", arguments: {
-      organizationId: "mcp-org", inbox: { email: "created-from-mcp@example.net" },
+      organizationId: "mcp-org", inbox: { domainId: "mcp-domain", localPart: "created-from-mcp" },
     } });
+    expect(created.structuredContent).toMatchObject({ domainId: "mcp-domain", email: "created-from-mcp@example.net" });
     const { id } = z.object({ id: z.string() }).parse(created.structuredContent);
     const updated = await client.callTool({ name: "inboxes_update", arguments: {
       inboxId: id, changes: { displayName: "Updated from MCP" },
@@ -193,6 +219,8 @@ test("MCP uses attachment-only permission and supports bounded binary reads", as
     });
     const message = await client.callTool({ name: "messages_get", arguments: { inboxId: "mcp-inbox", messageId: "mcp-message" } });
     expect(message.isError).toBe(true);
+    const link = await client.callTool({ name: "domains_set_providers", arguments: { domainId: "mcp-link-domain" } });
+    expect(link.structuredContent).toMatchObject({ error: { code: "forbidden" } });
   });
 });
 

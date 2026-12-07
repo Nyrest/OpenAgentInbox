@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import {
-  AwsSetupClient, CloudflareSetupClient, cloudflareTokenTemplateUrl, cloudflareWorkerName, mergeSpf, sesInboundMxRecord,
+  AwsSetupClient, CloudflareSetupClient, cloudflareTokenTemplateUrl, cloudflareWorkerName, getProviderCapabilities, mergeSpf, sesInboundMxRecord,
   type AwsSetupClients, type ProviderFetch,
 } from "../src";
 
@@ -29,6 +29,28 @@ function cloudflareFake(routes: Record<string, (call: Call) => { status?: number
 }
 
 const ok = (result: unknown, extra: Record<string, unknown> = {}) => ({ body: { success: true, errors: [], result, ...extra } });
+
+test("provider discovery keeps Resend inbound MIME support and lists Cloudflare zones beyond page ten", async () => {
+  const fields = { apiKey: "re_fixture", webhookSecret: "fixture-secret" };
+  expect(getProviderCapabilities("resend", fields)).toMatchObject({
+    send: true, receive: true, rawMessage: "when_available", supportsRawMime: true,
+  });
+  expect(getProviderCapabilities("resend", { apiKey: fields.apiKey }).supportsRawMime).toBe(false);
+  const { fetcher, calls } = cloudflareFake({
+    "GET /zones": ({ path }) => {
+      const page = Number(new URL(path, "https://example.com").searchParams.get("page"));
+      const count = page === 11 ? 1 : 50;
+      return ok(Array.from({ length: count }, (_, index) => {
+        const id = String((page - 1) * 50 + index + 1).padStart(3, "0");
+        return { id, name: `zone-${id}.example.com`, account: { id: "account" } };
+      }), { result_info: { total_pages: 11 } });
+    },
+  });
+  const zones = await new CloudflareSetupClient(token, fetcher).listZones();
+  expect(calls).toHaveLength(11);
+  expect(zones).toHaveLength(501);
+  expect(zones.at(-1)?.id).toBe("501");
+});
 
 test("token template link pre-fills only documented Cloudflare permission keys", () => {
   const url = new URL(cloudflareTokenTemplateUrl());
@@ -155,7 +177,7 @@ test("SES receiving setup creates private storage and adds a rule to the existin
   const client = new AwsSetupClient(credentials, clients);
   const target = await client.prepareReceiving("abcdef123456");
   expect(target).toEqual({ topicArn, bucket: "openagentinbox-inbound-123456789012-abcdef123456", objectPrefix: "inbound/" });
-  await client.subscribe(topicArn, "https://mail.example.com/webhooks/inbound/ses/conn1");
+  await client.subscribe(topicArn, "https://mail.example.com/webhooks/providers/conn1");
   const result = await client.activateReceiving("abcdef123456", "Example.com", target);
   expect(result.ruleSetName).toBe("existing-set");
   expect(result.mx).toEqual(sesInboundMxRecord("us-west-2", "example.com"));

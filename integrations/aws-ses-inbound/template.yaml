@@ -9,9 +9,9 @@ Parameters:
     AllowedPattern: '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$'
   OpenAgentInboxWebhookUrl:
     Type: String
-    Description: Public HTTPS URL of the OpenAgentInbox SES inbound connection.
+    Description: Public HTTPS webhook URL of the OpenAgentInbox SES provider.
     MaxLength: 2048
-    AllowedPattern: '^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/webhooks/inbound/ses/[A-Za-z0-9_-]+$'
+    AllowedPattern: '^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/webhooks/providers/[A-Za-z0-9_-]+$'
   ObjectPrefix:
     Type: String
     Description: S3 key prefix ending with a slash.

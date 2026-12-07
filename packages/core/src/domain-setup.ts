@@ -1,14 +1,14 @@
-import { decryptSecret, domainDnsRecords, domains, encryptSecret, providerConnections, type Db } from "@openagentinbox/db";
+import { decryptSecret, domainDnsRecords, domains, encryptSecret, member, organization, providerConnections, type Db } from "@openagentinbox/db";
 import {
   AwsSetupClient, AwsSetupError, CloudflareApiError, CloudflareDnsService, CloudflareSetupClient, cloudflareTokenTemplateUrl, createLiveDnsResolver,
   detectDnsHost, detectMailHost, lookupNameservers, ProviderError, ResendDomainsClient, sesInboundMxRecord, validateAwsCredentials,
-  type AwsCredentials, type CloudflareDnsChange, type DnsHost, type LiveDnsResolver, type MailHost, type ProviderFetch,
+  type AwsCredentials, type CloudflareDnsChange, type DnsHost, type LiveDnsResolver, type MailHost, type ProviderDriver, type ProviderFetch,
 } from "@openagentinbox/providers";
 import { AppError, ConflictError, NotFoundError, ValidationError, type ActorContext } from "@openagentinbox/shared";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { AuthzService } from "./authz";
-import { publicDomain, type DomainService, type PublicDomain } from "./domain-service";
+import { createDomainSchema, DomainDnsUnavailableError, publicDomain, type DomainService, type PublicDomain } from "./domain-service";
 import type { ProviderService } from "./provider-service";
 
 const managers = ["owner", "admin"] as const;
@@ -46,13 +46,14 @@ export type SetupRecord = {
 };
 export type ServiceStatus = "ready" | "pending" | "action" | "info" | "error";
 export type ServiceReason =
-  | "noDnsNeeded" | "cloudflareRoutingOff" | "cloudflareManagesSending" | "resendReceivingOff" | "resendNotAdded"
+  | "cloudflareRoutingOff" | "cloudflareManagesSending" | "resendReceivingOff" | "resendSendingOff" | "resendNotAdded"
   | "sesNotAdded" | "sesReceivingRegion" | "vendorError";
+type ProviderRole = "receive" | "send";
 export type ServiceLink = {
-  direction: "inbound" | "outbound";
+  role: ProviderRole;
   id: string;
   name: string;
-  driver: string;
+  driver: ProviderDriver;
   status: ServiceStatus;
   reason?: ServiceReason;
   message?: string;
@@ -67,7 +68,7 @@ export type DomainSetupView = {
   dnsHost: DnsHost | null;
   mailHost: MailHost | null;
   services: { receiving: ServiceLink | null; sending: ServiceLink | null };
-  connections: { id: string; name: string; driver: string; direction: "inbound" | "outbound"; enabled: boolean }[];
+  connections: Connection[];
   records: SetupRecord[];
   automation: DomainAutomation | null;
   /** Following the plan moves incoming mail away from the mail service the domain uses today. */
@@ -86,7 +87,9 @@ export type DomainSetupOptions = {
 };
 
 type DomainRow = typeof domains.$inferSelect;
-type Connection = DomainSetupView["connections"][number];
+type RuntimeSettings = Awaited<ReturnType<ProviderService["readConnectionSettings"]>>;
+type Connection = Omit<RuntimeSettings, "fields">;
+type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Lookups = ReturnType<DomainSetupService["lookups"]>;
 
 const dmarcBaseline = "v=DMARC1; p=none";
@@ -167,13 +170,13 @@ export class DomainSetupService {
     const byId = new Map(connections.map((connection) => [connection.id, connection]));
     const countBy = new Map(counts.map((row) => [row.domainId, row]));
     return rows.map((row) => {
-      const receiving = row.inboundProviderId ? byId.get(row.inboundProviderId) : undefined;
-      const sending = row.outboundProviderId ? byId.get(row.outboundProviderId) : undefined;
+      const receiving = row.receiveProviderId ? byId.get(row.receiveProviderId) : undefined;
+      const sending = row.sendProviderId ? byId.get(row.sendProviderId) : undefined;
       const count = countBy.get(row.id);
       return {
         ...publicDomain(row),
-        receiving: receiving?.direction === "inbound" ? { id: receiving.id, name: receiving.name, driver: receiving.driver } : null,
-        sending: sending?.direction === "outbound" ? { id: sending.id, name: sending.name, driver: sending.driver } : null,
+        receiving: receiving ? { id: receiving.id, name: receiving.name, driver: receiving.driver } : null,
+        sending: sending ? { id: sending.id, name: sending.name, driver: sending.driver } : null,
         records: { total: count?.total ?? 0, verified: count?.verified ?? 0 },
       };
     });
@@ -196,30 +199,18 @@ export class DomainSetupService {
     try {
       await this.domainService.verify(actor, organizationId, domainId);
     } catch (error) {
-      if (!(error instanceof ConflictError)) throw error;
+      if (!(error instanceof DomainDnsUnavailableError)) throw error;
       // DNS lookups failed temporarily; the view below still reports what could be read.
     }
     return this.compute(organizationId, await this.load(organizationId, domainId), false);
   }
 
   /** Chooses which connected services receive and send mail for the domain. */
-  async link(actor: ActorContext, organizationId: string, domainId: string, input: unknown): Promise<DomainSetupView> {
+  async link(actor: ActorContext, organizationId: string | undefined, domainId: string, input: unknown): Promise<DomainSetupView> {
+    organizationId ??= actor.organizationId ?? await this.organizationForDomain(actor, domainId);
     await this.authorize(actor, organizationId);
     const parsed = parse(domainLinkInputSchema, input);
-    const connections = await this.connections(organizationId);
-    const pick = (value: string | null | undefined, direction: "inbound" | "outbound") => {
-      if (value === undefined || value === null) return value;
-      const found = connections.find((connection) => connection.id === value && connection.direction === direction);
-      if (!found) throw new NotFoundError();
-      return found.id;
-    };
-    const inboundProviderId = pick(parsed.receiving, "inbound");
-    const outboundProviderId = pick(parsed.sending, "outbound");
-    await this.db.update(domains).set({
-      ...(inboundProviderId !== undefined ? { inboundProviderId } : {}),
-      ...(outboundProviderId !== undefined ? { outboundProviderId } : {}),
-      updatedAt: new Date(),
-    }).where(this.scope(organizationId, domainId));
+    await this.saveLinks(actor, organizationId, domainId, parsed);
     return this.check(actor, organizationId, domainId);
   }
 
@@ -230,9 +221,7 @@ export class DomainSetupService {
     const domain = await this.load(organizationId, domainId);
     let zone: { id: string; name: string } | undefined;
     try {
-      const zones = await new CloudflareSetupClient(apiToken, this.options.fetch).listZones();
-      zone = zones.filter((candidate) => domain.name === candidate.name || domain.name.endsWith(`.${candidate.name}`))
-        .sort((a, b) => b.name.length - a.name.length)[0];
+      zone = await this.findCloudflareZone(domain.name, apiToken);
     } catch (error) {
       if ((error instanceof CloudflareApiError && error.isPermissionError) || error instanceof ValidationError) {
         return { ok: false as const, problem: "invalidToken" as const };
@@ -303,33 +292,68 @@ export class DomainSetupService {
 
   /**
    * Called after a provider wizard finishes for a domain: adds the domain if needed and links the new connections.
-   * Returns null when the domain belongs to another workspace.
+   * Returns null if another workspace's verification prevents registration.
    */
   async registerFromProvider(
     actor: ActorContext, organizationId: string,
-    input: { domain: string; inboundId?: string; outboundId?: string; cloudflareToken?: string },
+    input: { domain: string; receiveProviderId?: string; sendProviderId?: string; cloudflareToken?: string },
   ): Promise<string | null> {
     await this.authorize(actor, organizationId);
-    const name = clean(input.domain);
-    let [row] = await this.db.select().from(domains)
-      .where(and(eq(domains.organizationId, organizationId), eq(sql`lower(${domains.name})`, name)));
+    const { name } = parse(createDomainSchema, { name: input.domain });
+    const find = async () => {
+      const [row] = await this.db.select().from(domains)
+        .where(and(eq(domains.organizationId, organizationId), eq(sql`lower(${domains.name})`, name)));
+      return row;
+    };
+    let row = await find();
     if (!row) {
       try {
         const created = await this.domainService.create(actor, organizationId, { name });
         row = await this.load(organizationId, created.id);
       } catch (error) {
-        if (error instanceof ConflictError) return null;
-        throw error;
+        if (!(error instanceof ConflictError)) throw error;
+        row = await find();
+        if (!row) return null;
       }
     }
-    await this.db.update(domains).set({
-      ...(input.inboundId ? { inboundProviderId: input.inboundId } : {}),
-      ...(input.outboundId ? { outboundProviderId: input.outboundId } : {}),
-      ...(input.cloudflareToken && !row.dnsCredentials
-        ? { dnsCredentials: { encrypted: this.encryptToken(organizationId, row.id, input.cloudflareToken) } } : {}),
-      updatedAt: new Date(),
-    }).where(this.scope(organizationId, row.id));
+    await this.saveLinks(actor, organizationId, row.id, {
+      receiving: input.receiveProviderId, sending: input.sendProviderId,
+    }, input.cloudflareToken);
     return row.id;
+  }
+
+  private async saveLinks(
+    actor: ActorContext, organizationId: string, domainId: string,
+    links: z.infer<typeof domainLinkInputSchema>, cloudflareToken?: string,
+  ) {
+    await this.db.transaction(async (tx) => {
+      // Provider updates and archiving take the same lock before inspecting links.
+      const [org] = await tx.select({ id: organization.id }).from(organization)
+        .where(eq(organization.id, organizationId)).for("update");
+      if (!org) throw new NotFoundError();
+      await this.authz.requireOrganization(actor, organizationId, managers, "domains:manage", tx);
+      const [row] = await tx.select().from(domains).where(this.scope(organizationId, domainId)).for("update");
+      if (!row) throw new NotFoundError();
+      await this.requireCapability(tx, organizationId, links.receiving, "receive");
+      await this.requireCapability(tx, organizationId, links.sending, "send");
+      await tx.update(domains).set({
+        receiveProviderId: links.receiving,
+        sendProviderId: links.sending,
+        ...(cloudflareToken && !row.dnsCredentials
+          ? { dnsCredentials: { encrypted: this.encryptToken(organizationId, row.id, cloudflareToken) } } : {}),
+        updatedAt: new Date(),
+      }).where(this.scope(organizationId, domainId));
+    });
+  }
+
+  private async requireCapability(tx: Transaction, organizationId: string, providerId: string | null | undefined, role: ProviderRole) {
+    if (!providerId) return;
+    try {
+      await this.providers.getRuntimeConnection(organizationId, providerId, role, tx);
+    } catch (error) {
+      if (error instanceof NotFoundError) throw new ValidationError("Select an enabled provider with the required capability");
+      throw error;
+    }
   }
 
   // ---- computation -------------------------------------------------------
@@ -355,24 +379,23 @@ export class DomainSetupService {
     };
     if (ownership[0]) add({ purpose: "ownership", provider: null, type: "TXT", name: ownership[0].name, value: ownership[0].value, optional: false });
 
-    const find = (id: string | null, direction: "inbound" | "outbound") =>
-      id ? connections.find((connection) => connection.id === id && connection.direction === direction) ?? null : null;
-    const receiving = find(domain.inboundProviderId, "inbound");
-    const sending = find(domain.outboundProviderId, "outbound");
+    const find = (id: string | null) => connections.find((connection) => connection.id === id) ?? null;
+    const receiving = find(domain.receiveProviderId);
+    const sending = find(domain.sendProviderId);
     const services: DomainSetupView["services"] = { receiving: null, sending: null };
-    const resendWanted = { sending: sending?.driver === "resend", receiving: receiving?.driver === "resend" };
 
-    for (const connection of [receiving, sending]) {
+    for (const [role, connection] of [["receive", receiving], ["send", sending]] as const) {
       if (!connection) continue;
-      const link: ServiceLink = { direction: connection.direction, id: connection.id, name: connection.name, driver: connection.driver, status: "ready" };
+      const link: ServiceLink = { role, id: connection.id, name: connection.name, driver: connection.driver, status: "ready" };
       try {
+        const resendWanted = { sending: sending?.id === connection.id, receiving: receiving?.id === connection.id };
         await this.planService(organizationId, domain, connection, link, add, apexMx.map(({ exchange }) => clean(exchange)), prepare, resendWanted);
       } catch (error) {
         link.status = "error";
         link.reason = "vendorError";
         link.message = vendorMessage(error);
       }
-      services[connection.direction === "inbound" ? "receiving" : "sending"] = link;
+      services[role === "receive" ? "receiving" : "sending"] = link;
     }
 
     if (sending) {
@@ -399,16 +422,12 @@ export class DomainSetupService {
     add: (record: Omit<SetupRecord, "state" | "current" | "host" | "id">) => void,
     apexMx: string[], prepare: boolean, resendWanted: { sending: boolean; receiving: boolean },
   ) {
-    const inbound = connection.direction === "inbound";
+    const inbound = link.role === "receive";
+    const { fields } = await this.providers.getRuntimeConnection(organizationId, connection.id, link.role);
     const purposeFor = (type: string, name: string): SetupRecordPurpose =>
       type === "MX" && name === domain.name ? "receiving" : name.includes("._domainkey.") ? "signing" : "senderPolicy";
 
     switch (connection.driver) {
-      case "imap":
-      case "pop3":
-      case "smtp":
-        link.reason = "noDnsNeeded";
-        return;
       case "cloudflare":
         if (inbound) {
           // Email Routing manages its own MX and SPF records when it's turned on.
@@ -422,9 +441,9 @@ export class DomainSetupService {
         }
         return;
       case "ses": {
-        const { fields } = await this.providers.readConnectionSettings(organizationId, connection.id);
         const credentials = validateAwsCredentials({
-          region: fields.region ?? "", accessKeyId: fields.accessKeyId ?? "", secretAccessKey: fields.secretAccessKey ?? "",
+          region: fields.region ?? "", accessKeyId: fields.accessKeyId, secretAccessKey: fields.secretAccessKey,
+          sessionToken: fields.sessionToken,
         });
         if (inbound) {
           const mx = sesInboundMxRecord(credentials.region, domain.name);
@@ -458,7 +477,6 @@ export class DomainSetupService {
         return;
       }
       case "resend": {
-        const { fields } = await this.providers.readConnectionSettings(organizationId, connection.id);
         const client = new ResendDomainsClient(fields.apiKey ?? "", this.options.fetch);
         let found = await client.find(domain.name);
         if (!found && prepare) found = await client.create(domain.name, resendWanted);
@@ -474,13 +492,14 @@ export class DomainSetupService {
         if (inbound && !found.receiving) {
           link.status = "action";
           link.reason = "resendReceivingOff";
+        } else if (!inbound && !found.sending) {
+          link.status = "action";
+          link.reason = "resendSendingOff";
         } else if (found.status !== "verified" && found.status !== "partially_verified") {
           link.status = "pending";
         }
         return;
       }
-      default:
-        link.reason = "noDnsNeeded";
     }
   }
 
@@ -546,15 +565,24 @@ export class DomainSetupService {
     return null;
   }
 
-  /** A token from a Cloudflare connection set up for this domain (or its parent zone). */
+  /** Finds a workspace token with access to the domain's zone or its parent zone. */
   private async connectionToken(organizationId: string, domain: DomainRow, connections: Connection[]): Promise<string | null> {
     for (const connection of connections) {
-      if (connection.driver !== "cloudflare" || connection.direction !== "inbound") continue;
-      const { fields } = await this.providers.readConnectionSettings(organizationId, connection.id);
-      const zone = clean(fields.domain ?? "");
-      if (fields.apiToken && zone && (domain.name === zone || domain.name.endsWith(`.${zone}`))) return fields.apiToken;
+      if (connection.driver !== "cloudflare") continue;
+      try {
+        const { fields } = await this.providers.readConnectionSettings(organizationId, connection.id);
+        if (fields.apiToken && await this.findCloudflareZone(domain.name, fields.apiToken)) return fields.apiToken;
+      } catch (error) {
+        if (!(error instanceof ProviderError || error instanceof AppError)) throw error;
+      }
     }
     return null;
+  }
+
+  private async findCloudflareZone(domain: string, token: string) {
+    const zones = await new CloudflareSetupClient(token, this.options.fetch).listZones();
+    return zones.filter((zone) => domain === zone.name || domain.endsWith(`.${zone.name}`))
+      .sort((a, b) => b.name.length - a.name.length)[0];
   }
 
   // ---- persistence & helpers --------------------------------------------
@@ -588,11 +616,19 @@ export class DomainSetupService {
   }
 
   private async connections(organizationId: string): Promise<Connection[]> {
-    return this.db.select({
-      id: providerConnections.id, name: providerConnections.name, driver: providerConnections.driver,
-      direction: providerConnections.direction, enabled: providerConnections.enabled,
-    }).from(providerConnections).where(eq(providerConnections.organizationId, organizationId))
-      .orderBy(providerConnections.direction, providerConnections.name);
+    const rows = await this.db.select({ id: providerConnections.id }).from(providerConnections)
+      .where(and(eq(providerConnections.organizationId, organizationId), isNull(providerConnections.archivedAt)))
+      .orderBy(providerConnections.name, providerConnections.id);
+    const connections = await Promise.all(rows.map(async ({ id }) => {
+      try {
+        const { fields: _secret, ...connection } = await this.providers.readConnectionSettings(organizationId, id);
+        return connection;
+      } catch (error) {
+        if (error instanceof NotFoundError) return null;
+        throw error;
+      }
+    }));
+    return connections.filter((connection) => connection !== null);
   }
 
   private encryptToken(organizationId: string, domainId: string, token: string) {
@@ -608,6 +644,16 @@ export class DomainSetupService {
 
   private authorize(actor: ActorContext, organizationId: string) {
     return this.authz.requireOrganization(actor, organizationId, managers, "domains:manage");
+  }
+
+  private async organizationForDomain(actor: ActorContext, domainId: string) {
+    this.authz.requireScope(actor, "domains:manage");
+    if (!actor.userId) throw new NotFoundError();
+    const [row] = await this.db.select({ id: domains.organizationId }).from(domains).innerJoin(member, and(
+      eq(member.organizationId, domains.organizationId), eq(member.userId, actor.userId),
+    )).where(eq(domains.id, domainId));
+    if (!row) throw new NotFoundError();
+    return row.id;
   }
 
   private scope(organizationId: string, domainId: string) {

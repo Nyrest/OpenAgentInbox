@@ -13,17 +13,14 @@ export const pageSchema = <Item extends z.ZodType>(item: Item) => z.object({
   nextCursor: z.string().nullable(),
 });
 
-export const inboundDriverSchema = z.enum(["cloudflare", "resend", "ses", "imap", "pop3"]);
-export const outboundDriverSchema = z.enum(["cloudflare", "resend", "ses", "smtp"]);
+export const providerDriverSchema = z.enum(["cloudflare", "resend", "ses"]);
 export const deliveryStatusSchema = z.enum([
   "accepted", "delivered", "bounced", "complained", "deferred", "failed", "unknown",
 ]);
 export const inboundProviderCapabilitiesSchema = z.object({
   supportsPush: z.boolean(),
-  supportsPolling: z.boolean(),
   rawMessage: z.enum(["original", "when_available", "reconstructed"]),
-  supportsFolderSync: z.boolean(),
-  supportsFlagSync: z.boolean(),
+  supportsRawMime: z.boolean(),
 });
 export const outboundProviderCapabilitiesSchema = z.object({
   supportsDeliveryEvents: z.boolean(),
@@ -31,14 +28,24 @@ export const outboundProviderCapabilitiesSchema = z.object({
   supportsCustomHeaders: z.boolean(),
   supportsAttachments: z.boolean(),
   supportsIdempotency: z.boolean(),
+  supportsBounceEvents: z.boolean(),
+  supportsRawMime: z.boolean(),
+  supportsTags: z.boolean(),
+  deliveryTrackingMode: z.enum(["webhook", "acceptance_only", "none"]),
 });
+export const providerCapabilitiesSchema = inboundProviderCapabilitiesSchema.partial()
+  .extend(outboundProviderCapabilitiesSchema.partial().shape).extend({
+    receive: z.boolean(), send: z.boolean(), deliveryEvents: z.boolean(),
+  });
 export type DeliveryStatus = z.infer<typeof deliveryStatusSchema>;
 export type InboundProviderCapabilities = z.infer<typeof inboundProviderCapabilitiesSchema>;
 export type OutboundProviderCapabilities = z.infer<typeof outboundProviderCapabilitiesSchema>;
+export type ProviderCapabilities = z.infer<typeof providerCapabilitiesSchema>;
 
 export const organizationSchema = z.object({ id, name: z.string(), slug: z.string(), createdAt: timestamp });
 export const inboxSchema = z.object({
-  id, organizationId: id, email: z.email(), displayName: z.string().nullable(), createdAt: timestamp,
+  id, organizationId: id, domainId: id, email: z.email({ pattern: z.regexes.rfc5322Email }), displayName: z.string().nullable(),
+  signature: z.string().nullable(), active: z.boolean(), isCatchAll: z.boolean(), createdAt: timestamp, updatedAt: timestamp,
 });
 export const threadSchema = z.object({
   id, inboxId: id, subject: z.string(), lastMessageAt: timestamp,

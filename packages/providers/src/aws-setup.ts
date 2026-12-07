@@ -42,7 +42,8 @@ export const sesSetupPolicy = {
   }],
 };
 
-export type AwsCredentials = { region: string; accessKeyId: string; secretAccessKey: string };
+export type AwsCredentials = { region: string; accessKeyId?: string; secretAccessKey?: string; sessionToken?: string };
+type ExplicitAwsCredentials = AwsCredentials & Required<Pick<AwsCredentials, "accessKeyId" | "secretAccessKey">>;
 type Sender = { send(command: unknown, options?: { abortSignal?: AbortSignal }): Promise<unknown> };
 export type AwsSetupClients = { sesv2: Sender; ses: Sender; sns: Sender; s3: Sender; destroy?: () => void };
 export type DnsRecordHint = { type: "CNAME" | "MX"; name: string; value: string; priority?: number };
@@ -60,18 +61,22 @@ export class AwsSetupError extends ProviderError {
   }
 }
 
+export function validateAwsCredentials(input: ExplicitAwsCredentials): ExplicitAwsCredentials;
+export function validateAwsCredentials(input: AwsCredentials): AwsCredentials;
 export function validateAwsCredentials(input: AwsCredentials): AwsCredentials {
   const region = input.region.trim();
-  const accessKeyId = input.accessKeyId.trim();
-  const secretAccessKey = input.secretAccessKey.trim();
   if (!/^[a-z]{2}(?:-gov)?-[a-z]+-\d$/.test(region)) throw new ValidationError("Choose an AWS region");
-  if (!/^[A-Z0-9]{16,128}$/.test(accessKeyId)) throw new ValidationError("The access key ID doesn't look right");
-  if (!/^[\x21-\x7e]{16,256}$/.test(secretAccessKey)) throw new ValidationError("The secret access key doesn't look right");
-  return { region, accessKeyId, secretAccessKey };
+  if (input.accessKeyId === undefined && input.secretAccessKey === undefined && input.sessionToken === undefined) return { region };
+  const accessKeyId = input.accessKeyId?.trim();
+  const secretAccessKey = input.secretAccessKey?.trim();
+  if (!accessKeyId || !/^[A-Z0-9]{16,128}$/.test(accessKeyId)) throw new ValidationError("The access key ID doesn't look right");
+  if (!secretAccessKey || !/^[\x21-\x7e]{16,256}$/.test(secretAccessKey)) throw new ValidationError("The secret access key doesn't look right");
+  return { region, accessKeyId, secretAccessKey, sessionToken: input.sessionToken };
 }
 
 export function createAwsSetupClients(credentials: AwsCredentials): AwsSetupClients {
-  const config = { region: credentials.region, credentials: { accessKeyId: credentials.accessKeyId, secretAccessKey: credentials.secretAccessKey }, maxAttempts: 2 };
+  const { region, accessKeyId, secretAccessKey, sessionToken } = credentials;
+  const config = { region, credentials: accessKeyId && secretAccessKey ? { accessKeyId, secretAccessKey, sessionToken } : undefined, maxAttempts: 2 };
   const clients = { sesv2: new SESv2Client(config), ses: new SESClient(config), sns: new SNSClient(config), s3: new S3Client(config) };
   return {
     ...(clients as unknown as Omit<AwsSetupClients, "destroy">),

@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
-  account, inboxes, inboxMembers, invitation, member, organization, session, user, type Db,
+  account, deliveryEvents, domains, inboxes, inboxMembers, invitation, member, organization, providerConnections, session, user,
+  type Db,
 } from "@openagentinbox/db";
 import {
   ConflictError, ForbiddenError, NotFoundError, UnauthorizedError, ValidationError,
@@ -129,6 +130,14 @@ export class OrganizationService {
   async remove(actor: ActorContext, organizationId: string): Promise<void> {
     await this.withLockedOrganization(actor, organizationId, ["owner"], async (tx) => {
       await queueInboxStorageCleanup(tx, organizationId);
+      await tx.delete(inboxes).where(eq(inboxes.organizationId, organizationId));
+      await tx.delete(domains).where(eq(domains.organizationId, organizationId));
+      const providerScope = eq(providerConnections.organizationId, organizationId);
+      const providers = tx.select({ id: providerConnections.id }).from(providerConnections).where(providerScope);
+      // Wait for in-flight provider references before clearing unmatched delivery events.
+      await tx.select({ id: providerConnections.id }).from(providerConnections).where(providerScope)
+        .orderBy(providerConnections.id).for("update");
+      await tx.delete(deliveryEvents).where(inArray(deliveryEvents.providerConnectionId, providers));
       await tx.delete(organization).where(eq(organization.id, organizationId));
     });
   }

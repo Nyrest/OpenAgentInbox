@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto'
 import { apiKey } from '@better-auth/api-key'
 import { i18n } from '@better-auth/i18n'
 import { getOAuthProviderApi, oauthProvider, type OAuthOptions } from '@better-auth/oauth-provider'
 import { passkey } from '@better-auth/passkey'
+import type { SystemMail } from '@openagentinbox/core'
 import { oauthClient, oauthConsent, schema, type Db } from '@openagentinbox/db'
 import { LOCALE_COOKIE_NAME } from '@openagentinbox/i18n'
 import { API_KEY_PREFIX, scopeSchema } from '@openagentinbox/shared'
@@ -38,7 +40,7 @@ function serializeOAuthGrantEndpoint<Endpoint extends (...args: never[]) => unkn
   })
 }
 
-export function createAuth(db: Db, env = process.env) {
+export function createAuth(db: Db, env = process.env, sendMail?: (mail: SystemMail) => Promise<unknown>) {
   if (!env.BETTER_AUTH_SECRET || Buffer.byteLength(env.BETTER_AUTH_SECRET) < 32) {
     throw new Error('BETTER_AUTH_SECRET must contain at least 32 bytes')
   }
@@ -127,7 +129,21 @@ export function createAuth(db: Db, env = process.env) {
       enabled: true,
       minPasswordLength: 12,
       disableSignUp: env.AUTH_ALLOW_SIGNUP !== 'true',
+      sendResetPassword: sendMail && (async ({ user, url, token }) => {
+        await sendMail({
+          to: user.email, subject: 'Reset your password', text: url,
+          idempotencyKey: 'password-reset:' + createHash('sha256').update(token).digest('hex'),
+        })
+      }),
     },
+    emailVerification: sendMail ? {
+      async sendVerificationEmail({ user, url, token }) {
+        await sendMail({
+          to: user.email, subject: 'Verify your email address', text: url,
+          idempotencyKey: 'email-verification:' + createHash('sha256').update(token).digest('hex'),
+        })
+      },
+    } : undefined,
     user: {
       additionalFields: {
         locale: { type: 'string', required: false, input: false },

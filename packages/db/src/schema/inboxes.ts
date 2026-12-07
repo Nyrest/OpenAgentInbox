@@ -2,42 +2,28 @@ import { sql } from "drizzle-orm";
 import { boolean, foreignKey, index, jsonb, pgEnum, pgTable, text, unique, uniqueIndex } from "drizzle-orm/pg-core";
 import { organization, user } from "./auth";
 import { createdAt, entityId, updatedAt, type JsonObject } from "./common";
-import { domains, providerConnections } from "./configuration";
+import { domains } from "./configuration";
 
 export const inboxes = pgTable("inboxes", {
   id: entityId(),
   organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
-  domainId: text("domain_id"),
+  domainId: text("domain_id").notNull(),
   email: text("email").notNull(),
   displayName: text("display_name"),
   signature: text("signature"),
-  inboundProviderId: text("inbound_provider_id"),
-  outboundProviderId: text("outbound_provider_id"),
   active: boolean("active").notNull().default(true),
   isCatchAll: boolean("is_catch_all").notNull().default(false),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, (table) => [
-  uniqueIndex("inbox_org_email_unique").on(table.organizationId, sql`lower(${table.email})`),
+  uniqueIndex("inbox_email_unique").on(sql`lower(${table.email})`),
   unique("inbox_org_id_unique").on(table.organizationId, table.id),
-  uniqueIndex("inbox_org_catch_all_unique").on(table.organizationId).where(sql`${table.isCatchAll}`),
-  index("inbox_active_inbound_provider_idx").on(table.organizationId, table.inboundProviderId)
-    .where(sql`${table.active} and ${table.inboundProviderId} is not null`),
+  uniqueIndex("inbox_domain_catch_all_unique").on(table.domainId).where(sql`${table.isCatchAll}`),
   foreignKey({
     name: "inbox_org_domain_fk",
     columns: [table.organizationId, table.domainId],
     foreignColumns: [domains.organizationId, domains.id],
-  }),
-  foreignKey({
-    name: "inbox_org_inbound_provider_fk",
-    columns: [table.organizationId, table.inboundProviderId],
-    foreignColumns: [providerConnections.organizationId, providerConnections.id],
-  }),
-  foreignKey({
-    name: "inbox_org_outbound_provider_fk",
-    columns: [table.organizationId, table.outboundProviderId],
-    foreignColumns: [providerConnections.organizationId, providerConnections.id],
-  }),
+  }).onDelete("restrict"),
 ]);
 
 export const inboxPermission = pgEnum("inbox_permission", ["read", "send", "manage"]);
@@ -57,6 +43,7 @@ export const inboxAliases = pgTable("inbox_aliases", {
   id: entityId(),
   organizationId: text("organization_id").notNull(),
   inboxId: text("inbox_id").notNull(),
+  domainId: text("domain_id").notNull(),
   email: text("email").notNull(),
   active: boolean("active").notNull().default(true),
   createdAt: createdAt(),
@@ -66,7 +53,12 @@ export const inboxAliases = pgTable("inbox_aliases", {
     columns: [table.organizationId, table.inboxId],
     foreignColumns: [inboxes.organizationId, inboxes.id],
   }).onDelete("cascade"),
-  uniqueIndex("inbox_alias_org_email_unique").on(table.organizationId, sql`lower(${table.email})`),
+  foreignKey({
+    name: "inbox_alias_org_domain_fk",
+    columns: [table.organizationId, table.domainId],
+    foreignColumns: [domains.organizationId, domains.id],
+  }).onDelete("restrict"),
+  uniqueIndex("inbox_alias_email_unique").on(sql`lower(${table.email})`),
   index("inbox_alias_inbox_idx").on(table.inboxId),
 ]);
 

@@ -1,6 +1,7 @@
 import { aiProviderConfigs, decryptSecret, encryptSecret, member, platformSettings, providerConnections, setupState, type Db } from "@openagentinbox/db";
 import {
   providerSettingsInputSchema,
+  providerDriverSchema,
   SETUP_STEPS,
   setupStepSchema,
   ValidationError,
@@ -11,11 +12,11 @@ import {
   type SetupStepState,
 } from "@openagentinbox/shared";
 import type { HostResolver } from "@openagentinbox/shared/ssrf";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { AIProviderSettings, type SearchServiceOptions } from "./ai-search-provider";
 import type { AuthzService } from "./authz";
-import { ProviderService, setupMailConnectionId } from "./provider-service";
+import { ProviderService, setupMailConnectionId, testMailProvider } from "./provider-service";
 import {
   resolveProviderSettings, setupStepView, verifyProviderTarget, type ConnectionVerifier,
 } from "./provider-settings";
@@ -158,7 +159,7 @@ export class ConfigService {
           if (!resolved.envComplete && statuses[step] !== "completed") return;
           if (!resolved.driver || !resolved.effectiveComplete) return;
           const organizationId = this.initialOrganizationId ?? null;
-          if ((step === "inbound" || step === "outbound") && !organizationId) return;
+          if (step === "mail" && !organizationId) return;
           const fields = await this.saveRuntimeStep(tx, organizationId, step, resolved, true);
           if (fields.dimensions !== resolved.manual.dimensions) await this.writeStoredStep(tx, step, resolved.driver, fields);
         });
@@ -210,7 +211,7 @@ export class ConfigService {
     const verify = this.verifiers[key];
     try {
       if (!verify) {
-        if (key === "inbound" || key === "outbound") return { status: "unavailable" };
+        if (key === "mail") return { status: await testMailProvider(providerDriverSchema.parse(driver), effective) };
         const model = await this.aiProviders.setupModel(key, driver, this.aiConnectionFields(resolved));
         if (key !== "embedding" || effective.dimensions) await this.aiProviders.testSetup(model);
         return { status: "passed" };
@@ -244,9 +245,9 @@ export class ConfigService {
   ): Promise<Record<string, string>> {
     const { driver, manual, effective } = settings;
     if (!driver) throw new ValidationError("Select a supported provider driver");
-    if (step === "inbound" || step === "outbound") {
+    if (step === "mail") {
       if (!organizationId) throw new ValidationError("Create a workspace before setting up a mail connection");
-      await this.providers.saveSetupConnection(tx, organizationId, step, driver, manual, effective, startup);
+      await this.providers.saveSetupConnection(tx, organizationId, providerDriverSchema.parse(driver), manual, effective, startup);
       return manual;
     }
     if (startup) {
@@ -296,17 +297,19 @@ export class ConfigService {
       .from(setupState).leftJoin(platformSettings, inArray(platformSettings.key, settingsKeys))
       .where(eq(setupState.id, platformId));
     const statuses = rows[0]?.steps ?? {};
-    const mail = organizationId ? await db.select({ id: providerConnections.id, enabled: providerConnections.enabled })
-      .from(providerConnections).where(eq(providerConnections.organizationId, organizationId)) : [];
+    const [mail] = organizationId ? await db.select({ driver: providerConnections.driver, enabled: providerConnections.enabled })
+      .from(providerConnections).where(and(
+        eq(providerConnections.organizationId, organizationId), eq(providerConnections.id, setupMailConnectionId(organizationId)),
+        isNull(providerConnections.archivedAt),
+      )) : [];
     const steps = Object.fromEntries(await Promise.all(SETUP_STEPS.map(async (step) => {
       const stored = rows.find((row) => row.key === settingsKey(step))?.value;
       const selected = resolveProviderSettings(step, this.env, stored == null ? {} : this.decode(stored));
       const { driver } = selected;
       let ready = false;
       if (driver && selected.effectiveComplete) {
-        if (step === "inbound" || step === "outbound") {
-          ready = !!organizationId && mail.some((connection) =>
-            connection.id === setupMailConnectionId(organizationId, step, driver) && connection.enabled);
+        if (step === "mail") {
+          ready = !!mail?.enabled && mail.driver === driver;
         } else {
           ready = await this.aiProviders.isSetupActive(step, driver, selected.effective, db);
         }

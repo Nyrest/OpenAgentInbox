@@ -11,8 +11,8 @@ import { eq, getTableColumns, isTable, sql } from "drizzle-orm";
 import journal from "../migrations/meta/_journal.json";
 import {
   account, attachments, backgroundJobs, bootstrapInitialAdmin, claimBackgroundJob,
-  completeBackgroundJob, createDbClient, failBackgroundJob, inboxes, inboundDedup, member,
-  messages, organization, platformSettings, runMigrations, schema, threads, user,
+  completeBackgroundJob, createDbClient, domains, failBackgroundJob, inboxes, inboundDedup, member,
+  messages, messageSearchDocuments, organization, platformSettings, runMigrations, schema, threads, user,
 } from "./index";
 
 const client = createDbClient({ pglite: new PGlite() });
@@ -56,7 +56,11 @@ describe("PostgreSQL schema", () => {
       { id: "mail-org", name: "Mail", slug: "mail" },
       { id: "other-org", name: "Other", slug: "other" },
     ]);
-    await db.insert(inboxes).values({ id: "inbox", organizationId: "mail-org", email: "inbox@example.test" });
+    await db.insert(domains).values({ id: "mail-domain", organizationId: "mail-org", name: "example.test", status: "verified" });
+    await db.insert(inboxes).values({ id: "inbox", organizationId: "mail-org", domainId: "mail-domain", email: "inbox@example.test" });
+    await expect(db.insert(inboxes).values({
+      organizationId: "other-org", domainId: "mail-domain", email: "other@example.test",
+    }).execute()).rejects.toThrow();
     await expect(db.insert(threads).values({ organizationId: "other-org", inboxId: "inbox" }).execute()).rejects.toThrow();
     await db.insert(threads).values({ id: "thread", organizationId: "mail-org", inboxId: "inbox" });
     const [message] = await db.insert(messages).values({
@@ -76,6 +80,9 @@ describe("PostgreSQL schema", () => {
     const matched = await db.select({ id: messages.id }).from(messages)
       .where(sql`${messages.searchVector} @@ plainto_tsquery('simple', 'phantom release')`);
     expect(matched).toEqual([{ id: "stored-message" }]);
+    const [searchDocument] = await db.select().from(messageSearchDocuments)
+      .where(eq(messageSearchDocuments.messageId, "stored-message"));
+    expect(searchDocument?.searchVector).toContain("'phantom'");
     await db.insert(attachments).values({
       messageId: "stored-message", storageKey: "attachments/one", size: 13, mimeType: "text/plain",
     });

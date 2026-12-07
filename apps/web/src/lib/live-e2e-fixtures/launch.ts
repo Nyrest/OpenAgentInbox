@@ -1,11 +1,13 @@
 import { createDbClient } from '@openagentinbox/db'
 import { runWorker } from '../../../../worker/src/index'
 import { startProductionServer } from '../../serve'
-import { mailCert, mailHost, webhookHost } from './services'
+import { webhookHost } from './services'
 
 const webhookPort = Number(process.argv[2])
 if (!Number.isInteger(webhookPort) || webhookPort < 1 || webhookPort > 65535) throw new Error('Invalid fixture webhook port')
 const target = `http://${webhookHost}:${webhookPort}/events`
+const mailPort = Number(process.argv[3])
+if (!Number.isInteger(mailPort) || mailPort < 1 || mailPort > 65535) throw new Error('Invalid fixture mail port')
 const receiver = `http://127.0.0.1:${webhookPort}/events`
 
 async function eventResolver(hostname: string) {
@@ -19,7 +21,7 @@ const stop = (message: unknown) => {
 }
 process.on('message', stop)
 // PGlite has one backend session. Sharing a one-connection PostgreSQL pool keeps
-// each Parse/Bind/Sync cycle on that session, including during worker polling.
+// each Parse/Bind/Sync cycle on that session, including while the worker claims jobs.
 const dbClient = createDbClient({ maxConnections: 1 })
 try {
   const web = await startProductionServer({
@@ -28,12 +30,11 @@ try {
   try {
     const worker = runWorker({
       signal: shutdown.signal, dbClient,
-      outboundMailConnection: {
-        ca: mailCert,
-        async resolveAddress(hostname) {
-          if (hostname !== mailHost) throw new Error('Unexpected fixture SMTP hostname')
-          return '127.0.0.1'
-        },
+      async outboundFetch(url, init) {
+        if (String(url) !== 'https://api.cloudflare.com/client/v4/accounts/live-account/email/sending/send') {
+          throw new Error('Unexpected fixture mail endpoint')
+        }
+        return fetch(`http://127.0.0.1:${mailPort}/send`, { ...init, redirect: 'error' })
       },
       webhooks: {
         resolveHostname: eventResolver,

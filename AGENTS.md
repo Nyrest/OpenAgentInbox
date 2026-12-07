@@ -15,7 +15,7 @@ The goal is to provide programmable, agent-first email inboxes for both humans a
 - **MCP:** Official `@modelcontextprotocol/sdk` using Streamable HTTP transport at `/mcp`.
 - **Dev Agent Skills:** TanStack Intent for development-time Agent Skills.
 - **Default Docker Compose Stack:** ParadeDB (PostgreSQL with BM25 and pgvector) and RustFS (S3-compatible object storage).
-- **Third-Party Libraries:** Prefer actively maintained libraries over reinventing protocols (MIME parsing/composition, SMTP/IMAP/POP3, PDF/DOCX extraction, HTML sanitization, Standard Webhooks).
+- **Third-Party Libraries:** Prefer actively maintained libraries over reinventing protocols (MIME parsing/composition, PDF/DOCX extraction, HTML sanitization, Standard Webhooks).
 
 ## 2. Architecture, Security & Engineering Standards
 
@@ -23,7 +23,7 @@ The goal is to provide programmable, agent-first email inboxes for both humans a
 - **Modular Monolith:** Separate UI, API/MCP transport, application services, domain logic, authentication, and infrastructure adapters.
 - **Shared Service Layer:** WebUI Server Functions, public HTTP API, and MCP must call the same application service layer, never bypassing authorization.
 - **Provider Isolation:** Provider adapters must not leak vendor-specific behavior into domain services. Normalize capabilities and delivery statuses honestly.
-- **Reliability:** Use durable background workers for mailbox polling, scheduled sending, attachment extraction, embedding indexing, and webhook delivery. Enforce transactions, retries, idempotency, and structured logging.
+- **Reliability:** Use durable background workers for scheduled sending, attachment extraction, embedding indexing, and webhook delivery. Enforce transactions, retries, idempotency, and structured logging.
 - **Multi-Tenant Security:** Enforce strict isolation across users, organizations, and inboxes on every query and mutation.
 - **Credential Security:** Encrypt WebUI-managed credentials at rest; never expose secrets in frontend responses or logs. Hash API keys rather than storing recoverable plaintext.
 - **Agent Safety:** Treat email bodies and attachments as untrusted input. Sanitize HTML and clearly delimit untrusted content returned to AI agents.
@@ -32,11 +32,11 @@ The goal is to provide programmable, agent-first email inboxes for both humans a
 - **Deployment & DX:** Provide production-ready Docker Compose, migrations, `.env.example`, health checks, and clear self-hosting documentation.
 - **Explicit Non-Goals:** Do not implement `stdio` MCP transport, placeholder providers, oversized upfront scaffolds, or invented native OpenAI APIs.
 
-**IMPORTANT:** SMTP acceptance does not mean successful delivery; distinguish provider acceptance, actual delivery, bounce, and unknown outcomes.
+**IMPORTANT:** Provider acceptance does not mean successful delivery; distinguish provider acceptance, actual delivery, bounce, and unknown outcomes.
 
 **IMPORTANT:** Never automatically overwrite existing MX or SPF records. Preview DNS changes and obtain explicit confirmation.
 
-**IMPORTANT:** Preserve original RFC 5322/MIME messages and use idempotency to prevent duplicate processing. Do not promise exactly-once SMTP delivery.
+**IMPORTANT:** Preserve original RFC 5322/MIME messages and use idempotency to prevent duplicate processing. Do not promise exactly-once delivery.
 
 ## 3. Pluggable Infrastructure & First-Run Configuration
 
@@ -48,26 +48,23 @@ The goal is to provide programmable, agent-first email inboxes for both humans a
 
 ### 3.2 Pluggable Mail Providers
 
-Implement separate, independently replaceable `InboundProvider` and `OutboundProvider` interfaces.
+Only domain-level mail services are supported. Mailbox-level protocols (IMAP, POP3, SMTP account login) are explicitly out of scope, because every inbox must be able to choose its own address on a domain.
 
-**Inbound Email:**
+| Provider | Receiving | Sending |
+| --- | --- | --- |
+| Cloudflare | Email Routing + Worker | Email Service |
+| Resend | Inbound webhooks | API |
+| Amazon SES | Receipt rules + SNS | API |
 
-- Cloudflare Email Routing / Workers.
-- Resend inbound webhooks.
-- Amazon SES.
-- IMAP (`IDLE` where available, with polling fallback).
-- POP3 (polling with `UIDL` deduplication).
+**Ownership model (one direction only):** `Provider ← Domain ← Inbox ← Alias`.
 
-**Outbound Email:**
+- **Provider:** one set of vendor credentials and the capabilities they enable (receive, send). Not split by direction, no default provider. One provider can serve many domains and exposes a single webhook URL for all of them.
+- **Domain:** must be verified before use; references one receiving provider and one sending provider (they may differ).
+- **Inbox:** belongs to exactly one verified domain; its address is `local-part@domain`. Inboxes never reference providers. Each domain may have at most one catch-all inbox.
+- **Alias:** belongs to an inbox; its address must be on a verified domain of the same organization.
+- Routing is always derived through this chain. Changing a domain's provider takes effect for all its inboxes immediately. Missing or disabled providers fail explicitly; there is no fallback.
 
-- Cloudflare Email Service.
-- Amazon SES.
-- Resend API.
-- SMTP (`TLS` / `STARTTLS`).
-
-Support multiple provider connections and independently configurable inbound/outbound providers.
-
-Implement provider capability discovery. Do not pretend every provider supports identical functionality.
+Keep separate `InboundProvider` and `OutboundProvider` adapter interfaces; a provider creates whichever adapters its capabilities allow. Implement provider capability discovery. Do not pretend every provider supports identical functionality.
 
 ### 3.3 First-Run Setup Wizard & Configuration Precedence
 
@@ -88,7 +85,7 @@ For third-party integrations, guide users through the actual configuration proce
 7. Guide users through verification and connection testing.
 8. Provide troubleshooting instructions for common failures.
 
-Support guided setup for Cloudflare, Resend, Amazon SES, generic SMTP/IMAP/POP3, custom domains, and optional AI model providers.
+Support guided setup for Cloudflare, Resend, Amazon SES, custom domains, and optional AI model providers.
 
 For environment-only infrastructure such as PostgreSQL and S3, provide detailed deployment documentation and configuration examples instead of exposing these settings in the WebUI.
 
@@ -349,9 +346,9 @@ Expose MCP Resources and Prompts where they genuinely improve agent workflows.
 
 1. **Foundation, Auth & Infrastructure:** Bun workspace, TanStack Start shell, Drizzle/ParadeDB migrations, RustFS streaming storage, Better Auth (Organizations, API Keys, admin bootstrap), encrypted config layer, guided setup wizard, responsive frontend foundation, i18n infrastructure and translation resources for all five languages, dark/light themes, and Docker Compose (`db`, `rustfs`, `web`, `worker`).
 
-2. **Core End-to-End Email Workflow:** Inbox CRUD, RFC 5322/MIME engine, initial SMTP + IMAP adapters, threading, attachments + PDF/DOCX extraction, drafts/scheduling, labels, allow/block lists, deduplication, delivery tracking, basic metrics, and core WebUI.
+2. **Core End-to-End Email Workflow:** Inbox CRUD, RFC 5322/MIME engine, initial provider adapters, threading, attachments + PDF/DOCX extraction, drafts/scheduling, labels, allow/block lists, deduplication, delivery tracking, basic metrics, and core WebUI.
 
-3. **Provider Expansion & Custom Domains:** Cloudflare Email Routing/Workers, Cloudflare Email Service, Amazon SES, Resend (inbound + outbound), POP3 (`UIDL`), Cloudflare DNS auto-detection and one-click setup, provider-specific delivery events and metrics.
+3. **Provider Expansion & Custom Domains:** Cloudflare Email Routing/Workers, Cloudflare Email Service, Amazon SES, Resend (inbound + outbound), Cloudflare DNS auto-detection and one-click setup, provider-specific delivery events and metrics.
 
 4. **Public HTTP API, Scalar Docs & AI Search:** Versioned `/api/v1` endpoints, OpenAPI + Scalar documentation, ParadeDB BM25 search, admin Embedding/Reranker configuration, background indexing, `enhanced_search` (BM25 + vector + RRF + reranker), and metrics endpoints.
 

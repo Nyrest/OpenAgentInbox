@@ -12,13 +12,13 @@ import {
   Loader2,
   MailPlus,
   RefreshCw,
-  Server,
   XCircle,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ProviderBrandIcon } from '@/components/brand-icons'
 import { CopyButton } from '@/components/copy-button'
+import { ProviderFieldSection } from '@/components/provider-fields'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -51,11 +51,11 @@ import {
 import { systemSettingsQuery } from '@/lib/system-settings'
 import { updateSystemSettings } from '@/server/system-settings.functions'
 
-export type SetupChoice = 'cloudflare' | 'ses' | 'resend' | 'mailServer'
+type SetupChoice = 'cloudflare' | 'ses' | 'resend'
 type StepResult = { id: string; status: 'done' | 'warning' | 'failed' | 'skipped'; message?: string }
 type DnsHint = { type: string; name: string; value: string; priority?: number }
 
-const STEP_IDS = ['connection', 'worker', 'routing', 'rule', 'sending', 'events', 'storage', 'subscription', 'receiptRule'] as const
+const STEP_IDS = ['connection', 'worker', 'routing', 'rule', 'sending', 'events', 'storage', 'subscription', 'receiptRule', 'domain'] as const
 type StepId = (typeof STEP_IDS)[number]
 
 export function errorText(error: unknown, fallback: string) {
@@ -202,19 +202,6 @@ export function OptionCard({
   )
 }
 
-function DefaultSwitch({ checked, onChange }: { checked: boolean; onChange: (value: boolean) => void }) {
-  const { t } = useTranslation()
-  return (
-    <div className="flex items-center justify-between gap-3 rounded-xl border border-border/80 bg-muted/25 px-4 py-3">
-      <div className="space-y-0.5">
-        <Label htmlFor="setup-make-default" className="text-sm font-medium">{t('providerSetup.makeDefault.label')}</Label>
-        <p className="text-xs text-muted-foreground">{t('providerSetup.makeDefault.hint')}</p>
-      </div>
-      <Switch id="setup-make-default" checked={checked} onCheckedChange={onChange} />
-    </div>
-  )
-}
-
 /** Blocks vendor setup until the server has an address the internet can reach, and lets admins fix it in place. */
 export function PublicAddressGate({ children }: { children: ReactNode }) {
   const { t } = useTranslation()
@@ -340,11 +327,10 @@ export function PublicAddressSetting() {
 
 export function ProviderChooserGrid({ onChoose }: { onChoose: (choice: SetupChoice) => void }) {
   const { t } = useTranslation()
-  const options: { id: SetupChoice; icon: ReactNode; send: boolean; receive: boolean; automatic: boolean; recommended?: boolean }[] = [
-    { id: 'cloudflare', icon: <ProviderBrandIcon driver="cloudflare" size="lg" />, send: true, receive: true, automatic: true, recommended: true },
-    { id: 'ses', icon: <ProviderBrandIcon driver="ses" size="lg" />, send: true, receive: true, automatic: true },
-    { id: 'resend', icon: <ProviderBrandIcon driver="resend" size="lg" />, send: true, receive: true, automatic: false },
-    { id: 'mailServer', icon: <div className="inline-flex size-11 items-center justify-center rounded-2xl bg-card ring-1 ring-inset ring-border text-muted-foreground"><Server className="size-5" /></div>, send: true, receive: true, automatic: false },
+  const options: { id: SetupChoice; automatic?: boolean; recommended?: boolean }[] = [
+    { id: 'cloudflare', automatic: true, recommended: true },
+    { id: 'resend' },
+    { id: 'ses', automatic: true },
   ]
   return (
     <div className="grid gap-3 sm:grid-cols-2">
@@ -356,7 +342,7 @@ export function ProviderChooserGrid({ onChoose }: { onChoose: (choice: SetupChoi
           className="group flex flex-col items-start gap-3 rounded-2xl border border-border/80 bg-card p-4 text-left transition-colors hover:border-primary/40 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 cursor-pointer"
         >
           <div className="flex w-full items-start justify-between gap-2">
-            {option.icon}
+            <ProviderBrandIcon driver={option.id} size="lg" />
             <div className="flex flex-wrap justify-end gap-1">
               {option.recommended && <Badge>{t('providerSetup.recommended')}</Badge>}
               {option.automatic && <Badge variant="success">{t('providerSetup.automatic')}</Badge>}
@@ -366,8 +352,7 @@ export function ProviderChooserGrid({ onChoose }: { onChoose: (choice: SetupChoi
             <p className="text-sm font-semibold">{t(`providerSetup.options.${option.id}.title`)}</p>
             <p className="text-xs text-muted-foreground leading-relaxed">{t(`providerSetup.options.${option.id}.description`)}</p>
           </div>
-          <div className="mt-auto flex w-full items-center justify-between text-2xs text-muted-foreground">
-            <span>{[option.send && t('providerSetup.canSend'), option.receive && t('providerSetup.canReceive')].filter(Boolean).join(' · ')}</span>
+          <div className="mt-auto flex w-full justify-end text-2xs text-muted-foreground">
             <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5 group-hover:text-primary" />
           </div>
         </button>
@@ -403,14 +388,6 @@ type CloudflareZone = { id: string; name: string; accountId: string; accountName
 type CloudflarePlan = Awaited<ReturnType<typeof planCloudflareSetup>>
 type CloudflareRun = Awaited<ReturnType<typeof runCloudflareSetup>>
 
-const PERMISSION_LABELS: Record<string, string> = {
-  workersScripts: 'Workers Scripts · Edit',
-  zone: 'Zone · Read',
-  zoneSettings: 'Zone Settings · Edit',
-  dns: 'DNS · Edit',
-  emailRoutingRules: 'Email Routing Rules · Edit',
-}
-
 export function CloudflareSetupDialog({
   open, onOpenChange, connectionId, onFinished, domain,
 }: { open: boolean; onOpenChange: (open: boolean) => void; connectionId?: string; onFinished: () => void; /** Preselects this domain's zone. */ domain?: string }) {
@@ -424,7 +401,6 @@ export function CloudflareSetupDialog({
   const [zoneId, setZoneId] = useState<string | null>(null)
   const [routing, setRouting] = useState<'all' | 'addresses'>('all')
   const [enableSending, setEnableSending] = useState(false)
-  const [makeDefault, setMakeDefault] = useState(true)
   const [confirmDns, setConfirmDns] = useState(false)
   const [confirmCatchAll, setConfirmCatchAll] = useState(false)
   const [plan, setPlan] = useState<CloudflarePlan | null>(null)
@@ -437,7 +413,7 @@ export function CloudflareSetupDialog({
   useEffect(() => {
     if (!open) return
     setStep(0); setToken(''); setZones(null); setTokenProblem(null); setZoneId(null); setRouting('all')
-    setEnableSending(false); setMakeDefault(true); setConfirmDns(false); setConfirmCatchAll(false)
+    setEnableSending(false); setConfirmDns(false); setConfirmCatchAll(false)
     setPlan(null); setPlanError(null); setResult(null); setSavedConnectionId(undefined); lastChecked.current = ''
   }, [open])
 
@@ -507,7 +483,7 @@ export function CloudflareSetupDialog({
 
   function start() {
     run.mutate({
-      apiToken: token.trim(), zoneId, connectionId: savedConnectionId ?? connectionId, routing, enableSending, makeDefault,
+      apiToken: token.trim(), zoneId, connectionId: savedConnectionId ?? connectionId, routing, enableSending,
       confirmDnsChanges: confirmDns, replaceCatchAll: confirmCatchAll,
     })
   }
@@ -541,17 +517,16 @@ export function CloudflareSetupDialog({
                 <NumberedStep n={2}>
                   <p>{t('providerSetup.cloudflare.addPermissionStep')}</p>
                   <div className="inline-flex items-center gap-2 rounded-lg border border-primary/30 bg-accent/50 px-3 py-1.5 text-xs font-medium">
-                    <span className="text-muted-foreground">Zone ·</span>
-                    <span>{PERMISSION_LABELS.emailRoutingRules}</span>
+                    <span>{t('providerSetup.cloudflare.permissions.emailRoutingRules')}</span>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    {t('providerSetup.cloudflare.sendingPermission', { permission: 'Account · Email Sending · Edit' })}
+                    {t('providerSetup.cloudflare.sendingPermission', { permission: t('providerSetup.cloudflare.permissions.sending') })}
                   </p>
                 </NumberedStep>
                 <NumberedStep n={3}>
                   <p>{t('providerSetup.cloudflare.pasteStep')}</p>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="cf-token" className="sr-only">{t('providerSetup.cloudflare.tokenLabel')}</Label>
+                  <ProviderFieldSection driver="cloudflare" group="account">
+                    <Label htmlFor="cf-token" className="sr-only">{t('providers.fields.apiToken')}</Label>
                     <Input
                       id="cf-token"
                       type="password"
@@ -575,7 +550,7 @@ export function CloudflareSetupDialog({
                       </p>
                     )}
                     {!verify.isPending && tokenProblem && <p className="text-xs text-destructive">{tokenProblem}</p>}
-                  </div>
+                  </ProviderFieldSection>
                 </NumberedStep>
               </div>
             )}
@@ -598,7 +573,7 @@ export function CloudflareSetupDialog({
                 </div>
                 {zone && (
                   <>
-                    <div className="space-y-2">
+                    <ProviderFieldSection driver="cloudflare" group="receiving">
                       <p className="text-sm font-semibold">{t('providerSetup.cloudflare.routingTitle')}</p>
                       <div className="grid gap-2 sm:grid-cols-2">
                         <OptionCard
@@ -614,15 +589,16 @@ export function CloudflareSetupDialog({
                           hint={t('providerSetup.cloudflare.routingAddressesHint')}
                         />
                       </div>
-                    </div>
-                    <div className="flex items-center justify-between gap-3 rounded-xl border border-border/80 bg-muted/25 px-4 py-3">
-                      <div className="space-y-0.5">
-                        <Label htmlFor="cf-sending" className="text-sm font-medium">{t('providerSetup.cloudflare.sendingLabel')}</Label>
-                        <p className="text-xs text-muted-foreground">{t('providerSetup.cloudflare.sendingHint')}</p>
+                    </ProviderFieldSection>
+                    <ProviderFieldSection driver="cloudflare" group="sending">
+                      <div className="flex items-center justify-between gap-3 rounded-xl border border-border/80 bg-muted/25 px-4 py-3">
+                        <div className="space-y-0.5">
+                          <Label htmlFor="cf-sending" className="text-sm font-medium">{t('providerSetup.cloudflare.sendingLabel')}</Label>
+                          <p className="text-xs text-muted-foreground">{t('providerSetup.cloudflare.sendingHint')}</p>
+                        </div>
+                        <Switch id="cf-sending" checked={enableSending} onCheckedChange={setEnableSending} />
                       </div>
-                      <Switch id="cf-sending" checked={enableSending} onCheckedChange={setEnableSending} />
-                    </div>
-                    <DefaultSwitch checked={makeDefault} onChange={setMakeDefault} />
+                    </ProviderFieldSection>
                   </>
                 )}
               </div>
@@ -646,7 +622,9 @@ export function CloudflareSetupDialog({
                         <AlertDescription className="space-y-2">
                           <p>{t('providerSetup.cloudflare.missingBody')}</p>
                           <ul className="list-disc pl-4 font-medium">
-                            {plan.missingPermissions.map((permission) => <li key={permission}>{PERMISSION_LABELS[permission] ?? permission}</li>)}
+                            {plan.missingPermissions.map((permission) => (
+                              <li key={permission}>{t(`providerSetup.cloudflare.permissions.${permission}`)}</li>
+                            ))}
                           </ul>
                           <div className="flex flex-wrap gap-2 pt-1">
                             <Button size="sm" variant="outline" asChild>
@@ -797,12 +775,7 @@ export function CloudflareSetupDialog({
             {step === 3 && result && (
               <div className="flex gap-2">
                 {result.status !== 'completed' && (
-                  <Button size="sm" variant="outline" disabled={run.isPending} onClick={() => run.mutate({
-                      apiToken: token.trim(), zoneId, connectionId: result.connectionId, routing, makeDefault,
-                      confirmDnsChanges: confirmDns, replaceCatchAll: confirmCatchAll,
-                      // Only retry sending when it failed, so a working sender isn't added twice.
-                      enableSending: result.steps.some((item) => item.id === 'sending' && item.status === 'failed'),
-                    })}>
+                  <Button size="sm" variant="outline" disabled={run.isPending} onClick={start}>
                     {run.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
                     <span>{t('providerSetup.retry')}</span>
                   </Button>
@@ -815,15 +788,6 @@ export function CloudflareSetupDialog({
       </DialogContent>
     </Dialog>
   )
-}
-
-/** One-click repair for a connection that guided setup already knows how to rebuild. */
-export function useCloudflareRepair(onFinished: () => void) {
-  const { organizationId } = useWorkspace()
-  return useMutation({
-    mutationFn: (connectionId: string) => runCloudflareSetup({ data: { organizationId: organizationId!, input: { connectionId, makeDefault: false } } }),
-    onSuccess: onFinished,
-  })
 }
 
 // ---------------------------------------------------------------------------
@@ -845,6 +809,7 @@ export function SesSetupDialog({
   const [region, setRegion] = useState('us-east-1')
   const [accessKeyId, setAccessKeyId] = useState('')
   const [secretAccessKey, setSecretAccessKey] = useState('')
+  const [sessionToken, setSessionToken] = useState('')
   const [account, setAccount] = useState<AwsAccount | null>(null)
   const [accountProblem, setAccountProblem] = useState<string | null>(null)
   const [domain, setDomain] = useState<string | null>(null)
@@ -852,7 +817,6 @@ export function SesSetupDialog({
   const [identity, setIdentity] = useState<AwsDomain | null>(null)
   const [sending, setSending] = useState(true)
   const [receiving, setReceiving] = useState(true)
-  const [makeDefault, setMakeDefault] = useState(true)
   const [showPolicy, setShowPolicy] = useState(false)
   const [result, setResult] = useState<Extract<AwsRun, { status: 'completed' | 'partial' }> | null>(null)
   const [mxLive, setMxLive] = useState<boolean | null>(null)
@@ -860,11 +824,13 @@ export function SesSetupDialog({
   useEffect(() => {
     if (!open) return
     setStep(0); setAccount(null); setAccountProblem(null); setDomain(null); setNewDomain(''); setIdentity(null)
-    setSending(true); setReceiving(true); setMakeDefault(true); setShowPolicy(false); setResult(null); setMxLive(null)
-    setAccessKeyId(''); setSecretAccessKey('')
+    setSending(true); setReceiving(true); setShowPolicy(false); setResult(null); setMxLive(null)
+    setAccessKeyId(''); setSecretAccessKey(''); setSessionToken('')
   }, [open])
 
-  const credentials = useMemo(() => ({ region, accessKeyId: accessKeyId.trim(), secretAccessKey: secretAccessKey.trim() }), [region, accessKeyId, secretAccessKey])
+  const credentials = useMemo(() => ({
+    region, accessKeyId: accessKeyId.trim(), secretAccessKey: secretAccessKey.trim(), sessionToken: sessionToken.trim() || undefined,
+  }), [region, accessKeyId, secretAccessKey, sessionToken])
 
   const connect = useMutation({
     mutationFn: () => inspectAwsAccount({ data: { organizationId: organizationId!, input: { credentials } } }),
@@ -900,7 +866,7 @@ export function SesSetupDialog({
   })
 
   const run = useMutation({
-    mutationFn: () => runAwsSetup({ data: { organizationId: organizationId!, input: { credentials, domain, sending, receiving, makeDefault } } }),
+    mutationFn: () => runAwsSetup({ data: { organizationId: organizationId!, input: { credentials, domain, sending, receiving } } }),
     onSuccess: (data) => {
       if (data.status === 'needsVerification') {
         setStep(1)
@@ -968,26 +934,35 @@ export function SesSetupDialog({
                   )}
                 </NumberedStep>
                 <NumberedStep n={2}>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-1.5 sm:col-span-2">
-                      <Label htmlFor="ses-region">{t('providerSetup.ses.region')}</Label>
-                      <Select value={region} onValueChange={setRegion}>
-                        <SelectTrigger id="ses-region"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          {regions.map((code) => <SelectItem key={code} value={code}>{code}</SelectItem>)}
-                        </SelectContent>
-                      </Select>
-                      <p className="text-xs text-muted-foreground">{t('providerSetup.ses.regionHint')}</p>
+                  <ProviderFieldSection driver="ses" group="account">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1.5 sm:col-span-2">
+                        <Label htmlFor="ses-region">{t('providerSetup.ses.region')}</Label>
+                        <Select value={region} onValueChange={setRegion}>
+                          <SelectTrigger id="ses-region"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            {regions.map((code) => <SelectItem key={code} value={code}>{code}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                        <p className="text-xs text-muted-foreground">{t('providerSetup.ses.regionHint')}</p>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="ses-key-id">{t('providerSetup.ses.accessKeyId')}</Label>
+                        <Input id="ses-key-id" value={accessKeyId} onChange={(event) => setAccessKeyId(event.target.value)} autoComplete="off" spellCheck={false} className="font-mono" placeholder="AKIA…" />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="ses-secret">{t('providerSetup.ses.secretAccessKey')}</Label>
+                        <Input id="ses-secret" type="password" value={secretAccessKey} onChange={(event) => setSecretAccessKey(event.target.value)} autoComplete="off" spellCheck={false} className="font-mono" />
+                      </div>
+                      <div className="space-y-1.5 sm:col-span-2">
+                        <Label htmlFor="ses-session-token" className="flex flex-wrap items-center gap-1.5">
+                          {t('providers.fields.sessionToken')}
+                          <span className="text-muted-foreground">{t('common.optional')}</span>
+                        </Label>
+                        <Input id="ses-session-token" type="password" value={sessionToken} onChange={(event) => setSessionToken(event.target.value)} autoComplete="off" spellCheck={false} className="font-mono" />
+                      </div>
                     </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="ses-key-id">{t('providerSetup.ses.accessKeyId')}</Label>
-                      <Input id="ses-key-id" value={accessKeyId} onChange={(event) => setAccessKeyId(event.target.value)} autoComplete="off" spellCheck={false} className="font-mono" placeholder="AKIA…" />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="ses-secret">{t('providerSetup.ses.secretAccessKey')}</Label>
-                      <Input id="ses-secret" type="password" value={secretAccessKey} onChange={(event) => setSecretAccessKey(event.target.value)} autoComplete="off" spellCheck={false} className="font-mono" />
-                    </div>
-                  </div>
+                  </ProviderFieldSection>
                   {accountProblem && <p className="text-xs text-destructive">{accountProblem}</p>}
                 </NumberedStep>
               </form>
@@ -1052,23 +1027,26 @@ export function SesSetupDialog({
             {step === 2 && account && domain && (
               <div className="space-y-4">
                 <p className="text-sm font-semibold">{t('providerSetup.ses.optionsTitle')}</p>
-                <label className="flex items-start gap-3 rounded-xl border border-border/80 p-3.5 cursor-pointer">
-                  <Checkbox className="mt-0.5" checked={sending} onCheckedChange={(value) => setSending(value === true)} />
-                  <span>
-                    <span className="block text-sm font-medium">{t('providerSetup.ses.sendLabel')}</span>
-                    <span className="block text-xs text-muted-foreground">{t('providerSetup.ses.sendHint')}</span>
-                  </span>
-                </label>
-                <label className={cn('flex items-start gap-3 rounded-xl border border-border/80 p-3.5', account.receivingSupported ? 'cursor-pointer' : 'opacity-60')}>
-                  <Checkbox className="mt-0.5" disabled={!account.receivingSupported} checked={receiving} onCheckedChange={(value) => setReceiving(value === true)} />
-                  <span>
-                    <span className="block text-sm font-medium">{t('providerSetup.ses.receiveLabel')}</span>
-                    <span className="block text-xs text-muted-foreground">
-                      {account.receivingSupported ? t('providerSetup.ses.receiveHint') : t('providerSetup.ses.receiveUnavailable', { region })}
+                <ProviderFieldSection driver="ses" group="receiving">
+                  <label className={cn('flex items-start gap-3 rounded-xl border border-border/80 p-3.5', account.receivingSupported ? 'cursor-pointer' : 'opacity-60')}>
+                    <Checkbox className="mt-0.5" disabled={!account.receivingSupported} checked={receiving} onCheckedChange={(value) => setReceiving(value === true)} />
+                    <span>
+                      <span className="block text-sm font-medium">{t('providerSetup.ses.receiveLabel')}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {account.receivingSupported ? t('providerSetup.ses.receiveHint') : t('providerSetup.ses.receiveUnavailable', { region })}
+                      </span>
                     </span>
-                  </span>
-                </label>
-                <DefaultSwitch checked={makeDefault} onChange={setMakeDefault} />
+                  </label>
+                </ProviderFieldSection>
+                <ProviderFieldSection driver="ses" group="sending">
+                  <label className="flex items-start gap-3 rounded-xl border border-border/80 p-3.5 cursor-pointer">
+                    <Checkbox className="mt-0.5" checked={sending} onCheckedChange={(value) => setSending(value === true)} />
+                    <span>
+                      <span className="block text-sm font-medium">{t('providerSetup.ses.sendLabel')}</span>
+                      <span className="block text-xs text-muted-foreground">{t('providerSetup.ses.sendHint')}</span>
+                    </span>
+                  </label>
+                </ProviderFieldSection>
                 {run.isError && <Alert variant="destructive"><XCircle /><AlertDescription>{errorText(run.error, t('common.unexpectedError'))}</AlertDescription></Alert>}
               </div>
             )}
@@ -1079,7 +1057,9 @@ export function SesSetupDialog({
                   <Alert variant="success">
                     <CheckCircle2 />
                     <AlertTitle>{t('providerSetup.results.successTitle')}</AlertTitle>
-                    {result.outboundId && <AlertDescription>{t('providerSetup.ses.successBody', { domain: result.domain })}</AlertDescription>}
+                    {result.steps.some((item) => item.id === 'sending' && item.status === 'done') && (
+                      <AlertDescription>{t('providerSetup.ses.successBody', { domain: result.domain })}</AlertDescription>
+                    )}
                   </Alert>
                 ) : (
                   <Alert variant="warning">

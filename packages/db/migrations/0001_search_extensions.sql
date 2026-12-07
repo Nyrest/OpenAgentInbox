@@ -1,18 +1,33 @@
-CREATE TABLE "message_search_documents" (
-	"message_id" text PRIMARY KEY NOT NULL,
-	"document_text" text NOT NULL,
-	"revision" integer DEFAULT 1 NOT NULL,
-	"search_vector" "tsvector" GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, document_text)) STORED,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
-);
+DO $$
+BEGIN
+  CREATE EXTENSION IF NOT EXISTS pg_search;
+EXCEPTION
+  WHEN feature_not_supported OR undefined_file OR insufficient_privilege THEN
+    RAISE NOTICE 'pg_search is unavailable; generated tsvector search remains available';
+END
+$$;
 --> statement-breakpoint
-ALTER TABLE "ai_provider_configs" ADD COLUMN "dimensions" integer;--> statement-breakpoint
-ALTER TABLE "message_embeddings" ADD COLUMN "source_revision" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
-ALTER TABLE "message_search_documents" ADD CONSTRAINT "message_search_documents_message_id_messages_id_fk" FOREIGN KEY ("message_id") REFERENCES "public"."messages"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-CREATE INDEX "message_search_documents_vector_idx" ON "message_search_documents" USING gin ("search_vector");--> statement-breakpoint
-CREATE INDEX "message_embedding_config_messages_idx" ON "message_embeddings" USING btree ("ai_provider_config_id","message_id","chunk_index");--> statement-breakpoint
-ALTER TABLE "ai_provider_configs" ADD CONSTRAINT "ai_provider_dimensions_check" CHECK ("ai_provider_configs"."dimensions" is null or
-    ("ai_provider_configs"."kind" = 'embedding' and "ai_provider_configs"."dimensions" between 1 and 4096));
+DO $$
+DECLARE vector_schema text;
+BEGIN
+  CREATE EXTENSION IF NOT EXISTS vector;
+
+  SELECT n.nspname INTO vector_schema
+  FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+  WHERE e.extname = 'vector';
+
+  -- Keep writes portable and allow embedding models with different dimensions.
+  -- Later search stages can index by model and the configured dimension.
+  EXECUTE format(
+    'ALTER TABLE message_embeddings ADD COLUMN search_embedding %I.vector
+      GENERATED ALWAYS AS (embedding::%I.vector) STORED',
+    vector_schema, vector_schema
+  );
+EXCEPTION
+  WHEN feature_not_supported OR undefined_file OR insufficient_privilege THEN
+    RAISE NOTICE 'vector is unavailable; vector queries are disabled';
+END
+$$;
 --> statement-breakpoint
 CREATE FUNCTION oai_refresh_message_search_document(target_message_id text)
 RETURNS void

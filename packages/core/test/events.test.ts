@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
 import {
-  backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, eventSubscriptions, failBackgroundJob, inboxAutomationRules,
+  backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, domains, eventSubscriptions, failBackgroundJob, inboxAutomationRules,
   inboxes, labels, member, messages, organization, outboxEvents, providerConnections, runMigrations, user, webhookDeliveries,
 } from "@openagentinbox/db";
 import { ForbiddenError, SsrfBlockedError, type ActorContext } from "@openagentinbox/shared";
@@ -38,12 +38,16 @@ beforeAll(async () => {
     { id: "m-b", userId: "bob", organizationId: "b", role: "owner" },
   ]);
   await db.insert(providerConnections).values({
-    id: "ingress", direction: "inbound", organizationId: "a", name: "Worker", driver: "cloudflare",
+    id: "ingress", capabilities: { receive: true }, organizationId: "a", name: "Worker", driver: "cloudflare",
     encryptedConfig: { encrypted: "fixture" },
   });
+  await db.insert(domains).values([
+    { id: "domain-a", organizationId: "a", name: "example.com", status: "verified", receiveProviderId: "ingress" },
+    { id: "domain-b", organizationId: "b", name: "example.net", status: "verified" },
+  ]);
   await db.insert(inboxes).values([
-    { id: "inbox-a", organizationId: "a", email: "alice@example.com", inboundProviderId: "ingress" },
-    { id: "inbox-b", organizationId: "b", email: "bob@example.com" },
+    { id: "inbox-a", organizationId: "a", email: "alice@example.com", domainId: "domain-a" },
+    { id: "inbox-b", organizationId: "b", email: "bob@example.net", domainId: "domain-b" },
   ]);
 });
 afterAll(close);
@@ -51,7 +55,7 @@ afterAll(close);
 test("event listing follows the transaction and supports tenant-scoped cursor pagination", async () => {
   const mail = new MessageService(db, authz, new MemoryStreamingStorage());
   const raw = new TextEncoder().encode("From: sender@example.com\r\nTo: alice@example.com\r\nSubject: Receipt\r\nMessage-ID: <evt@example.com>\r\n\r\nPRIVATE BODY\r\n");
-  const delivery = await mail.ingest({ inboxId: "inbox-a", providerConnectionId: "ingress", providerMessageKey: "evt-test", raw });
+  const delivery = await mail.ingest({ organizationId: "a", inboxId: "inbox-a", providerConnectionId: "ingress", providerMessageKey: "evt-test", raw });
   expect(await db.select().from(messages).where(eq(messages.id, delivery.messageId!))).toHaveLength(1);
   const page = await events.listEvents(actor, { ...inboxScope, eventTypes: ["message.received"], limit: 1 });
   expect(page.items[0]).toMatchObject({ eventType: "message.received", metadata: { messageId: delivery.messageId } });
@@ -149,7 +153,7 @@ test("dispatches label-filtered receipt events before the asynchronous automatio
   });
   const mail = new MessageService(db, authz, new MemoryStreamingStorage());
   const receive = (providerMessageKey: string, subject: string) => mail.ingest({
-    inboxId: inboxScope.inboxId, providerConnectionId: "ingress", providerMessageKey,
+    organizationId: "a", inboxId: inboxScope.inboxId, providerConnectionId: "ingress", providerMessageKey,
     raw: new TextEncoder().encode(`From: sender@example.com\r\nTo: alice@example.com\r\nSubject: ${subject}\r\n\r\nBody\r\n`),
   });
   const matching = await receive("tagged-receipt", "Quarterly receipt");

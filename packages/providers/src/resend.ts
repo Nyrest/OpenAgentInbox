@@ -7,7 +7,7 @@ import {
   WebhookVerificationError, type ProviderOptions,
 } from "./common";
 import type {
-  InboundProvider, InboundProviderCapabilities, OutboundProvider, OutboundProviderCapabilities, ProviderFields,
+  InboundProvider, InboundProviderCapabilities, OutboundProvider, OutboundProviderCapabilities, ProviderFields, ProviderWebhook, WebhookResult,
 } from "./contracts";
 
 const baseUrl = "https://api.resend.com";
@@ -22,8 +22,7 @@ const eventStatuses: Record<string, DeliveryStatus> = {
 };
 
 export const resendInboundCapabilities: InboundProviderCapabilities = {
-  supportsPush: true, supportsPolling: false, rawMessage: "when_available",
-  supportsFolderSync: false, supportsFlagSync: false, supportsIdle: false, supportsUidl: false, supportsRawMime: true,
+  supportsPush: true, rawMessage: "when_available", supportsRawMime: true,
 };
 
 export function resendOutboundCapabilities(fields: ProviderFields): OutboundProviderCapabilities {
@@ -82,9 +81,7 @@ function structuredHeaders(value: unknown) {
     && !/[\x00-\x1f\x7f]/.test(field))) as Record<string, string>;
 }
 
-export function createResendInbound(fields: ProviderFields, options: ProviderOptions = {}): InboundProvider {
-  const call = api(fields, options);
-  const verify = webhookVerifier(required(fields, "webhookSecret"));
+function receiveMessage(call: ReturnType<typeof api>, options: ProviderOptions) {
   const download = options.download ?? ((url: string) => downloadPinned(url, options.resolver));
 
   async function getAttachments(path: string, emit: boolean) {
@@ -115,48 +112,72 @@ export function createResendInbound(fields: ProviderFields, options: ProviderOpt
     }
     return attachments;
   }
+  return async (payload: Record<string, unknown>): Promise<WebhookResult> => {
+    const data = parseObject(payload.data);
+    const emailId = textField(data.email_id);
+    if (!emailId) throw new ValidationError("Resend event is missing the email ID");
+    const path = `/emails/receiving/${encodeURIComponent(emailId)}`;
+    const email = await call(path + "?html_format=cid");
+    const rawUrl = email.raw && textField(parseObject(email.raw).download_url);
+    const sender = textField(email.from) ?? textField(data.from);
+    if (!sender) throw new ValidationError("Resend message is missing the sender");
+    const envelope = [...strings(data.to), ...strings(data.cc), ...strings(data.bcc)].map(address);
+    const base = { key: `resend:${emailId}`, sender: address(sender), recipients: envelope.length ? envelope : undefined };
+    if (typeof rawUrl === "string") {
+      return { messages: [{ ...base, raw: await download(rawUrl), originalRaw: true }], events: [] };
+    }
+    const list = (value: unknown) => strings(value).map(addressWithName);
+    const headers = email.headers ? parseObject(email.headers) : {};
+    const headerValues = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
+    const sentAt = [textField(headerValues.date), textField(email.created_at)]
+      .map((value) => new Date(value ?? "")).find((date) => Number.isFinite(date.valueOf()));
+    const mime = await composeMimeBytes({
+      from: addressWithName(sender), to: list(email.to), cc: list(email.cc), bcc: list(email.bcc), keepBcc: true,
+      replyTo: list(email.reply_to), subject: typeof email.subject === "string" ? email.subject : "",
+      text: typeof email.text === "string" ? email.text : undefined,
+      html: typeof email.html === "string" ? email.html : undefined,
+      date: sentAt, headers: structuredHeaders(headers), messageId: textField(email.message_id),
+      inReplyTo: textField(headerValues["in-reply-to"]), references: textField(headerValues.references)?.split(/\s+/),
+      attachments: await getAttachments(path, Array.isArray(email.attachments) && email.attachments.length > 0),
+    });
+    return { messages: [{ ...base, raw: mime, originalRaw: false }], events: [] };
+  };
+}
+
+export function createResendWebhook(fields: ProviderFields, options: ProviderOptions = {}): ProviderWebhook {
+  const verify = webhookVerifier(required(fields, "webhookSecret"));
+  const receive = receiveMessage(api(fields, options), options);
+  return {
+    async handleWebhook(request) {
+      const { payload, id } = await verify(request);
+      if (payload.type === "email.received") return receive(payload);
+      const type = textField(payload.type);
+      if (!type || !Object.hasOwn(eventStatuses, type)) return emptyWebhook();
+      const status = eventStatuses[type]!;
+      const data = parseObject(payload.data);
+      const messageId = textField(data.email_id);
+      const recipients = strings(data.to).map(address);
+      if (!messageId || recipients.length === 0) throw new ValidationError("Resend event has no message or recipient");
+      return { messages: [], events: [{
+        id, type, messageId, rfcMessageId: textField(data.message_id), status, recipients,
+        occurredAt: timestamp(payload.created_at),
+      }] };
+    },
+  };
+}
+
+export function createResendInbound(fields: ProviderFields, options: ProviderOptions = {}): InboundProvider {
+  const call = api(fields, options);
   return {
     driver: "resend",
     capabilities: resendInboundCapabilities,
     async testConnection() { await call("/emails/receiving?limit=1"); },
-    async handleWebhook(request) {
-      const { payload } = await verify(request);
-      if (payload.type !== "email.received") return emptyWebhook();
-      const data = parseObject(payload.data);
-      const emailId = textField(data.email_id);
-      if (!emailId) throw new ValidationError("Resend event is missing the email ID");
-      const path = `/emails/receiving/${encodeURIComponent(emailId)}`;
-      const email = await call(path + "?html_format=cid");
-      const rawUrl = email.raw && textField(parseObject(email.raw).download_url);
-      const sender = textField(email.from) ?? textField(data.from);
-      if (!sender) throw new ValidationError("Resend message is missing the sender");
-      const envelope = [...strings(data.to), ...strings(data.cc), ...strings(data.bcc)].map(address);
-      const base = { key: `resend:${emailId}`, sender: address(sender), recipients: envelope.length ? envelope : undefined };
-      if (typeof rawUrl === "string") {
-        return { messages: [{ ...base, raw: await download(rawUrl), originalRaw: true }], events: [] };
-      }
-      const list = (value: unknown) => strings(value).map(addressWithName);
-      const headers = email.headers ? parseObject(email.headers) : {};
-      const headerValues = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
-      const sentAt = [textField(headerValues.date), textField(email.created_at)]
-        .map((value) => new Date(value ?? "")).find((date) => Number.isFinite(date.valueOf()));
-      const mime = await composeMimeBytes({
-        from: addressWithName(sender), to: list(email.to), cc: list(email.cc), bcc: list(email.bcc), keepBcc: true,
-        replyTo: list(email.reply_to), subject: typeof email.subject === "string" ? email.subject : "",
-        text: typeof email.text === "string" ? email.text : undefined,
-        html: typeof email.html === "string" ? email.html : undefined,
-        date: sentAt, headers: structuredHeaders(headers), messageId: textField(email.message_id),
-        inReplyTo: textField(headerValues["in-reply-to"]), references: textField(headerValues.references)?.split(/\s+/),
-        attachments: await getAttachments(path, Array.isArray(email.attachments) && email.attachments.length > 0),
-      });
-      return { messages: [{ ...base, raw: mime, originalRaw: false }], events: [] };
-    },
+    ...createResendWebhook(fields, options),
   };
 }
 
 export function createResendOutbound(fields: ProviderFields, options: ProviderOptions = {}): OutboundProvider {
   const call = api(fields, options);
-  const verify = fields.webhookSecret && webhookVerifier(fields.webhookSecret);
   return {
     driver: "resend",
     capabilities: resendOutboundCapabilities(fields),
@@ -179,19 +200,6 @@ export function createResendOutbound(fields: ProviderFields, options: ProviderOp
       if (!messageId) throw new ProviderError("Resend returned no message ID", "temporary");
       return { messageId, accepted: recipients(message).map(address), rejected: [] };
     },
-    handleWebhook: verify ? async (request) => {
-      const { payload, id } = await verify(request);
-      const type = textField(payload.type);
-      if (!type || !Object.hasOwn(eventStatuses, type)) return emptyWebhook();
-      const status = eventStatuses[type]!;
-      const data = parseObject(payload.data);
-      const messageId = textField(data.email_id);
-      const recipients = strings(data.to).map(address);
-      if (!messageId || recipients.length === 0) throw new ValidationError("Resend event has no message or recipient");
-      return { messages: [], events: [{
-        id, type, messageId, rfcMessageId: textField(data.message_id), status, recipients,
-        occurredAt: timestamp(payload.created_at),
-      }] };
-    } : undefined,
+    handleWebhook: fields.webhookSecret ? createResendWebhook(fields, options).handleWebhook : undefined,
   };
 }

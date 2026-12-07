@@ -5,99 +5,15 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1796262579335,
+      "when": 1796554329439,
       "tag": "0000_initial_schema",
       "breakpoints": true
     },
     {
       "idx": 1,
       "version": "7",
-      "when": 1796262584911,
-      "tag": "0001_optional_search_extensions",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1796263366774,
-      "tag": "0002_cold_justin_hammer",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "7",
-      "when": 1796263860334,
-      "tag": "0003_fresh_lightspeed",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "7",
-      "when": 1796264235272,
-      "tag": "0004_nervous_loa",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "7",
-      "when": 1796264934829,
-      "tag": "0005_late_wiccan",
-      "breakpoints": true
-    },
-    {
-      "idx": 6,
-      "version": "7",
-      "when": 1796265316574,
-      "tag": "0006_black_zzzax",
-      "breakpoints": true
-    },
-    {
-      "idx": 7,
-      "version": "7",
-      "when": 1796297702581,
-      "tag": "0007_acoustic_blindfold",
-      "breakpoints": true
-    },
-    {
-      "idx": 8,
-      "version": "7",
-      "when": 1796297752347,
-      "tag": "0008_powerful_pandemic",
-      "breakpoints": true
-    },
-    {
-      "idx": 9,
-      "version": "7",
-      "when": 1796298258287,
-      "tag": "0009_cheerful_anthem",
-      "breakpoints": true
-    },
-    {
-      "idx": 10,
-      "version": "7",
-      "when": 1796303767758,
-      "tag": "0010_saved_inbox_filters",
-      "breakpoints": true
-    },
-    {
-      "idx": 11,
-      "version": "7",
-      "when": 1796307500000,
-      "tag": "0011_default_providers",
-      "breakpoints": true
-    },
-    {
-      "idx": 12,
-      "version": "7",
-      "when": 1796307600000,
-      "tag": "0012_catch_all_inbox",
-      "breakpoints": true
-    },
-    {
-      "idx": 13,
-      "version": "7",
-      "when": 1796307700000,
-      "tag": "0013_domain_services",
+      "when": 1796554335469,
+      "tag": "0001_search_extensions",
       "breakpoints": true
     }
   ]

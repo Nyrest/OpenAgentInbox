@@ -42,6 +42,7 @@ function DomainsPage() {
   function refresh() {
     void queryClient.invalidateQueries({ queryKey: ['domain-summaries', organizationId] })
     void queryClient.invalidateQueries({ queryKey: ['domains', organizationId] })
+    void queryClient.invalidateQueries({ queryKey: ['providers', organizationId] })
   }
 
   async function remove(domain: DomainSummary) {
@@ -108,21 +109,18 @@ function DomainCard({ domain, onOpen, onRemove }: { domain: DomainSummary; onOpe
             />
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-            {domain.receiving && (
-              <span className="inline-flex items-center gap-1.5">
-                <ArrowDownToLine className="size-3" />
-                <ProviderMark driver={domain.receiving.driver} className="size-3" />
-                {t('domains.receivesWith', { name: domain.receiving.name })}
-              </span>
-            )}
-            {domain.sending && (
-              <span className="inline-flex items-center gap-1.5">
-                <ArrowUpFromLine className="size-3" />
-                <ProviderMark driver={domain.sending.driver} className="size-3" />
-                {t('domains.sendsWith', { name: domain.sending.name })}
-              </span>
-            )}
-            {!domain.receiving && !domain.sending && <span>{t('domains.noServices')}</span>}
+            <span className="inline-flex items-center gap-1.5">
+              <ArrowDownToLine className="size-3 shrink-0" aria-hidden="true" />
+              {t('domains.service.receiving')}
+              {domain.receiving && <ProviderMark driver={domain.receiving.driver} className="size-3 shrink-0" />}
+              <span className="break-all font-medium">{domain.receiving?.name ?? t('domains.services.none')}</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <ArrowUpFromLine className="size-3 shrink-0" aria-hidden="true" />
+              {t('domains.service.sending')}
+              {domain.sending && <ProviderMark driver={domain.sending.driver} className="size-3 shrink-0" />}
+              <span className="break-all font-medium">{domain.sending?.name ?? t('domains.services.none')}</span>
+            </span>
             {state === 'needsDns' && domain.records.total > 0 && (
               <span>{t('domains.recordsProgress', { verified: domain.records.verified, total: domain.records.total })}</span>
             )}

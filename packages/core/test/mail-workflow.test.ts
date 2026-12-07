@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import {
-  attachments, backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, deliveryEvents, failBackgroundJob,
+  attachments, backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, deliveryEvents, domains, failBackgroundJob,
   inboxAccessRules, inboxAutomationRules, inboxes, member, messages, organization, outboundAttempts, outboxEvents, providerConnections,
   runMigrations, scheduledMessages, user,
 } from "@openagentinbox/db";
@@ -8,7 +8,7 @@ import { composeMimeBytes, parseMime } from "@openagentinbox/mail-engine";
 import { ProviderError, type OutboundMessage, type OutboundProvider } from "@openagentinbox/providers";
 import { ConflictError, ForbiddenError, type ActorContext } from "@openagentinbox/shared";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { AttachmentService } from "../src/attachment-service";
 import { AuthzService } from "../src/authz";
@@ -49,20 +49,24 @@ beforeAll(async () => {
     { id: "other-tenant-member", organizationId: "other-org", userId: stranger.userId!, role: "owner" },
   ]);
   await db.insert(providerConnections).values([
-    { id: "imap-test", organizationId: "mail-org", direction: "inbound", driver: "imap", name: "IMAP", encryptedConfig: { encrypted: "fixture" } },
-    { id: "smtp-test", organizationId: "mail-org", direction: "outbound", driver: "smtp", name: "SMTP", encryptedConfig: { encrypted: "fixture" } },
+    { id: "receive-test", organizationId: "mail-org", driver: "cloudflare", name: "Receiving", capabilities: { receive: true }, encryptedConfig: { encrypted: "fixture" } },
+    { id: "send-test", organizationId: "mail-org", driver: "resend", name: "Sending", capabilities: { send: true }, encryptedConfig: { encrypted: "fixture" } },
   ]);
+  await db.insert(domains).values({
+    id: "mail-domain", organizationId: "mail-org", name: "example.org", status: "verified",
+    receiveProviderId: "receive-test", sendProviderId: "send-test",
+  });
   await db.insert(inboxes).values({
-    id: inboxId, organizationId: "mail-org", email: recipient.address, inboundProviderId: "imap-test", outboundProviderId: "smtp-test",
+    id: inboxId, organizationId: "mail-org", email: recipient.address, domainId: "mail-domain",
   });
 }, 30_000);
 
 afterAll(async () => client.close());
 
-const receive = (key: string, raw: Uint8Array) => mail.ingest({ inboxId, providerConnectionId: "imap-test", providerMessageKey: key, raw });
+const receive = (key: string, raw: Uint8Array) => mail.ingest({ organizationId: "mail-org", inboxId, providerConnectionId: "receive-test", providerMessageKey: key, raw });
 const claim = (jobType: string) => claimBackgroundJob(db, { jobTypes: [jobType], workerId: "test-worker", leaseMs: 60_000 });
 const adapter = (send: OutboundProvider["send"]): OutboundProvider => ({
-  driver: "smtp",
+  driver: "resend",
   capabilities: {
     supportsRawMime: true, supportsDeliveryEvents: false, supportsComplaintEvents: false, supportsBounceEvents: false,
     supportsCustomHeaders: true, supportsAttachments: true, supportsIdempotency: false, supportsTags: false,
@@ -111,7 +115,7 @@ test("ingests and threads MIME once, streams attachments, and isolates list/read
   expect(first.items[0]?.id).not.toBe(second.items[0]?.id);
   expect((await mail.listMessages(owner, { search: "barometer" })).items.map(({ id }) => id)).toEqual([id]);
   const [record] = await db.select().from(messages).where(eq(messages.id, id));
-  expect(record?.inboundProviderConnectionId).toBe("imap-test");
+  expect(record?.inboundProviderConnectionId).toBe("receive-test");
   expect(new Uint8Array(await new Response(await storage.download(record!.rawStorageKey)).arrayBuffer())).toEqual(new Uint8Array(raw));
   await mail.setMessageState(owner, { inboxId, messageId: id, read: true, starred: true, archived: true });
   expect((await mail.listMessages(owner, { archived: true, starred: true })).items.map(({ id }) => id)).toEqual([id]);
@@ -128,10 +132,10 @@ test("subject fallback only joins one recent thread in the inbox sharing the sen
   expect((await mail.getMessage(owner, { inboxId, messageId: unrelated.messageId! })).threadId).not.toBe(seed.threadId);
   expect((await mail.getMessage(owner, { inboxId, messageId: fallback.messageId! })).threadId).toBe(seed.threadId);
   await db.insert(inboxes).values({
-    id: "mail-second-inbox", organizationId: "mail-org", email: secondRecipient.address, inboundProviderId: "imap-test",
+    id: "mail-second-inbox", organizationId: "mail-org", email: secondRecipient.address, domainId: "mail-domain",
   });
   const otherInbox = await mail.ingest({
-    inboxId: "mail-second-inbox", providerConnectionId: "imap-test", providerMessageKey: "other-box-reply",
+    organizationId: "mail-org", inboxId: "mail-second-inbox", providerConnectionId: "receive-test", providerMessageKey: "other-box-reply",
     raw: await pack(sender, secondRecipient, `Re: ${subject}`),
   });
   expect((await mail.getMessage(owner, { inboxId: "mail-second-inbox", messageId: otherInbox.messageId! })).threadId).not.toBe(seed.threadId);
@@ -158,7 +162,7 @@ test("queues idempotently, keeps BCC private in MIME, and records recipient outc
   const outcomes = await db.select().from(deliveryEvents).where(eq(deliveryEvents.outboundAttemptId, attempt!.id));
   expect(outcomes.map(({ recipientAddress, status }) => [recipientAddress, status]).sort())
     .toEqual([[secondRecipient.address, "failed"], [sender.address, "accepted"]]);
-  await mail.recordDeliveryEvents("smtp-test", [{
+  await mail.recordDeliveryEvents("mail-org", "send-test", [{
     id: "signed-bounce", messageId: "outbound-provider-id", status: "bounced",
     recipients: [sender.address], occurredAt: new Date(), type: "bounce",
   }]);
@@ -180,7 +184,7 @@ test("retries only a definitive temporary failure and never retries an ambiguous
   expect((await mail.getMessage(owner, { inboxId, messageId: queued.messageId })).status).toBe("unknown");
 });
 
-test("SMTP retries only deferred recipients and keeps earlier acceptance across attempts", async () => {
+test("retries only deferred recipients and keeps earlier acceptance across attempts", async () => {
   const deferred = "deferred@example.org";
   const queued = await mail.send(owner, {
     inboxId, to: [sender, secondRecipient, { address: deferred }], subject: "Partial", idempotencyKey: "partial-retry",
@@ -216,12 +220,12 @@ test("SMTP retries only deferred recipients and keeps earlier acceptance across 
 
   const initialAt = new Date("2026-01-17T01:00:00Z");
   const retryAt = new Date("2026-01-17T02:00:00Z");
-  await db.update(outboundAttempts).set({ createdAt: initialAt }).where(and(
-    eq(outboundAttempts.messageId, queued.messageId), eq(outboundAttempts.attemptNumber, 1),
-  ));
-  await db.update(outboundAttempts).set({ createdAt: retryAt }).where(and(
-    eq(outboundAttempts.messageId, queued.messageId), eq(outboundAttempts.attemptNumber, 2),
-  ));
+  for (const [number, at] of [[1, initialAt], [2, retryAt]] as const) {
+    const [attempt] = await db.update(outboundAttempts).set({ createdAt: at }).where(and(
+      eq(outboundAttempts.messageId, queued.messageId), eq(outboundAttempts.attemptNumber, number),
+    )).returning({ id: outboundAttempts.id });
+    await db.update(deliveryEvents).set({ occurredAt: at }).where(eq(deliveryEvents.outboundAttemptId, attempt!.id));
+  }
   const metrics = new MetricsService(db, authz);
   const to = "2026-01-17T03:00:00Z";
   expect((await metrics.overview(owner, "mail-org", { from: initialAt.toISOString(), to })).totals).toMatchObject({
@@ -234,7 +238,7 @@ test("SMTP retries only deferred recipients and keeps earlier acceptance across 
   });
 });
 
-test("a late SMTP retry result cannot reopen a completed recovery job", async () => {
+test("a late retry result cannot reopen a completed recovery job", async () => {
   const queued = await mail.send(owner, {
     inboxId, to: [sender, secondRecipient], subject: "Late partial retry", idempotencyKey: "late-partial-retry",
   });
@@ -322,7 +326,7 @@ test("correlates an early delivery callback once and avoids a second submission 
   }));
   await sent;
   try {
-    await mail.recordDeliveryEvents("smtp-test", [callback, callback]);
+    await mail.recordDeliveryEvents("mail-org", "send-test", [callback, callback]);
     const [unlinked] = await db.select().from(deliveryEvents).where(eq(deliveryEvents.providerEventId, callback.id));
     expect(unlinked?.outboundAttemptId).toBeNull();
     await db.update(backgroundJobs).set({ leaseExpiresAt: new Date(0) }).where(eq(backgroundJobs.id, queued.jobId));
@@ -374,7 +378,22 @@ test("uploads draft files, checks revisions, and allows rescheduling or cancelli
   expect(copied).toHaveLength(1);
 });
 
-test("sends the scheduled snapshot after its effective due time even if the draft was edited", async () => {
+test("rejects sends when a verified domain has no available sending capability", async () => {
+  await db.insert(domains).values({
+    id: "unsent-domain", organizationId: "mail-org", name: "unsent.example.org", status: "verified",
+  });
+  await db.insert(inboxes).values({
+    id: "unsent-inbox", organizationId: "mail-org", domainId: "unsent-domain", email: "box@unsent.example.org",
+  });
+  const send = () => mail.send(owner, {
+    inboxId: "unsent-inbox", idempotencyKey: "unavailable", to: [sender], subject: "Cannot send",
+  });
+  await expect(send()).rejects.toThrow("The inbox's domain has no sending provider");
+  await db.update(domains).set({ sendProviderId: "receive-test" }).where(eq(domains.id, "unsent-domain"));
+  await expect(send()).rejects.toThrow("The inbox's domain has no sending provider");
+});
+
+test("sends the scheduled snapshot through the domain's current provider after edits and relinking", async () => {
   const draft = await drafts.create(owner, {
     inboxId, subject: "Scheduled delivery", textBody: "Immutable original", recipients: [{ kind: "to", email: sender.address }],
   });
@@ -387,16 +406,24 @@ test("sends the scheduled snapshot after its effective due time even if the draf
   const due = new Date(Date.now() - 1_000);
   await db.update(backgroundJobs).set({ runAt: due }).where(eq(backgroundJobs.id, receipt.jobId));
   await db.update(scheduledMessages).set({ scheduledAt: due }).where(eq(scheduledMessages.id, receipt.scheduledId!));
+  await db.insert(providerConnections).values({
+    id: "new-sender", organizationId: "mail-org", driver: "ses", name: "Replacement",
+    encryptedConfig: { encrypted: "fixture" }, capabilities: { send: true },
+  });
+  await db.update(domains).set({ sendProviderId: "new-sender" }).where(eq(domains.id, "mail-domain"));
   await finishSend(async ({ raw }) => {
     expect((await parseMime(raw)).text?.trim()).toBe("Immutable original");
     return { messageId: "scheduled-delivery-id", accepted: [sender.address] };
   });
   expect((await drafts.listScheduled(owner, { inboxId })).items.find(({ id }) => id === receipt.scheduledId)?.status).toBe("sent");
+  const [attempt] = await db.select().from(outboundAttempts).where(eq(outboundAttempts.messageId, receipt.messageId));
+  expect(attempt?.providerConnectionId).toBe("new-sender");
+  await db.update(domains).set({ sendProviderId: "send-test" }).where(eq(domains.id, "mail-domain"));
 });
 
 test("forwards HTML-only mail with a sanitized body and records reconstructed MIME provenance", async () => {
   const received = await mail.ingest({
-    inboxId, providerConnectionId: "imap-test", providerMessageKey: "html-only", originalRaw: false,
+    organizationId: "mail-org", inboxId, providerConnectionId: "receive-test", providerMessageKey: "html-only", originalRaw: false,
     raw: await composeMimeBytes({
       from: sender, to: [recipient], subject: "HTML original",
       html: '<p>Keep this content</p><script>removeMe()</script><img src="https://third-party.example.org">',
@@ -446,4 +473,33 @@ test("enforces receive/reply rules and suppresses auto-reply loops", async () =>
   await db.insert(inboxAccessRules).values({ inboxId, operation: "reply", action: "block", pattern: sender.address });
   await expect(mail.reply(owner, { inboxId, messageId: manual.messageId!, replyAll: true, idempotencyKey: "blocked-reply" }))
     .rejects.toBeInstanceOf(ForbiddenError);
+});
+
+test("auto-replies and auto-forwards record a terminal failure on a receive-only domain", async () => {
+  await db.update(domains).set({ sendProviderId: null }).where(eq(domains.id, "mail-domain"));
+  await db.insert(inboxAutomationRules).values([
+    { id: "missing-reply", inboxId, name: "Reply", action: "reply", conditions: { subjectContains: "No sender" }, options: { text: "Reply" } },
+    { id: "missing-forward", inboxId, name: "Forward", action: "forward", conditions: { subjectContains: "No sender" }, options: { to: secondRecipient.address } },
+  ]);
+  const incoming = await receive("missing-sender", await composeMimeBytes({
+    from: { address: "automation@example.org" }, to: [recipient], subject: "No sender", text: "Message",
+  }));
+  const job = await claim(MAIL_AUTOMATION_JOB);
+  expect(job?.idempotencyKey).toBe(incoming.messageId!);
+  if (!job?.lockToken) throw new Error("Expected a claimed automation job");
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await mail.processAutomation(job);
+    expect(await completeBackgroundJob(db, job.id, job.lockToken)).toBe(false);
+    const [stored] = await db.select().from(backgroundJobs).where(eq(backgroundJobs.id, job.id));
+    expect(stored).toMatchObject({ status: "failed", attempts: 1, lastError: "no_send_provider", lockToken: null });
+    expect(await claim(MAIL_AUTOMATION_JOB)).toBeNull();
+    expect(warn.mock.calls.map(([entry]) => JSON.parse(String(entry)))).toEqual([
+      { event: "automation_send_failed", reason: "no_send_provider", inboxId, ruleId: "missing-forward" },
+      { event: "automation_send_failed", reason: "no_send_provider", inboxId, ruleId: "missing-reply" },
+    ]);
+  } finally {
+    warn.mockRestore();
+    await db.update(domains).set({ sendProviderId: "send-test" }).where(eq(domains.id, "mail-domain"));
+  }
 });

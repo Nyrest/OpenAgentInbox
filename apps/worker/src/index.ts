@@ -7,8 +7,7 @@ import { bootstrapInitialAdmin, createDbClient, runMigrations, type DbClient } f
 import { createOutboundProvider, type ProviderOptions } from "@openagentinbox/providers";
 import { createAttachmentStorage } from "@openagentinbox/storage";
 import { createAuth } from "@openagentinbox/web/auth";
-import { createMailboxHandlers, ensureMailboxJobs } from "./mailbox-jobs";
-import { createMaintenanceHandlers, ensurePlatformJobs, WEBHOOK_DISPATCH_JOB } from "./platform-jobs";
+import { createMaintenanceHandlers, ensureMetricsJob, ensurePlatformJobs, METRICS_RECONCILE_JOB, WEBHOOK_DISPATCH_JOB } from "./platform-jobs";
 import { runJobs, wait, type JobHandler } from "./runner";
 
 const noExternalCredentials = {
@@ -21,11 +20,11 @@ type WorkerOptions = {
   signal: AbortSignal;
   /** The caller owns any supplied database connection. */
   dbClient?: Pick<DbClient, "db">;
-  outboundMailConnection?: ProviderOptions["mailConnection"];
+  outboundFetch?: ProviderOptions["fetch"];
   webhooks?: ConstructorParameters<typeof WebhookDeliveryService>[1];
 };
 
-export async function runWorker({ signal: shutdown, dbClient, outboundMailConnection, webhooks: webhookOptions }: WorkerOptions) {
+export async function runWorker({ signal: shutdown, dbClient, outboundFetch, webhooks: webhookOptions }: WorkerOptions) {
   const client = dbClient ? { db: dbClient.db, close: async () => {} } : createDbClient();
 
   try {
@@ -37,14 +36,14 @@ export async function runWorker({ signal: shutdown, dbClient, outboundMailConnec
     const authz = new AuthzService(db, noExternalCredentials);
     await new ConfigService(db, authz, { initialOrganizationId: organizationId }).initialize();
     const providers = new ProviderService(db, authz, { setupOrganizationId: organizationId });
-    const messages = new MessageService(db, authz, storage);
+    const messages = new MessageService(db, authz, storage, providers);
     const attachments = new AttachmentService(db, authz, storage);
     const metrics = new MetricsService(db, authz);
     const search = new SearchService(db, authz);
     const webhooks = new WebhookDeliveryService(db, webhookOptions);
     const discover = async () => {
       try {
-        await ensureMailboxJobs(db);
+        await ensureMetricsJob(db);
         await ensurePlatformJobs(db);
       } catch {
         console.error(JSON.stringify({ event: "worker.discovery_failed" }));
@@ -53,23 +52,20 @@ export async function runWorker({ signal: shutdown, dbClient, outboundMailConnec
     await discover();
     console.log(JSON.stringify({ event: "worker.ready" }));
 
-    const refreshMailboxJobs = async () => {
+    const refreshRecurringJobs = async () => {
       while (!shutdown.aborted) {
         await wait(10_000, shutdown);
         if (!shutdown.aborted) await discover();
       }
     };
     const workerId = crypto.randomUUID();
-    const { imap, pop3 } = createMailboxHandlers(db, providers, messages);
     // Each lane processes one claimed job at a time. A slow provider or document
     // cannot occupy the loop that sends mail or publishes events.
     const lanes: Record<string, JobHandler>[] = [
       {
         [MAIL_SEND_JOB]: (job, signal) => messages.processSend(job, async (connection) => {
-          const settings = await providers.getRuntimeConnection(connection.organizationId, connection.id, "outbound");
-          if (settings.direction !== "outbound") throw new Error("Outbound provider unavailable");
-          return createOutboundProvider(settings.driver, settings.fields,
-            settings.driver === "smtp" ? { mailConnection: outboundMailConnection } : undefined);
+          const settings = await providers.getRuntimeConnection(connection.organizationId, connection.id, "send");
+          return createOutboundProvider(settings.driver, settings.fields, { fetch: outboundFetch });
         }, signal),
       },
       { [MAIL_AUTOMATION_JOB]: (job) => messages.processAutomation(job) },
@@ -81,14 +77,12 @@ export async function runWorker({ signal: shutdown, dbClient, outboundMailConnec
           if (typeof job.payload.key !== "string") throw new Error("Invalid storage cleanup job");
           await storage.delete(job.payload.key);
         },
-        metrics_reconcile: async () => {
+        [METRICS_RECONCILE_JOB]: async () => {
           await metrics.reconcile();
           await messages.reconcileExhaustedSends();
           return { repeatAt: new Date(Date.now() + 60_000) };
         },
       },
-      imap,
-      pop3,
       {
         [SEARCH_INDEX_JOB]: (job, signal) => search.processIndexJob(job, signal),
         [SEARCH_BACKFILL_JOB]: async () => {
@@ -105,7 +99,7 @@ export async function runWorker({ signal: shutdown, dbClient, outboundMailConnec
       { [WEBHOOK_DELIVERY_JOB]: (job, signal) => webhooks.deliver(job, signal) },
     ];
     await Promise.all([
-      refreshMailboxJobs(),
+      refreshRecurringJobs(),
       ...lanes.map((handlers) => runJobs(db, workerId, handlers, shutdown)),
     ]);
     console.log(JSON.stringify({ event: "worker.stopped" }));

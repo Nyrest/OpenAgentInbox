@@ -4,8 +4,8 @@
 
 ## Deploy the stack
 
-1. Choose a CloudFormation stack name and create the SES inbound connection in OpenAgentInbox. Set the AWS Region and use `arn:aws:sns:<region>:<account-id>:<stack-name>-inbound` as the Topic ARN in the standard AWS partition. Named SES connections require an explicit AWS access key ID and secret. If the stack will create your first credentials, use `pending-setup` in both key fields, leave the connection unassigned, and use the deferred subscription in step 2. Copy the connection's public HTTPS webhook URL, which ends in `/webhooks/inbound/ses/<connectionId>`.
-2. Deploy the template in the CloudFormation console or with the CLI. Leave `CreateWebhookSubscription=true` if the connection already uses credentials authorized for `sns:ConfirmSubscription` on the topic ARN. For a first-time IAM setup, deploy with `CreateWebhookSubscription=false` and enable the subscription after configuring the connection below.
+1. Choose a CloudFormation stack name. With existing AWS credentials, create an SES provider in OpenAgentInbox with the AWS Region and inbound topic ARN `arn:aws:sns:<region>:<account-id>:<stack-name>-inbound` in the standard AWS partition. Copy the provider's public URL ending in `/webhooks/providers/<providerId>`.
+2. Deploy the template with `CreateWebhookSubscription=true` if the provider credentials already allow `sns:ConfirmSubscription` on the topic. To create credentials from the stack outputs, set `CreateWebhookSubscription=false` and use `https://inbox.example.com/webhooks/providers/pending-setup` as the temporary URL.
 3. If the Region already has an active rule set, set `CreateReceiptRuleSet=false` and enter that set's name as `ReceiptRuleSetName`. Use an unused `ReceiptRuleName` in the set. Check existing rules for a stop action that would prevent SES from reaching the new rule. [SES receipt rule sets](https://docs.aws.amazon.com/ses/latest/dg/receiving-email-concepts.html)
 
 ### Launch in the AWS console
@@ -30,7 +30,7 @@ aws cloudformation deploy \
   --template-file template.yaml \
   --capabilities CAPABILITY_IAM \
   --parameter-overrides DomainName=mail.example.com \
-    OpenAgentInboxWebhookUrl=https://inbox.example.com/webhooks/inbound/ses/CONNECTION_ID
+    OpenAgentInboxWebhookUrl=https://inbox.example.com/webhooks/providers/PROVIDER_ID
 ```
 
 ## Configure OpenAgentInbox
@@ -42,19 +42,19 @@ aws cloudformation deploy \
 | `TopicArn` | SES inbound SNS topic ARN field |
 | `ReadPolicyArn` | Attach to the IAM principal for the connection's AWS credentials |
 
-Set the connection's AWS Region to the stack Region and replace any placeholder key fields. If you set `CreateIamUser=true`, create an access key for the user identified by `ReaderUserName` and configure it in the connection. Otherwise attach `ReadPolicyArn` to the IAM principal for the credentials you supply. CloudFormation creates the user and policy while you manage the access keys. [AWS access key management](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html)
+Set the provider's AWS Region to the stack Region. Organization-created providers require explicit AWS credentials. If you set `CreateIamUser=true`, create an access key for the user identified by `ReaderUserName` and configure it on the provider. Otherwise attach `ReadPolicyArn` to the IAM principal for the credentials you supply. [AWS access key management](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html)
 
 The policy can read raw MIME only under the configured bucket prefix and confirm subscriptions to the inbound SNS topic. The app's optional bucket probe uses `HeadBucket`, which also requires `s3:ListBucket` on the bucket ARN. Test with an actual inbound email to verify the prefix-scoped policy. [S3 operation permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html)
 
-If you created the stack with `CreateWebhookSubscription=false`, update it with `CreateWebhookSubscription=true` after saving the connection and assigning the policy. This enables the receipt rule and creates the subscription. Keep the existing parameters, including the receipt rule set choice. On the SNS **Subscriptions** page, check that the subscription has an ARN. OpenAgentInbox verifies the SNS signature and confirms the topic using its AWS credentials. [SNS HTTPS subscription setup](https://docs.aws.amazon.com/sns/latest/dg/sns-http-https-endpoint-as-subscriber.html)
+If you deferred the subscription, update the stack with `CreateWebhookSubscription=true` and the provider's actual `OpenAgentInboxWebhookUrl` after saving the provider and assigning the policy. This enables the receipt rule and creates the subscription. In SNS **Subscriptions**, check that the subscription has an ARN. OpenAgentInbox verifies the SNS signature and confirms the topic using its AWS credentials. [SNS HTTPS subscription setup](https://docs.aws.amazon.com/sns/latest/dg/sns-http-https-endpoint-as-subscriber.html)
 
-For a newly created rule set, select it under **SES → Email receiving → Receipt rule sets** and **Set as active** when you are ready to receive mail. SES uses one active set per Region, so coordinate activation with existing mail routing. Publish the regional SES MX record after reviewing your current MX setup. Assign the connection to the target inbox and send a test email. [Activate a receipt rule set](https://docs.aws.amazon.com/ses/latest/dg/receiving-email-receipt-rules-console-walkthrough.html) · [SES MX records](https://docs.aws.amazon.com/ses/latest/dg/receiving-email-mx-record.html)
+For a new rule set, select it under **SES → Email receiving → Receipt rule sets** and **Set as active** when ready. SES uses one active set per Region. Review your existing MX records before publishing the regional SES MX record. In OpenAgentInbox, set the provider as the domain's receiving provider, verify the domain, and send a test message to an inbox on it. [Activate a receipt rule set](https://docs.aws.amazon.com/ses/latest/dg/receiving-email-receipt-rules-console-walkthrough.html) · [SES MX records](https://docs.aws.amazon.com/ses/latest/dg/receiving-email-mx-record.html)
 
 The lifecycle rule expires source objects after `RetentionDays` days. The bucket is retained when the stack is deleted. Before deleting a stack-owned active rule set, switch SES to the rule set you intend to keep active.
 
 ## Optional outbound delivery events
 
-For delivery, bounce, and complaint events, create a separate standard SNS topic in the SES sending Region. Add it as an event destination on the outbound SES configuration set and grant SES `sns:Publish` from that configuration set in the topic policy. Save the configuration set and topic ARN on an OpenAgentInbox SES outbound connection. Subscribe its `/webhooks/inbound/ses/<outboundConnectionId>` URL over HTTPS with SNS raw delivery disabled. The outbound credential must have `sns:ConfirmSubscription` on the outbound topic. [SES SNS event destinations](https://docs.aws.amazon.com/ses/latest/dg/event-publishing-add-event-destination-sns.html)
+For delivery, bounce, and complaint events, create a separate standard SNS topic in the SES sending Region. Add it as an event destination on the SES configuration set and grant SES `sns:Publish` from that set in the topic policy. Save the configuration set and events topic ARN on the SES provider. Subscribe the provider's existing HTTPS webhook URL to the events topic with SNS raw delivery disabled. Its credentials need `sns:ConfirmSubscription` on the events topic. [SES SNS event destinations](https://docs.aws.amazon.com/ses/latest/dg/event-publishing-add-event-destination-sns.html)
 
 ## Validate locally
 

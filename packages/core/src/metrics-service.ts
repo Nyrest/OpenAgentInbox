@@ -1,5 +1,5 @@
 import {
-  deliveryEvents, inboxes, outboundAttempts, outboxEvents, providerConnections, type Db,
+  deliveryEvents, domains, inboxes, outboundAttempts, outboxEvents, providerConnections, type Db,
 } from "@openagentinbox/db";
 import { metricsSchema, ValidationError, type ActorContext, type Metrics } from "@openagentinbox/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -145,7 +145,7 @@ export class MetricsService {
     const providerGroups = group("provider");
     const providerInfo = providerGroups.length ? await this.db.select({
       id: providerConnections.id, name: providerConnections.name, driver: providerConnections.driver,
-      direction: providerConnections.direction, health: providerConnections.health,
+      health: providerConnections.health,
       lastHealthCheckAt: providerConnections.lastHealthCheckAt,
     }).from(providerConnections).where(and(eq(providerConnections.organizationId, organizationId),
       inArray(providerConnections.id, providerGroups.map(({ id }) => id)))) : [];
@@ -210,8 +210,10 @@ export class MetricsService {
     const facetFilter = sql`g.kind in (${sql.join(kinds.map((kind) => sql`${kind}`), sql`, `)})`;
     const base = await this.db.execute<MetricRow>(sql`
       with visible as (
-        select ${inboxes.id} as id, ${inboxes.domainId} as domain_id, ${inboxes.outboundProviderId} as outbound_provider_id
-        from ${inboxes} where ${and(
+        select ${inboxes.id} as id, ${inboxes.domainId} as domain_id, ${domains.sendProviderId} as send_provider_id
+        from ${inboxes}
+        inner join ${domains} on ${domains.id} = ${inboxes.domainId} and ${domains.organizationId} = ${inboxes.organizationId}
+        where ${and(
           visibleInboxPredicate(actor, organizationId),
           query.inboxId ? eq(inboxes.id, query.inboxId) : undefined,
           query.domainId ? eq(inboxes.domainId, query.domainId) : undefined,
@@ -226,6 +228,12 @@ export class MetricsService {
         where a.organization_id = ${organizationId}
           and a.created_at >= ${from}::timestamptz and a.created_at < ${to}::timestamptz
           and (${providerFilter}::text is null or a.provider_connection_id = ${providerFilter})
+      ),
+      complaint_reporting_providers as (
+        select distinct a.provider_connection_id
+        from delivery_events e inner join attempts_in_range a on a.id = e.outbound_attempt_id
+        where e.status = 'complained' and e.recipient_address is not null
+          and e.occurred_at >= ${from}::timestamptz and e.occurred_at < ${to}::timestamptz
       ),
       grouped_attempts as (
         select g.kind, g.key, a.* from attempts_in_range a
@@ -254,6 +262,7 @@ export class MetricsService {
           nullif(e.status::text, 'complained') as latest_status
         from delivery_events e inner join attempts_in_range a on a.id = e.outbound_attempt_id
         where e.recipient_address is not null
+          and e.occurred_at >= ${from}::timestamptz and e.occurred_at < ${to}::timestamptz
         window recipient_events as (partition by e.outbound_attempt_id, lower(e.recipient_address))
         order by e.outbound_attempt_id, lower(e.recipient_address), (e.status = 'complained'),
           (e.status in ('delivered', 'bounced')) desc, e.occurred_at desc,
@@ -261,13 +270,15 @@ export class MetricsService {
           e.created_at desc, e.id desc
       ),
       recipient_attempts as (
-        select a.kind, a.key, a.message_id, r.address, a.attempt_number, a.can_report_complaints,
+        select a.kind, a.key, a.message_id, r.address, a.attempt_number,
+          (a.can_report_complaints or reporting.provider_connection_id is not null) as can_report_complaints,
           coalesce(e.accepted, false) as accepted, coalesce(e.complained, false) as complained,
           (a.recipient_addresses is not null or e.attempt_id is not null) as has_recipient_evidence,
           coalesce(e.latest_status, a.status::text) as latest_status, e.source_updated_at
         from grouped_attempts a inner join recipients r on r.message_id = a.message_id
           and (a.recipient_addresses is null or r.address = any(a.recipient_addresses))
         left join event_evidence e on e.attempt_id = a.id and e.address = r.address
+        left join complaint_reporting_providers reporting on reporting.provider_connection_id = a.provider_connection_id
       ),
       recipient_states as (
         select distinct on (r.kind, r.key, r.message_id, r.address)
@@ -295,13 +306,13 @@ export class MetricsService {
         from recipient_states group by kind, key
       ),
       active_schedules as (
-        select s.inbox_id, s.message_id, s.created_at, s.updated_at, visible.domain_id, visible.outbound_provider_id
+        select s.inbox_id, s.message_id, s.created_at, s.updated_at, visible.domain_id, visible.send_provider_id
         from scheduled_messages s inner join visible on visible.id = s.inbox_id
         where s.status = 'scheduled'
       ),
       other_activity as (
         select visible.id as inbox_id, visible.domain_id,
-          case when m.direction = 'outbound' then visible.outbound_provider_id else m.inbound_provider_connection_id end as provider_id,
+          case when m.direction = 'outbound' then visible.send_provider_id else m.inbound_provider_connection_id end as provider_id,
           m.message_at as at, m.updated_at as source_updated_at,
           m.direction = 'inbound' as inbound, (m.status in ('queued', 'sending')) as queued, false as scheduled
         from messages m inner join visible on visible.id = m.inbox_id
@@ -310,7 +321,7 @@ export class MetricsService {
             select 1 from active_schedules s where s.inbox_id = m.inbox_id and s.message_id = m.id
           )))
         union all
-        select s.inbox_id, s.domain_id, s.outbound_provider_id, s.created_at, s.updated_at,
+        select s.inbox_id, s.domain_id, s.send_provider_id, s.created_at, s.updated_at,
           false, false, true
         from active_schedules s
         where s.created_at >= ${from}::timestamptz and s.created_at < ${to}::timestamptz

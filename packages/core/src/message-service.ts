@@ -22,6 +22,7 @@ import {
   mailFingerprint, processOutboundJob, queueOutbound, reconcileFailedOutboundJobs, recordDeliveryEvents,
   type OutboundProviderResolver, type OutgoingMail,
 } from "./outbound-mail";
+import { ProviderService } from "./provider-service";
 
 type MailJob = typeof backgroundJobs.$inferSelect;
 type Locator = z.input<typeof messageLocatorSchema>;
@@ -57,8 +58,8 @@ function validAddress(value: MailAddress): MailAddress[] {
 export class MessageService {
   private readonly context: MailContext;
 
-  constructor(private readonly db: Db, private readonly authz: AuthzService, storage: AttachmentStorage) {
-    this.context = { db, authz, storage };
+  constructor(private readonly db: Db, private readonly authz: AuthzService, storage: AttachmentStorage, providers = new ProviderService(db, authz)) {
+    this.context = { db, authz, storage, providers };
   }
 
   async listMessages(actor: ActorContext, input: z.input<typeof messageListSchema> = {}, organizationId?: string) {
@@ -317,8 +318,8 @@ export class MessageService {
     return processAutomationJob(this.context, job);
   }
 
-  recordDeliveryEvents(connectionId: string, events: DeliveryEvent[]) {
-    return recordDeliveryEvents(this.context, connectionId, events);
+  recordDeliveryEvents(organizationId: string, connectionId: string, events: DeliveryEvent[]) {
+    return recordDeliveryEvents(this.context, organizationId, connectionId, events);
   }
 
   reconcileExhaustedSends() {

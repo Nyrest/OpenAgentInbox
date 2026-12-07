@@ -125,7 +125,7 @@ export const outboundAttempts = pgTable("outbound_attempts", {
 
 export const deliveryEvents = pgTable("delivery_events", {
   id: entityId(),
-  providerConnectionId: text("provider_connection_id").notNull().references(() => providerConnections.id, { onDelete: "cascade" }),
+  providerConnectionId: text("provider_connection_id").notNull().references(() => providerConnections.id, { onDelete: "restrict" }),
   outboundAttemptId: text("outbound_attempt_id"),
   providerMessageId: text("provider_message_id"),
   providerEventId: text("provider_event_id").notNull(),
@@ -159,28 +159,6 @@ export const inboundDedup = pgTable("inbound_dedup", {
     columns: [table.inboxId, table.messageId],
     foreignColumns: [messages.inboxId, messages.id],
   }),
-]);
-
-export const syncCursors = pgTable("sync_cursors", {
-  id: entityId(),
-  organizationId: text("organization_id").notNull(),
-  inboxId: text("inbox_id").notNull(),
-  providerConnectionId: text("provider_connection_id").notNull(),
-  source: text("source").notNull(),
-  cursor: jsonb("cursor").$type<JsonObject>().default({}).notNull(),
-  updatedAt: updatedAt(),
-}, (table) => [
-  foreignKey({
-    name: "cursor_org_inbox_fk",
-    columns: [table.organizationId, table.inboxId],
-    foreignColumns: [inboxes.organizationId, inboxes.id],
-  }).onDelete("cascade"),
-  foreignKey({
-    name: "cursor_org_provider_fk",
-    columns: [table.organizationId, table.providerConnectionId],
-    foreignColumns: [providerConnections.organizationId, providerConnections.id],
-  }).onDelete("cascade"),
-  unique("sync_cursor_source_unique").on(table.inboxId, table.providerConnectionId, table.source),
 ]);
 
 export const outboxEvents = pgTable("outbox_events", {

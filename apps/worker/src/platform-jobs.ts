@@ -5,6 +5,7 @@ import { and, eq, gt, isNull, lte, sql } from "drizzle-orm";
 import type { ClaimedJob, JobHandler } from "./runner";
 
 export const WEBHOOK_DISPATCH_JOB = "webhook.dispatch";
+export const METRICS_RECONCILE_JOB = "metrics_reconcile";
 const WORKFLOW_RETENTION_JOB = "workflow.retention";
 const INBOUND_STAGING_SWEEP_JOB = "storage.inbound-staging.sweep";
 const STORAGE_CACHE_SWEEP_JOB = "storage.cache.sweep";
@@ -23,6 +24,20 @@ export async function ensurePlatformJobs(db: Db): Promise<void> {
     targetWhere: isNull(backgroundJobs.organizationId),
     set: { status: "pending", attempts: 0, lastError: null, runAt: sql`now()`, updatedAt: sql`now()` },
     setWhere: and(eq(backgroundJobs.status, "failed"), lte(backgroundJobs.updatedAt, sql`now() - interval '1 minute'`)),
+  });
+}
+
+export async function ensureMetricsJob(db: Db): Promise<void> {
+  await db.insert(backgroundJobs).values({
+    jobType: METRICS_RECONCILE_JOB, payload: {}, idempotencyKey: "delivery-correlation",
+  }).onConflictDoUpdate({
+    target: [backgroundJobs.jobType, backgroundJobs.idempotencyKey],
+    targetWhere: isNull(backgroundJobs.organizationId),
+    set: { status: "pending", attempts: 0, lastError: null, runAt: sql`now()`, updatedAt: sql`now()` },
+    setWhere: sql`${backgroundJobs.status} = 'completed' or (
+      ${backgroundJobs.status} = 'failed' and ${backgroundJobs.runAt} <= now()
+      and ${backgroundJobs.updatedAt} <= now() - interval '1 minute'
+    )`,
   });
 }
 

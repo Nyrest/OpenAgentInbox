@@ -33,12 +33,9 @@ import { Route as ApiAttachmentsAttachmentIdRouteImport } from './routes/api/att
 import { Route as ApiAttachmentsUploadRouteImport } from './routes/api/attachments/upload'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as ApiV1SplatRouteImport } from './routes/api/v1/$'
+import { Route as WebhooksProvidersProviderIdRouteImport } from './routes/webhooks/providers/$providerId'
 import { Route as DotwellKnownOauthAuthorizationServerApiAuthRouteImport } from './routes/[.]well-known/oauth-authorization-server/api/auth'
 import { Route as DotwellKnownOauthProtectedResourceApiV1RouteImport } from './routes/[.]well-known/oauth-protected-resource/api/v1'
-import { Route as WebhooksEventsResendConnectionIdRouteImport } from './routes/webhooks/events/resend/$connectionId'
-import { Route as WebhooksInboundCloudflareConnectionIdRouteImport } from './routes/webhooks/inbound/cloudflare/$connectionId'
-import { Route as WebhooksInboundResendConnectionIdRouteImport } from './routes/webhooks/inbound/resend/$connectionId'
-import { Route as WebhooksInboundSesConnectionIdRouteImport } from './routes/webhooks/inbound/ses/$connectionId'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -163,6 +160,12 @@ const ApiV1SplatRoute = ApiV1SplatRouteImport.update({
   path: '/api/v1/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const WebhooksProvidersProviderIdRoute =
+  WebhooksProvidersProviderIdRouteImport.update({
+    id: '/webhooks/providers/$providerId',
+    path: '/webhooks/providers/$providerId',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const DotwellKnownOauthAuthorizationServerApiAuthRoute =
   DotwellKnownOauthAuthorizationServerApiAuthRouteImport.update({
     id: '/.well-known/oauth-authorization-server/api/auth',
@@ -173,30 +176,6 @@ const DotwellKnownOauthProtectedResourceApiV1Route =
   DotwellKnownOauthProtectedResourceApiV1RouteImport.update({
     id: '/.well-known/oauth-protected-resource/api/v1',
     path: '/.well-known/oauth-protected-resource/api/v1',
-    getParentRoute: () => rootRouteImport,
-  } as any)
-const WebhooksEventsResendConnectionIdRoute =
-  WebhooksEventsResendConnectionIdRouteImport.update({
-    id: '/webhooks/events/resend/$connectionId',
-    path: '/webhooks/events/resend/$connectionId',
-    getParentRoute: () => rootRouteImport,
-  } as any)
-const WebhooksInboundCloudflareConnectionIdRoute =
-  WebhooksInboundCloudflareConnectionIdRouteImport.update({
-    id: '/webhooks/inbound/cloudflare/$connectionId',
-    path: '/webhooks/inbound/cloudflare/$connectionId',
-    getParentRoute: () => rootRouteImport,
-  } as any)
-const WebhooksInboundResendConnectionIdRoute =
-  WebhooksInboundResendConnectionIdRouteImport.update({
-    id: '/webhooks/inbound/resend/$connectionId',
-    path: '/webhooks/inbound/resend/$connectionId',
-    getParentRoute: () => rootRouteImport,
-  } as any)
-const WebhooksInboundSesConnectionIdRoute =
-  WebhooksInboundSesConnectionIdRouteImport.update({
-    id: '/webhooks/inbound/ses/$connectionId',
-    path: '/webhooks/inbound/ses/$connectionId',
     getParentRoute: () => rootRouteImport,
   } as any)
 
@@ -222,14 +201,11 @@ export interface FileRoutesByFullPath {
   '/api/attachments/upload': typeof ApiAttachmentsUploadRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/v1/$': typeof ApiV1SplatRoute
+  '/webhooks/providers/$providerId': typeof WebhooksProvidersProviderIdRoute
   '/.well-known/oauth-authorization-server/': typeof DotwellKnownOauthAuthorizationServerIndexRoute
   '/.well-known/oauth-protected-resource/': typeof DotwellKnownOauthProtectedResourceIndexRoute
   '/.well-known/oauth-authorization-server/api/auth': typeof DotwellKnownOauthAuthorizationServerApiAuthRoute
   '/.well-known/oauth-protected-resource/api/v1': typeof DotwellKnownOauthProtectedResourceApiV1Route
-  '/webhooks/events/resend/$connectionId': typeof WebhooksEventsResendConnectionIdRoute
-  '/webhooks/inbound/cloudflare/$connectionId': typeof WebhooksInboundCloudflareConnectionIdRoute
-  '/webhooks/inbound/resend/$connectionId': typeof WebhooksInboundResendConnectionIdRoute
-  '/webhooks/inbound/ses/$connectionId': typeof WebhooksInboundSesConnectionIdRoute
 }
 export interface FileRoutesByTo {
   '/invite': typeof InviteRoute
@@ -253,14 +229,11 @@ export interface FileRoutesByTo {
   '/api/attachments/upload': typeof ApiAttachmentsUploadRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/v1/$': typeof ApiV1SplatRoute
+  '/webhooks/providers/$providerId': typeof WebhooksProvidersProviderIdRoute
   '/.well-known/oauth-authorization-server': typeof DotwellKnownOauthAuthorizationServerIndexRoute
   '/.well-known/oauth-protected-resource': typeof DotwellKnownOauthProtectedResourceIndexRoute
   '/.well-known/oauth-authorization-server/api/auth': typeof DotwellKnownOauthAuthorizationServerApiAuthRoute
   '/.well-known/oauth-protected-resource/api/v1': typeof DotwellKnownOauthProtectedResourceApiV1Route
-  '/webhooks/events/resend/$connectionId': typeof WebhooksEventsResendConnectionIdRoute
-  '/webhooks/inbound/cloudflare/$connectionId': typeof WebhooksInboundCloudflareConnectionIdRoute
-  '/webhooks/inbound/resend/$connectionId': typeof WebhooksInboundResendConnectionIdRoute
-  '/webhooks/inbound/ses/$connectionId': typeof WebhooksInboundSesConnectionIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -286,14 +259,11 @@ export interface FileRoutesById {
   '/api/attachments/upload': typeof ApiAttachmentsUploadRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/v1/$': typeof ApiV1SplatRoute
+  '/webhooks/providers/$providerId': typeof WebhooksProvidersProviderIdRoute
   '/.well-known/oauth-authorization-server/': typeof DotwellKnownOauthAuthorizationServerIndexRoute
   '/.well-known/oauth-protected-resource/': typeof DotwellKnownOauthProtectedResourceIndexRoute
   '/.well-known/oauth-authorization-server/api/auth': typeof DotwellKnownOauthAuthorizationServerApiAuthRoute
   '/.well-known/oauth-protected-resource/api/v1': typeof DotwellKnownOauthProtectedResourceApiV1Route
-  '/webhooks/events/resend/$connectionId': typeof WebhooksEventsResendConnectionIdRoute
-  '/webhooks/inbound/cloudflare/$connectionId': typeof WebhooksInboundCloudflareConnectionIdRoute
-  '/webhooks/inbound/resend/$connectionId': typeof WebhooksInboundResendConnectionIdRoute
-  '/webhooks/inbound/ses/$connectionId': typeof WebhooksInboundSesConnectionIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -319,14 +289,11 @@ export interface FileRouteTypes {
     | '/api/attachments/upload'
     | '/api/auth/$'
     | '/api/v1/$'
+    | '/webhooks/providers/$providerId'
     | '/.well-known/oauth-authorization-server/'
     | '/.well-known/oauth-protected-resource/'
     | '/.well-known/oauth-authorization-server/api/auth'
     | '/.well-known/oauth-protected-resource/api/v1'
-    | '/webhooks/events/resend/$connectionId'
-    | '/webhooks/inbound/cloudflare/$connectionId'
-    | '/webhooks/inbound/resend/$connectionId'
-    | '/webhooks/inbound/ses/$connectionId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/invite'
@@ -350,14 +317,11 @@ export interface FileRouteTypes {
     | '/api/attachments/upload'
     | '/api/auth/$'
     | '/api/v1/$'
+    | '/webhooks/providers/$providerId'
     | '/.well-known/oauth-authorization-server'
     | '/.well-known/oauth-protected-resource'
     | '/.well-known/oauth-authorization-server/api/auth'
     | '/.well-known/oauth-protected-resource/api/v1'
-    | '/webhooks/events/resend/$connectionId'
-    | '/webhooks/inbound/cloudflare/$connectionId'
-    | '/webhooks/inbound/resend/$connectionId'
-    | '/webhooks/inbound/ses/$connectionId'
   id:
     | '__root__'
     | '/_app'
@@ -382,14 +346,11 @@ export interface FileRouteTypes {
     | '/api/attachments/upload'
     | '/api/auth/$'
     | '/api/v1/$'
+    | '/webhooks/providers/$providerId'
     | '/.well-known/oauth-authorization-server/'
     | '/.well-known/oauth-protected-resource/'
     | '/.well-known/oauth-authorization-server/api/auth'
     | '/.well-known/oauth-protected-resource/api/v1'
-    | '/webhooks/events/resend/$connectionId'
-    | '/webhooks/inbound/cloudflare/$connectionId'
-    | '/webhooks/inbound/resend/$connectionId'
-    | '/webhooks/inbound/ses/$connectionId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -407,14 +368,11 @@ export interface RootRouteChildren {
   ApiAttachmentsUploadRoute: typeof ApiAttachmentsUploadRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiV1SplatRoute: typeof ApiV1SplatRoute
+  WebhooksProvidersProviderIdRoute: typeof WebhooksProvidersProviderIdRoute
   DotwellKnownOauthAuthorizationServerIndexRoute: typeof DotwellKnownOauthAuthorizationServerIndexRoute
   DotwellKnownOauthProtectedResourceIndexRoute: typeof DotwellKnownOauthProtectedResourceIndexRoute
   DotwellKnownOauthAuthorizationServerApiAuthRoute: typeof DotwellKnownOauthAuthorizationServerApiAuthRoute
   DotwellKnownOauthProtectedResourceApiV1Route: typeof DotwellKnownOauthProtectedResourceApiV1Route
-  WebhooksEventsResendConnectionIdRoute: typeof WebhooksEventsResendConnectionIdRoute
-  WebhooksInboundCloudflareConnectionIdRoute: typeof WebhooksInboundCloudflareConnectionIdRoute
-  WebhooksInboundResendConnectionIdRoute: typeof WebhooksInboundResendConnectionIdRoute
-  WebhooksInboundSesConnectionIdRoute: typeof WebhooksInboundSesConnectionIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -587,6 +545,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1SplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/webhooks/providers/$providerId': {
+      id: '/webhooks/providers/$providerId'
+      path: '/webhooks/providers/$providerId'
+      fullPath: '/webhooks/providers/$providerId'
+      preLoaderRoute: typeof WebhooksProvidersProviderIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/.well-known/oauth-authorization-server/api/auth': {
       id: '/.well-known/oauth-authorization-server/api/auth'
       path: '/.well-known/oauth-authorization-server/api/auth'
@@ -599,34 +564,6 @@ declare module '@tanstack/react-router' {
       path: '/.well-known/oauth-protected-resource/api/v1'
       fullPath: '/.well-known/oauth-protected-resource/api/v1'
       preLoaderRoute: typeof DotwellKnownOauthProtectedResourceApiV1RouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/webhooks/events/resend/$connectionId': {
-      id: '/webhooks/events/resend/$connectionId'
-      path: '/webhooks/events/resend/$connectionId'
-      fullPath: '/webhooks/events/resend/$connectionId'
-      preLoaderRoute: typeof WebhooksEventsResendConnectionIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/webhooks/inbound/cloudflare/$connectionId': {
-      id: '/webhooks/inbound/cloudflare/$connectionId'
-      path: '/webhooks/inbound/cloudflare/$connectionId'
-      fullPath: '/webhooks/inbound/cloudflare/$connectionId'
-      preLoaderRoute: typeof WebhooksInboundCloudflareConnectionIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/webhooks/inbound/resend/$connectionId': {
-      id: '/webhooks/inbound/resend/$connectionId'
-      path: '/webhooks/inbound/resend/$connectionId'
-      fullPath: '/webhooks/inbound/resend/$connectionId'
-      preLoaderRoute: typeof WebhooksInboundResendConnectionIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/webhooks/inbound/ses/$connectionId': {
-      id: '/webhooks/inbound/ses/$connectionId'
-      path: '/webhooks/inbound/ses/$connectionId'
-      fullPath: '/webhooks/inbound/ses/$connectionId'
-      preLoaderRoute: typeof WebhooksInboundSesConnectionIdRouteImport
       parentRoute: typeof rootRouteImport
     }
   }
@@ -672,6 +609,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAttachmentsUploadRoute: ApiAttachmentsUploadRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiV1SplatRoute: ApiV1SplatRoute,
+  WebhooksProvidersProviderIdRoute: WebhooksProvidersProviderIdRoute,
   DotwellKnownOauthAuthorizationServerIndexRoute:
     DotwellKnownOauthAuthorizationServerIndexRoute,
   DotwellKnownOauthProtectedResourceIndexRoute:
@@ -680,12 +618,6 @@ const rootRouteChildren: RootRouteChildren = {
     DotwellKnownOauthAuthorizationServerApiAuthRoute,
   DotwellKnownOauthProtectedResourceApiV1Route:
     DotwellKnownOauthProtectedResourceApiV1Route,
-  WebhooksEventsResendConnectionIdRoute: WebhooksEventsResendConnectionIdRoute,
-  WebhooksInboundCloudflareConnectionIdRoute:
-    WebhooksInboundCloudflareConnectionIdRoute,
-  WebhooksInboundResendConnectionIdRoute:
-    WebhooksInboundResendConnectionIdRoute,
-  WebhooksInboundSesConnectionIdRoute: WebhooksInboundSesConnectionIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

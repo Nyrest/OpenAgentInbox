@@ -1,11 +1,10 @@
 import {
   AttachmentService, AuthzService, ConfigService, DomainService, DomainSetupService, DraftService, InboxFilterService, InboxService, MessageService,
   EventService, LabelService, MetricsService, OrganizationService, ProviderIngressService, ProviderService, ProviderSetupService,
-  SearchService, UserPreferenceService,
+  SearchService, sendSystemMail, UserPreferenceService,
 } from '@openagentinbox/core'
 import { bootstrapInitialAdmin, createDbClient, runMigrations, type DbClient } from '@openagentinbox/db'
-import { CloudflareDnsService, createInboundProvider, createOutboundProvider } from '@openagentinbox/providers'
-import { inboundDriverSchema, outboundDriverSchema } from '@openagentinbox/shared'
+import { CloudflareDnsService } from '@openagentinbox/providers'
 import type { HostResolver } from '@openagentinbox/shared/ssrf'
 import { createAttachmentStorage } from '@openagentinbox/storage'
 import { createAuth } from './auth'
@@ -23,29 +22,20 @@ async function startWebRuntime({ eventResolver, dbClient }: WebRuntimeOptions = 
     : createDbClient({ databaseUrl: process.env.DATABASE_URL })
   try {
     await runMigrations(connection.db)
-    const auth = createAuth(connection.db)
+    const auth = createAuth(connection.db, process.env, (mail) => sendSystemMail(providers, mail))
     const { organizationId } = await bootstrapInitialAdmin(connection.db, auth)
     const authz = new AuthzService(connection.db, createCredentialVerifier(auth))
     const { db } = connection
     const storage = createAttachmentStorage()
     const providers = new ProviderService(db, authz, { setupOrganizationId: organizationId })
-    const messages = new MessageService(db, authz, storage)
+    const messages = new MessageService(db, authz, storage, providers)
     const cloudflare = process.env.CLOUDFLARE_DNS_API_TOKEN
       ? new CloudflareDnsService({
         apiToken: process.env.CLOUDFLARE_DNS_API_TOKEN,
         confirmationSecret: auth.options.secret!,
       })
       : undefined
-    const config = new ConfigService(db, authz, {
-      initialOrganizationId: organizationId,
-      verifiers: {
-        inbound: async ({ driver, fields }) => {
-          if (driver === 'cloudflare') return 'unavailable'
-          await createInboundProvider(inboundDriverSchema.parse(driver), fields).testConnection()
-        },
-        outbound: ({ driver, fields }) => createOutboundProvider(outboundDriverSchema.parse(driver), fields).testConnection(),
-      },
-    })
+    const config = new ConfigService(db, authz, { initialOrganizationId: organizationId })
     await config.initialize()
     const domains = new DomainService(db, authz, { cloudflare })
     const domainSetup = new DomainSetupService(db, authz, providers, domains, {

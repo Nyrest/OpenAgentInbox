@@ -5,18 +5,17 @@ import { createWebhookHandler, downloadAttachment } from './mail-routes.server'
 
 test('passes unmodified webhook bytes to verification and reports verification errors', async () => {
   const body = '{ "type": "email.delivered", "escaped": "\\r\\n" }'
-  const handler = createWebhookHandler('resend-events', async () => ({
+  const handler = createWebhookHandler(async () => ({
     providerIngress: {
-      async receive(connectionId, route, request) {
-        expect(connectionId).toBe('connection')
-        expect(route).toBe('resend-events')
+      async receive(providerId, request) {
+        expect(providerId).toBe('connection')
         if (request.headers.get('svix-id') !== 'valid') throw new WebhookVerificationError()
         expect(await request.text()).toBe(body)
       },
     },
   }))
-  const params = { connectionId: 'connection' }
-  const request = (id: string) => new Request('https://box.example.com/webhooks/events/resend/connection', {
+  const params = { providerId: 'connection' }
+  const request = (id: string) => new Request('https://box.example.com/webhooks/providers/connection', {
     method: 'POST', body, headers: { 'svix-id': id },
   })
   expect((await handler({ params, request: request('valid') })).status).toBe(204)

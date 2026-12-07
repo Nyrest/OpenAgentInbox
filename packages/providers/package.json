@@ -13,7 +13,6 @@
     "@aws-sdk/client-sns": "3.1184.0",
     "@openagentinbox/mail-engine": "workspace:*",
     "@openagentinbox/shared": "workspace:*",
-    "imapflow": "2.12.2",
     "nodemailer": "10.6.3",
     "standardwebhooks": "1.4.1"
   },

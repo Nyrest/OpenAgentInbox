@@ -1,10 +1,3 @@
-import { once } from 'node:events'
-import { readFileSync } from 'node:fs'
-import { createServer, type TLSSocket } from 'node:tls'
-
-export const mailHost = 'mail.example.com'
-export const mailCert = readFileSync(new URL('../../../../../packages/providers/test/fixtures/loopback-cert.pem', import.meta.url), 'utf8')
-const mailKey = readFileSync(new URL('../../../../../packages/providers/test/fixtures/loopback-key.pem', import.meta.url), 'utf8')
 export const webhookHost = 'webhook.example.com'
 export const storageBucket = 'oai-live-mail'
 
@@ -65,56 +58,16 @@ export function startWebhookFixture() {
   return { server, target: target.href, deliveries }
 }
 
-export async function startSmtpFixture() {
-  const messages: { envelope: string[]; raw: string }[] = []
-  const sockets = new Set<TLSSocket>()
-  const server = createServer({ cert: mailCert, key: mailKey }, (socket) => {
-    sockets.add(socket)
-    socket.once('close', () => sockets.delete(socket))
-    socket.on('error', () => socket.destroy())
-    socket.write('220 mail.example.com ESMTP live fixture\r\n')
-    socket.setEncoding('latin1')
-    let pending = ''
-    let inData = false
-    let data: string[] = []
-    let envelope: string[] = []
-    socket.on('data', (chunk: string) => {
-      pending += chunk
-      let end = pending.indexOf('\r\n')
-      while (end >= 0) {
-        const line = pending.slice(0, end)
-        pending = pending.slice(end + 2)
-        end = pending.indexOf('\r\n')
-        if (inData) {
-          if (line === '.') {
-            messages.push({ envelope, raw: data.join('\r\n') + '\r\n' })
-            inData = false
-            data = []
-            envelope = []
-            socket.write('250 2.0.0 accepted\r\n')
-          } else data.push(line.startsWith('..') ? line.slice(1) : line)
-        } else if (/^EHLO /i.test(line)) {
-          socket.write('250-mail.example.com\r\n250 SIZE 25000000\r\n')
-        } else if (/^(MAIL FROM:|RCPT TO:)/i.test(line)) {
-          envelope.push(line)
-          socket.write('250 OK\r\n')
-        } else if (/^DATA$/i.test(line)) {
-          inData = true
-          socket.write('354 End data with <CRLF>.<CRLF>\r\n')
-        } else if (/^QUIT$/i.test(line)) socket.end('221 Bye\r\n')
-        else socket.write('500 Unrecognized command\r\n')
-      }
-    })
-  })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const address = server.address()
-  if (!address || typeof address === 'string') throw new Error('SMTP fixture has no TCP address')
-  return {
-    port: address.port, messages,
-    async close() {
-      for (const socket of sockets) socket.destroy()
-      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+export function startMailFixture() {
+  const messages: { from: string; to: string[]; subject: string; text: string }[] = []
+  const server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    async fetch(request) {
+      if (request.method !== 'POST' || new URL(request.url).pathname !== '/send') return new Response(null, { status: 404 })
+      const message = await request.json() as (typeof messages)[number]
+      messages.push(message)
+      return Response.json({ success: true, result: { message_id: 'live-test-submission', queued: message.to } })
     },
-  }
+  })
+  return { server, messages }
 }

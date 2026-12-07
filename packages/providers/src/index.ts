@@ -1,11 +1,9 @@
 import {
   cloudflareInboundCapabilities, cloudflareOutboundCapabilities, createCloudflareInbound, createCloudflareOutbound,
 } from "./cloudflare";
-import type { InboundDriver, InboundProvider, OutboundDriver, OutboundProvider, ProviderFields } from "./contracts";
-import { createImapProvider, createSmtpProvider, pollingCapabilities, smtpCapabilities } from "./mailbox";
-import { createPop3Provider } from "./pop3";
-import { createResendInbound, createResendOutbound, resendInboundCapabilities, resendOutboundCapabilities } from "./resend";
-import { createSesInbound, createSesOutbound, sesInboundCapabilities, sesOutboundCapabilities, type SesOptions } from "./ses";
+import type { InboundProvider, OutboundProvider, ProviderCapabilities, ProviderDriver, ProviderFields, ProviderWebhook } from "./contracts";
+import { createResendInbound, createResendOutbound, createResendWebhook, resendInboundCapabilities, resendOutboundCapabilities } from "./resend";
+import { createSesInbound, createSesOutbound, createSesWebhook, sesInboundCapabilities, sesOutboundCapabilities, type SesOptions } from "./ses";
 
 export * from "./contracts";
 export { ProviderError, WebhookVerificationError, type ProviderFetch, type ProviderOptions } from "./common";
@@ -17,40 +15,73 @@ export * from "./aws-setup";
 export * from "./dns-hosts";
 export * from "./resend-domains";
 
-export function createInboundProvider(driver: InboundDriver, fields: ProviderFields, options?: SesOptions): InboundProvider {
+export function createInboundProvider(driver: ProviderDriver, fields: ProviderFields, options?: SesOptions): InboundProvider {
   switch (driver) {
     case "cloudflare": return createCloudflareInbound(fields);
     case "resend": return createResendInbound(fields, options);
     case "ses": return createSesInbound(fields, options);
-    case "imap": return createImapProvider(fields, options);
-    case "pop3": return createPop3Provider(fields, options);
   }
 }
 
-export function createOutboundProvider(driver: OutboundDriver, fields: ProviderFields, options?: SesOptions): OutboundProvider {
+export function createOutboundProvider(driver: ProviderDriver, fields: ProviderFields, options?: SesOptions): OutboundProvider {
   switch (driver) {
     case "cloudflare": return createCloudflareOutbound(fields, options);
     case "resend": return createResendOutbound(fields, options);
     case "ses": return createSesOutbound(fields, options);
-    case "smtp": return createSmtpProvider(fields, options);
   }
 }
 
-export function getInboundCapabilities(driver: InboundDriver, _fields?: ProviderFields) {
+function getInboundCapabilities(driver: ProviderDriver) {
   switch (driver) {
     case "cloudflare": return cloudflareInboundCapabilities;
     case "resend": return resendInboundCapabilities;
     case "ses": return sesInboundCapabilities;
-    case "imap": return { ...pollingCapabilities, supportsIdle: true, supportsFolderSync: true };
-    case "pop3": return { ...pollingCapabilities, supportsUidl: true };
   }
 }
 
-export function getOutboundCapabilities(driver: OutboundDriver, fields: ProviderFields = {}) {
+export function getOutboundCapabilities(driver: ProviderDriver, fields: ProviderFields = {}) {
   switch (driver) {
     case "cloudflare": return cloudflareOutboundCapabilities(fields);
     case "resend": return resendOutboundCapabilities(fields);
     case "ses": return sesOutboundCapabilities(fields);
-    case "smtp": return smtpCapabilities;
+  }
+}
+
+export function getProviderCapabilities(driver: ProviderDriver, fields: ProviderFields): ProviderCapabilities {
+  let send: boolean;
+  let receive: boolean;
+  let deliveryEvents: boolean;
+  switch (driver) {
+    case "cloudflare":
+      send = Boolean(fields.accountId && fields.apiToken);
+      receive = Boolean(fields.webhookSecret);
+      deliveryEvents = false;
+      break;
+    case "resend":
+      send = Boolean(fields.apiKey);
+      receive = send && Boolean(fields.webhookSecret);
+      deliveryEvents = receive;
+      break;
+    case "ses":
+      send = Boolean(fields.region) && Boolean(fields.accessKeyId) === Boolean(fields.secretAccessKey)
+        && (!fields.sessionToken || Boolean(fields.accessKeyId));
+      receive = send && Boolean(fields.inboundTopicArn);
+      deliveryEvents = send && Boolean(fields.eventsTopicArn);
+      break;
+  }
+  return {
+    ...(send ? getOutboundCapabilities(driver, fields) : {}),
+    ...(receive ? getInboundCapabilities(driver) : {}),
+    receive, send, deliveryEvents,
+  };
+}
+
+export function createProviderWebhook(driver: ProviderDriver, fields: ProviderFields, options?: SesOptions): ProviderWebhook | undefined {
+  const { receive, deliveryEvents } = getProviderCapabilities(driver, fields);
+  if (!receive && !deliveryEvents) return undefined;
+  switch (driver) {
+    case "cloudflare": return createCloudflareInbound(fields);
+    case "resend": return createResendWebhook(fields, options);
+    case "ses": return createSesWebhook(fields, options);
   }
 }

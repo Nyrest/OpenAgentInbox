@@ -1,12 +1,14 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { nodeReadable } from "@openagentinbox/mail-engine";
 import { ValidationError } from "@openagentinbox/shared";
+import { resolveAndValidateHostname } from "@openagentinbox/shared/ssrf";
+import { createTransport } from "nodemailer";
 import {
   address, emptyWebhook, encodeAttachments, maxMessageBytes, parseObject, ProviderError, readBytes,
-  readWebhookBody, recipients, requestJson, required, strings, textField, WebhookVerificationError,
+  readWebhookBody, recipients, requestJson, required, strings, textField, timeoutMs, WebhookVerificationError,
   type ProviderFetch, type ProviderOptions,
 } from "./common";
 import type { DeliveryEvent, InboundProvider, InboundProviderCapabilities, OutboundProvider, OutboundProviderCapabilities, ProviderFields } from "./contracts";
-import { createSmtpProvider, smtpCapabilities } from "./mailbox";
 
 const apiOrigin = "https://api.cloudflare.com/client/v4";
 const cfMaxBytes = 25 * 1024 * 1024;
@@ -16,13 +18,16 @@ const senderHeader = "x-oai-from";
 const recipientHeader = "x-oai-to";
 
 export const cloudflareInboundCapabilities: InboundProviderCapabilities = {
-  supportsPush: true, supportsPolling: false, rawMessage: "original",
-  supportsFolderSync: false, supportsFlagSync: false, supportsIdle: false, supportsUidl: false, supportsRawMime: true,
+  supportsPush: true, rawMessage: "original", supportsRawMime: true,
 };
 
 export function cloudflareOutboundCapabilities(fields: ProviderFields): OutboundProviderCapabilities {
-  if (fields.transport === "smtp") return smtpCapabilities;
-  return { ...smtpCapabilities, supportsDeliveryEvents: true, supportsBounceEvents: true };
+  const reportsOutcomes = fields.transport !== "smtp";
+  return {
+    supportsDeliveryEvents: reportsOutcomes, supportsBounceEvents: reportsOutcomes, supportsComplaintEvents: false,
+    supportsCustomHeaders: true, supportsAttachments: true, supportsRawMime: true,
+    supportsIdempotency: false, supportsTags: false, deliveryTrackingMode: "acceptance_only",
+  };
 }
 
 export async function cloudflareApi(
@@ -38,12 +43,8 @@ export async function cloudflareApi(
 
 export function createCloudflareOutbound(fields: ProviderFields, options: ProviderOptions = {}): OutboundProvider {
   const apiToken = required(fields, "apiToken");
-  if (fields.transport === "smtp") {
-    return { ...createSmtpProvider({
-      host: "smtp.mx.cloudflare.net", port: "465", tls: "implicit", username: "api_token", password: apiToken,
-    }, options), driver: "cloudflare" };
-  }
   const account = encodeURIComponent(required(fields, "accountId"));
+  if (fields.transport === "smtp") return createCloudflareRelay(fields, apiToken, options);
   const path = `/accounts/${account}/email/sending`;
   return {
     driver: "cloudflare",
@@ -86,6 +87,77 @@ export function createCloudflareOutbound(fields: ProviderFields, options: Provid
         rejected: [...groups[1][1], ...groups[2][1]],
         events,
       };
+    },
+  };
+}
+
+type RelayRecipientError = { recipient?: string; responseCode?: number };
+
+function recipientRejections(errors: RelayRecipientError[] | undefined) {
+  return errors?.flatMap(({ recipient, responseCode }) =>
+    recipient && responseCode !== undefined ? [{ recipient, responseCode }] : []);
+}
+
+function createCloudflareRelay(fields: ProviderFields, apiToken: string, options: ProviderOptions): OutboundProvider {
+  const hostname = "smtp.mx.cloudflare.net";
+  async function client(onData?: () => void) {
+    const host = (await resolveAndValidateHostname(hostname, options.resolver))[0]?.address;
+    if (!host) throw new ValidationError("Missing Cloudflare relay address");
+    return createTransport({
+      host, port: 465, secure: true, auth: { user: "api_token", pass: apiToken },
+      tls: { servername: hostname, rejectUnauthorized: true },
+      connectionTimeout: timeoutMs, greetingTimeout: timeoutMs, socketTimeout: timeoutMs,
+      logger: onData ? { debug(details: { tnx?: string }, line?: string) {
+        if (details?.tnx === "client" && line === "DATA") onData();
+      } } : false,
+      transactionLog: Boolean(onData), debug: false, disableFileAccess: true, disableUrlAccess: true,
+    });
+  }
+  return {
+    driver: "cloudflare",
+    capabilities: cloudflareOutboundCapabilities(fields),
+    async testConnection() {
+      const transport = await client();
+      try {
+        await transport.verify();
+      } catch {
+        throw new ProviderError("Cloudflare relay verification failed", "temporary");
+      } finally {
+        transport.close();
+      }
+    },
+    async send(message) {
+      let dataStarted = false;
+      const transport = await client(() => { dataStarted = true; });
+      try {
+        const result = await transport.sendMail({
+          envelope: { from: message.mailFrom ?? address(message.from), to: recipients(message).map(address) },
+          raw: nodeReadable(message.raw),
+        });
+        return {
+          messageId: result.messageId, accepted: result.accepted.map(String), rejected: result.rejected.map(String),
+          recipientRejections: recipientRejections(result.rejectedErrors),
+        };
+      } catch (error) {
+        const details = error as {
+          responseCode?: number; code?: string; command?: string;
+          rejected?: string[]; rejectedErrors?: RelayRecipientError[];
+        };
+        if (details.command === "RCPT TO" && details.rejected?.length) {
+          return { messageId: "", accepted: [], rejected: details.rejected,
+            recipientRejections: recipientRejections(details.rejectedErrors) };
+        }
+        const responseCode = details.responseCode;
+        const ambiguous = dataStarted && (details.command === "CONN" || !responseCode);
+        const outcome = ambiguous ? "unknown"
+          : responseCode && responseCode >= 500 ? "permanent"
+          : details.code === "EAUTH" ? "permanent"
+          : responseCode && responseCode >= 400 ? "temporary"
+          : details.command && details.command !== "DATA" ? "temporary" : "unknown";
+        throw new ProviderError("Cloudflare relay submission failed", outcome, responseCode ? String(responseCode) : details.code);
+      } finally {
+        transport.close();
+      }
     },
   };
 }

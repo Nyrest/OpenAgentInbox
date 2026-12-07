@@ -12,7 +12,7 @@ OpenAgentInbox gives your team and your agents real email addresses on your own 
 ## ✨ Features
 
 - 📥 **One inbox for everything.** Create as many inboxes as you need and read them all in a unified view, with threads, labels, attachments, drafts and scheduled sending.
-- 🔌 **Bring your own mail service.** Mix and match receiving and sending providers per inbox, from Cloudflare, Resend and Amazon SES to any IMAP, POP3 or SMTP server.
+- 🔌 **Bring your own mail service.** Choose separate receiving and sending providers for each domain using Cloudflare, Resend or Amazon SES.
 - 🌐 **Custom domains.** Add your domains and follow guided DNS steps. Cloudflare domains can be set up in one click, and nothing changes until you confirm the preview.
 - 🤖 **Built for agents.** Every inbox is available through a REST API and an MCP server, with scoped API keys or OAuth sign-in.
 - 🔔 **Events and webhooks.** Get notified when mail arrives or delivery status changes, through MCP subscriptions or signed webhooks.
@@ -27,14 +27,11 @@ OpenAgentInbox gives your team and your agents real email addresses on your own 
 
 | Provider | Receive | Send | Delivery tracking |
 | :--- | :---: | :---: | :--- |
-| **Cloudflare** (Email Routing / Email Service) | ✅ | ✅ | Partial: delivery and bounces reported at send time |
-| **Resend** | ✅ | ✅ | Delivery, bounces and complaints |
-| **Amazon SES** | ✅ | ✅ | Delivery, bounces and complaints |
-| **IMAP** | ✅ | — | — |
-| **POP3** | ✅ | — | — |
-| **SMTP** | — | ✅ | Accepted by server only |
+| **Cloudflare** (Email Routing / Email Service) | ✅ | ✅ | Immediate delivery and bounce evidence from the REST response |
+| **Resend** | ✅ | ✅ | Delivery, bounce and complaint webhooks |
+| **Amazon SES** | ✅ | ✅ | Delivery, bounce and complaint notifications through SNS |
 
-Each provider has a step-by-step guide inside the app. See [provider capabilities](docs/provider-capabilities.md) for the details and limitations of each one.
+Each provider has one webhook URL, `/webhooks/providers/<providerId>`, for all the domains it serves. [Provider capabilities](docs/provider-capabilities.md)
 
 ## 🚀 Quick start
 
@@ -73,9 +70,9 @@ Open [http://localhost:3000](http://localhost:3000) and sign in with your admini
 
 The **Setup Guide** walks you through the rest:
 
-1. Choose how mail arrives and how it is sent, then test each connection.
-2. Add your domain and apply the suggested DNS records.
-3. Create your first inbox and send a test email.
+1. Configure and test your mail providers.
+2. Add your domain, choose its receiving and sending providers, and verify ownership using DNS.
+3. Create an inbox on the verified domain and send a test email.
 
 Anything you already set in `.env` is detected and skipped. You can reopen the guide any time from **Settings**.
 
@@ -104,7 +101,9 @@ The database and attachment storage are configured only through `.env`. Mail pro
 | `AUTH_ALLOW_SIGNUP` | `false` | Let anyone create an account. Invited users can always join. |
 | `AUTH_ENABLE_TWO_FACTOR` | `false` | Enable two-factor sign-in. |
 | `AUTH_ENABLE_PASSKEY` | `false` | Enable passkeys. Requires HTTPS on public deployments. |
-| `AUTH_MAIL_FROM`, `AUTH_SMTP_*` | — | SMTP server for sending organization invitations. |
+| `AUTH_MAIL_FROM` | — | Invitation and authentication sender authorized by the platform setup provider. |
+| `MAIL_PROVIDER` | — | Select `cloudflare`, `resend`, or `ses` for environment-configured setup. |
+| `PUBLIC_URL` | — | Overrides the external origin used for provider webhooks. |
 | `AUTH_TRUSTED_PROXY_CIDRS` | — | Your reverse proxy addresses, so client IPs are read correctly. |
 
 Provider and AI search settings can also be supplied in `.env` (see [`.env.example`](.env.example)). Values set this way take priority and appear locked in the app.

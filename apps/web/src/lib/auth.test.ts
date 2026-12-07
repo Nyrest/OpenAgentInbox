@@ -2,8 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createHash, randomBytes } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
 import { authenticateMachine, transportErrorResponse } from '@openagentinbox/api-mcp/auth'
-import { AuthzService, OrganizationService, organizationInvitationToken } from '@openagentinbox/core'
-import { apikey, createDbClient, inboxes, invitation, oauthAccessToken, oauthClient, oauthConsent, oauthRefreshToken, runMigrations, user, verification } from '@openagentinbox/db'
+import { AuthzService, OrganizationService, organizationInvitationToken, type SystemMail } from '@openagentinbox/core'
+import { apikey, createDbClient, domains, inboxes, invitation, oauthAccessToken, oauthClient, oauthConsent, oauthRefreshToken, runMigrations, user, verification } from '@openagentinbox/db'
 import { ForbiddenError, NotFoundError, UnauthorizedError } from '@openagentinbox/shared'
 import { eq } from 'drizzle-orm'
 import { issueOrganizationApiKey } from './api-keys.server'
@@ -77,6 +77,16 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     expect((await authPost(auth, 'admin/create-user', {
       name: 'Bypass', email: 'bypass@example.test', password,
     }, identity.headers)).status).toBe(404)
+
+    const mail: SystemMail[] = []
+    const senderAuth = createAuth(connection.db, environment, async (message) => { mail.push(message) })
+    const email = 'first-owner@example.test'
+    expect((await authPost(senderAuth, 'request-password-reset', { email })).status).toBe(200)
+    expect((await authPost(senderAuth, 'send-verification-email', { email }, identity.headers)).status).toBe(200)
+    expect(mail).toMatchObject([
+      { to: email, text: expect.stringContaining('/api/auth/reset-password/'), idempotencyKey: expect.stringMatching(/^password-reset:[a-f0-9]{64}$/) },
+      { to: email, text: expect.stringContaining('/api/auth/verify-email?'), idempotencyKey: expect.stringMatching(/^email-verification:[a-f0-9]{64}$/) },
+    ])
   })
 
   test('disables public enrollment unless it is explicitly enabled', async () => {
@@ -151,9 +161,13 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
       body: { name: 'Other API Keys', slug: 'other-api-keys-test' },
     })
     if (!otherOrganization) throw new Error('Organization creation returned no result')
+    await connection.db.insert(domains).values([
+      { id: 'allowed-domain', name: 'example.test', organizationId: organization.id, status: 'verified' },
+      { id: 'other-domain', name: 'other.test', organizationId: otherOrganization.id, status: 'verified' },
+    ])
     await connection.db.insert(inboxes).values([
-      { id: 'allowed-inbox', email: 'own@example.test', organizationId: organization.id },
-      { id: 'other-inbox', email: 'other@example.test', organizationId: otherOrganization.id },
+      { id: 'allowed-inbox', domainId: 'allowed-domain', email: 'own@example.test', organizationId: organization.id },
+      { id: 'other-inbox', domainId: 'other-domain', email: 'other@other.test', organizationId: otherOrganization.id },
     ])
     const verifier = createCredentialVerifier(auth)
     const authz = new AuthzService(connection.db, verifier)

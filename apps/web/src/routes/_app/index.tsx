@@ -28,6 +28,7 @@ import {
 } from '@/components/brand-icons'
 import { EmailAvatar } from '@/components/email-avatar'
 import { EmptyState, PageHeader } from '@/components/page-header'
+import { ProviderCapabilityBadges } from '@/components/provider-capability-badges'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -422,9 +423,11 @@ function DashboardPage() {
                         <div className="min-w-0">
                           <p className="text-xs font-medium truncate">{provider.name}</p>
                           <p className="text-2xs text-muted-foreground truncate">
-                            {t(`providers.${provider.direction === 'inbound' ? 'inboundTab' : 'outboundTab'}`)} ·{' '}
-                            {t(`providers.drivers.${provider.driver as 'cloudflare' | 'resend' | 'ses' | 'smtp' | 'imap' | 'pop3'}`)}
+                            {t(`providers.drivers.${provider.driver}`)}
                           </p>
+                          <div className="mt-1.5">
+                            <ProviderCapabilityBadges capabilities={provider.capabilities} />
+                          </div>
                         </div>
                       </div>
                       <StatusPulse
@@ -435,7 +438,7 @@ function DashboardPage() {
                               ? 'error'
                               : 'neutral'
                         }
-                        label={t(`common.${provider.health}`)}
+                        label={t(provider.needsSetup ? 'common.notConfigured' : `common.${provider.health}`)}
                       />
                     </div>
                   ))}

@@ -14,7 +14,7 @@ import { fromCrossJSON, toJSON } from 'seroval'
 import { Webhook } from 'standardwebhooks'
 import { z } from 'zod'
 import { createEmailWorker } from '../../../../integrations/cloudflare-email-worker/src/index'
-import { mailHost, startS3Fixture, startSmtpFixture, startWebhookFixture, storageBucket } from './live-e2e-fixtures/services'
+import { startMailFixture, startS3Fixture, startWebhookFixture, storageBucket } from './live-e2e-fixtures/services'
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url))
 const launch = fileURLToPath(new URL('./live-e2e-fixtures/launch.ts', import.meta.url))
@@ -67,10 +67,10 @@ async function buildServer() {
   }
 }
 
-function launchApplication(env: Record<string, string | undefined>, webhookPort: number) {
+function launchApplication(env: Record<string, string | undefined>, webhookPort: number, mailPort: number) {
   let onReady: (() => void) | undefined
   const ready = new Promise<void>((resolve) => { onReady = resolve })
-  const child = Bun.spawn([process.execPath, '--no-env-file', launch, String(webhookPort)], {
+  const child = Bun.spawn([process.execPath, '--no-env-file', launch, String(webhookPort), String(mailPort)], {
     cwd: repo, env, stdout: 'pipe', stderr: 'pipe',
     ipc(message) { if (message === 'web.ready') onReady?.() },
   })
@@ -135,7 +135,7 @@ async function assertLoginLocale(origin: string, acceptLanguage: Locale, expecte
   expect(title).toBe(resources[expected].translation.auth.signInTitle)
 }
 
-test('live production web and durable worker deliver Cloudflare mail, TLS SMTP and signed MCP webhooks', async () => {
+test('live production web and durable worker deliver Cloudflare mail and signed MCP webhooks', async () => {
   await buildServer()
   const cleanup: (() => void | Promise<unknown>)[] = []
   let appOutputs: Promise<string[]> | undefined
@@ -152,8 +152,8 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
       S3_ENDPOINT: storage.server.url.origin, S3_REGION: 'us-east-1',
       S3_ACCESS_KEY_ID: 'fixture-access-key', S3_SECRET_ACCESS_KEY: 'fixture-secret-key', S3_FORCE_PATH_STYLE: 'true', S3_BUCKET: storageBucket,
     }
-    const smtp = await startSmtpFixture()
-    cleanup.push(() => smtp.close())
+    const mail = startMailFixture()
+    cleanup.push(() => mail.server.stop(true))
     const webhook = startWebhookFixture()
     cleanup.push(() => webhook.server.stop(true))
     const slot = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response() })
@@ -165,7 +165,7 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
       DATABASE_URL: `postgresql://postgres:postgres@${pg.getServerConn()}/postgres?sslmode=disable`,
       BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: randomBytes(32).toString('hex'), APP_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
       ADMIN_EMAIL: email, ADMIN_PASSWORD: password, PUBLIC_URL: publicOrigin, ...storageEnv,
-    }, webhook.server.port!)
+    }, webhook.server.port!, mail.server.port!)
     appOutputs = app.outputs
     cleanup.push(() => app.stop())
     await app.waitUntilListening()
@@ -233,9 +233,9 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
     const action = await serverFunctionClient(origin, cookie)
     const setup = await realFetch(`${origin}/setup`, { headers: { cookie } })
     expect(setup.status).toBe(200)
-    const setupHtml = await setup.text()
-    expect(setupHtml).toContain(`${publicOrigin}/webhooks/inbound/cloudflare/&lt;connectionId&gt;`)
-    expect(setupHtml).not.toContain('https://your-domain.example/webhooks/inbound/cloudflare/')
+    await setup.body?.cancel()
+    const setupState = await action('setup', 'getSetupState', undefined, z.object({ publicOrigin: z.string() }), 'GET')
+    expect(setupState.publicOrigin).toBe(publicOrigin)
     const aiSettings = await realFetch(`${origin}/settings?tab=ai`, { headers: { cookie } })
     expect(aiSettings.status).toBe(200)
     const aiSettingsHtml = await aiSettings.text()
@@ -267,14 +267,23 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
     expect((await readAvatar(inboxAddress)).src).toBe(avatar.src)
 
     const secret = randomBytes(32).toString('hex')
-    const inbound = await action('providers', 'createProviderConnection', {
-      organizationId, connection: { name: 'Live Cloudflare', driver: 'cloudflare', direction: 'inbound', fields: { webhookSecret: secret } },
+    const provider = await action('providers', 'createProviderConnection', {
+      organizationId, connection: {
+        name: 'Live Cloudflare', driver: 'cloudflare',
+        fields: { webhookSecret: secret, accountId: 'live-account', apiToken: 'fixture-token' },
+      },
     }, identified)
-    const outbound = await action('providers', 'createProviderConnection', {
-      organizationId, connection: { name: 'Live SMTP', driver: 'smtp', direction: 'outbound', fields: { host: mailHost, port: String(smtp.port), tls: 'implicit' } },
-    }, identified)
+    const connections = await action('providers', 'listProviderConnections', { organizationId },
+      z.array(identified.extend({ webhookUrl: z.string() })), 'GET')
+    expect(connections.find(({ id }) => id === provider.id)?.webhookUrl).toBe(`${publicOrigin}/webhooks/providers/${provider.id}`)
+    const domainId = 'live-domain'
+    // Provision the test domain locally instead of performing real DNS verification.
+    await db.query(`
+      insert into domains (id, organization_id, name, status, receive_provider_id, send_provider_id)
+      values ($1, $2, 'example.com', 'verified', $3, $3)
+    `, [domainId, organizationId, provider.id])
     const { id: inboxId } = await action('inboxes', 'createInbox', {
-      organizationId, inbox: { email: inboxAddress, inboundProviderId: inbound.id, outboundProviderId: outbound.id },
+      organizationId, inbox: { domainId, localPart: 'integration' },
     }, identified)
     const { key } = await action('api-keys', 'createScopedApiKey', {
       organizationId, name: 'Live E2E API key', inboxIds: [inboxId],
@@ -295,7 +304,7 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
       ].join('\r\n'))
       const reject = (reason: string) => { throw new Error(`Cloudflare Worker rejected fixture mail: ${reason}`) }
       await cloudflare.email({ from: sender, to: inboxAddress, raw: new Blob([mime]).stream(), rawSize: mime.byteLength, setReject: reject }, {
-        OAI_WEBHOOK_URL: `${origin}/webhooks/inbound/cloudflare/${inbound.id}`, OAI_WEBHOOK_SECRET: secret,
+        OAI_WEBHOOK_URL: `${origin}/webhooks/providers/${provider.id}`, OAI_WEBHOOK_SECRET: secret,
       })
       return mime
     }
@@ -317,20 +326,18 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
     const sendPath = `/api/v1/inboxes/${inboxId}/messages`
     const receipt = z.object({ messageId: id, scheduledId: id.nullable(), duplicate: z.boolean() })
     const queue = () => json(sendPath, receipt, 202, {
-      method: 'POST', headers: { ...machineHeaders, 'idempotency-key': 'live-smtp-send', 'content-type': 'application/json' },
-      body: JSON.stringify({ to: [{ address: 'recipient@example.net' }], subject: 'Live outbound TLS', textBody: 'SMTP socket confirmed.' }),
+      method: 'POST', headers: { ...machineHeaders, 'idempotency-key': 'live-cloudflare-send', 'content-type': 'application/json' },
+      body: JSON.stringify({ to: [{ address: 'recipient@example.net' }], subject: 'Live outbound message', textBody: 'Provider fixture confirmed.' }),
     })
     const original = await queue()
     expect(original.duplicate).toBe(false)
     expect(await queue()).toEqual({ ...original, duplicate: true })
-    const smtpMail = await eventually('TLS SMTP DATA', () => smtp.messages[0])
-    expect(smtpMail.envelope).toContain(`MAIL FROM:<${inboxAddress}>`)
-    expect(smtpMail.envelope).toContain('RCPT TO:<recipient@example.net>')
-    expect(smtpMail.raw).toMatch(/(?:^|\r\n)Message-ID: <[^>]+>/i)
-    expect(smtpMail.raw).toContain('Subject: Live outbound TLS')
-    expect(smtpMail.raw).toContain('\r\n\r\nSMTP socket confirmed.')
+    const submission = await eventually('Cloudflare submission', () => mail.messages[0])
+    expect(submission).toMatchObject({
+      from: inboxAddress, to: ['recipient@example.net'], subject: 'Live outbound message', text: 'Provider fixture confirmed.',
+    })
     const metricsPath = `/api/v1/organizations/${organizationId}/metrics/overview?inboxId=${inboxId}`
-    const totals = await eventually('SMTP acceptance metrics', async () => {
+    const totals = await eventually('provider acceptance metrics', async () => {
       const { totals } = await json(metricsPath, metrics, 200, { headers: machineHeaders })
       return totals.acceptedCount > 0 ? totals : undefined
     })
@@ -411,7 +418,7 @@ test('live production web and durable worker deliver Cloudflare mail, TLS SMTP a
       return items.find(({ status }) => status === 'delivered')
     })
     expect(webhook.deliveries).toHaveLength(1)
-    expect(smtp.messages).toHaveLength(1)
+    expect(mail.messages).toHaveLength(1)
   } catch (error) {
     failure = error
   } finally {

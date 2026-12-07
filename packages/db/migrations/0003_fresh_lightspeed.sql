@@ -1,3 +1,0 @@
-ALTER TYPE "public"."message_status" ADD VALUE 'cancelled';--> statement-breakpoint
-ALTER TABLE "messages" ADD COLUMN "inbound_provider_connection_id" text;--> statement-breakpoint
-ALTER TABLE "messages" ADD CONSTRAINT "message_org_inbound_provider_fk" FOREIGN KEY ("organization_id","inbound_provider_connection_id") REFERENCES "public"."provider_connections"("organization_id","id") ON DELETE no action ON UPDATE no action;

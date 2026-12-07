@@ -97,8 +97,9 @@ export class CloudflareSetupClient {
   /** Returns the active zones this token can see, with the account that owns each zone. */
   async listZones(): Promise<CloudflareZone[]> {
     const zones: CloudflareZone[] = [];
-    for (let page = 1; page <= 10; page++) {
-      const payload = await this.call(`/zones?status=active&per_page=50&page=${page}`);
+    const perPage = 50;
+    for (let page = 1; ; page++) {
+      const payload = await this.call(`/zones?status=active&per_page=${perPage}&page=${page}`);
       const list = Array.isArray(payload.result) ? payload.result : [];
       for (const item of list) {
         const zone = parseObject(item);
@@ -109,7 +110,7 @@ export class CloudflareSetupClient {
         if (id && name && accountId) zones.push({ id, name, accountId, accountName: textField(account.name) ?? accountId });
       }
       const info = payload.result_info ? parseObject(payload.result_info) : {};
-      if (typeof info.total_pages !== "number" || page >= info.total_pages) break;
+      if (!list.length || (typeof info.total_pages === "number" ? page >= info.total_pages : list.length < perPage)) break;
     }
     return zones.sort((a, b) => a.name.localeCompare(b.name));
   }

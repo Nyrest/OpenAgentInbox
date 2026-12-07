@@ -19,85 +19,6 @@ import { cn } from '@/lib/utils'
 import { VERIFIED_VENDOR_LINKS, type GuideKey } from '@/lib/vendor-guides'
 import sesInboundTemplateUrl from '../../../../integrations/aws-ses-inbound/template.yaml?url'
 
-function driverForGuide(guideKey: GuideKey): string {
-  switch (guideKey) {
-    case 'cloudflareInbound':
-    case 'cloudflareOutbound':
-      return 'cloudflare'
-    case 'resendInbound':
-    case 'resendOutbound':
-      return 'resend'
-    case 'sesInbound':
-    case 'sesOutbound':
-      return 'ses'
-    case 'imap':
-      return 'imap'
-    case 'pop3':
-      return 'pop3'
-    case 'smtp':
-      return 'smtp'
-    case 'aiEmbedding':
-      return 'embedding'
-    case 'aiReranker':
-      return 'cohere'
-  }
-}
-
-function directionBadgeKey(guideKey: GuideKey): 'providers.inboundTab' | 'providers.outboundTab' | null {
-  if (
-    guideKey === 'cloudflareInbound' ||
-    guideKey === 'resendInbound' ||
-    guideKey === 'sesInbound' ||
-    guideKey === 'imap' ||
-    guideKey === 'pop3'
-  ) {
-    return 'providers.inboundTab'
-  }
-  if (
-    guideKey === 'cloudflareOutbound' ||
-    guideKey === 'resendOutbound' ||
-    guideKey === 'sesOutbound' ||
-    guideKey === 'smtp'
-  ) {
-    return 'providers.outboundTab'
-  }
-  return null
-}
-
-function driverLabelKey(
-  guideKey: GuideKey,
-):
-  | 'providers.drivers.cloudflare'
-  | 'providers.drivers.resend'
-  | 'providers.drivers.ses'
-  | 'providers.drivers.imap'
-  | 'providers.drivers.pop3'
-  | 'providers.drivers.smtp'
-  | 'settings.embeddingTitle'
-  | 'settings.rerankerTitle' {
-  switch (guideKey) {
-    case 'cloudflareInbound':
-    case 'cloudflareOutbound':
-      return 'providers.drivers.cloudflare'
-    case 'resendInbound':
-    case 'resendOutbound':
-      return 'providers.drivers.resend'
-    case 'sesInbound':
-    case 'sesOutbound':
-      return 'providers.drivers.ses'
-    case 'imap':
-      return 'providers.drivers.imap'
-    case 'pop3':
-      return 'providers.drivers.pop3'
-    case 'smtp':
-      return 'providers.drivers.smtp'
-    case 'aiEmbedding':
-      return 'settings.embeddingTitle'
-    case 'aiReranker':
-      return 'settings.rerankerTitle'
-  }
-}
-
 export function ProviderGuidePanel({
   guideKey,
   copyableValues,
@@ -108,7 +29,11 @@ export function ProviderGuidePanel({
   variant?: 'card' | 'drawer'
 }) {
   const { t } = useTranslation()
-  const links = VERIFIED_VENDOR_LINKS[guideKey]
+  const aiGuide = guideKey === 'aiEmbedding' || guideKey === 'aiReranker'
+  const links = aiGuide ? undefined : VERIFIED_VENDOR_LINKS[guideKey]
+  const driver = guideKey === 'aiEmbedding' ? 'embedding' : guideKey === 'aiReranker' ? 'cohere' : guideKey
+  const driverLabel = guideKey === 'aiEmbedding' ? t('settings.embeddingTitle')
+    : guideKey === 'aiReranker' ? t('settings.rerankerTitle') : t(`providers.drivers.${guideKey}`)
   const steps = t(`setup.guide.${guideKey}.steps`, { returnObjects: true }) as readonly string[]
   const stepList = Array.isArray(steps) ? steps : []
 
@@ -121,8 +46,6 @@ export function ProviderGuidePanel({
   }, [guideKey])
 
   const completedCount = stepList.reduce((acc, _s, idx) => acc + (completed[idx] ? 1 : 0), 0)
-  const dirKey = directionBadgeKey(guideKey)
-  const hasLinks = Boolean(links.dashboardUrl || links.docsUrl)
 
   const headerSection = (
     <div
@@ -134,41 +57,56 @@ export function ProviderGuidePanel({
       )}
     >
       <div className={cn('flex items-start gap-3.5', variant === 'drawer' && 'pr-9')}>
-        <ProviderBrandIcon driver={driverForGuide(guideKey)} size="md" />
+        <ProviderBrandIcon driver={driver} size="md" />
         <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-base font-semibold leading-snug text-foreground">{t(driverLabelKey(guideKey))}</h3>
-            {dirKey && <Badge variant="secondary">{t(dirKey)}</Badge>}
-          </div>
+          <h3 className="text-base font-semibold leading-snug text-foreground">{driverLabel}</h3>
           <p className="text-xs text-muted-foreground leading-relaxed">{t(`setup.guide.${guideKey}.summary`)}</p>
         </div>
       </div>
 
-      {hasLinks && (
+      {links && (
         <div className="flex flex-wrap items-center gap-2">
-          {links.dashboardUrl && (
+          <Button variant="outline" size="sm" asChild>
+            <a href={links.dashboardUrl} target="_blank" rel="noreferrer">
+              {t('common.openDashboard')}
+              <ExternalLink className="size-3.5 opacity-70" />
+            </a>
+          </Button>
+          {links.sendingDashboardUrl && (
             <Button variant="outline" size="sm" asChild>
-              <a href={links.dashboardUrl} target="_blank" rel="noreferrer">
-                <span>{t('common.openDashboard')}</span>
+              <a href={links.sendingDashboardUrl} target="_blank" rel="noreferrer">
+                {t('setup.guide.openDomains')}
                 <ExternalLink className="size-3.5 opacity-70" />
               </a>
             </Button>
           )}
-          {links.docsUrl && (
-            <Button variant="ghost" size="sm" asChild>
-              <a href={links.docsUrl} target="_blank" rel="noreferrer">
-                <span>{t('common.viewDocs')}</span>
+          <Button variant="ghost" size="sm" asChild>
+            <a href={links.receivingDocsUrl} target="_blank" rel="noreferrer">
+              {t('setup.guide.receivingDocs')}
+              <ExternalLink className="size-3.5 opacity-70" />
+            </a>
+          </Button>
+          <Button variant="ghost" size="sm" asChild>
+            <a href={links.sendingDocsUrl} target="_blank" rel="noreferrer">
+              {t('setup.guide.sendingDocs')}
+              <ExternalLink className="size-3.5 opacity-70" />
+            </a>
+          </Button>
+          {links.workerDeploymentUrl && (
+            <Button variant="outline" size="sm" asChild>
+              <a href={links.workerDeploymentUrl} target="_blank" rel="noreferrer">
+                {t('providers.openWorker')}
                 <ExternalLink className="size-3.5 opacity-70" />
               </a>
             </Button>
           )}
         </div>
       )}
-      {guideKey === 'sesInbound' && (
+      {guideKey === 'ses' && (
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" asChild>
             <a href="https://console.aws.amazon.com/cloudformation/home" target="_blank" rel="noreferrer">
-              <span>AWS CloudFormation</span>
+              <span>{t('setup.guide.cloudFormation')}</span>
               <ExternalLink className="size-3.5 opacity-70" />
             </a>
           </Button>

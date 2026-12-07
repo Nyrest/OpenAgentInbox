@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import { domainToASCII } from "node:url";
-import { domainDnsRecords, domains, type Db } from "@openagentinbox/db";
+import { domainDnsRecords, domains, inboxAliases, inboxes, type Db } from "@openagentinbox/db";
 import type { CloudflareDnsRecord, CloudflareDnsService } from "@openagentinbox/providers";
-import { ConflictError, ForbiddenError, NotFoundError, ValidationError, type ActorContext } from "@openagentinbox/shared";
+import { ConflictError, ForbiddenError, NotFoundError, orgRoleSchema, ValidationError, type ActorContext } from "@openagentinbox/shared";
 import { and, eq, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { AuthzService } from "./authz";
@@ -12,6 +12,13 @@ const managers = ["owner", "admin"] as const;
 const notSetupRecord = sql`coalesce(${domainDnsRecords.details}->>'source', '') <> 'setup'`;
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const underscoreLabel = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/;
+const domainRegistered = "Domain is already registered";
+
+export class DomainDnsUnavailableError extends ConflictError {
+  constructor() {
+    super("DNS lookup is temporarily unavailable");
+  }
+}
 
 const domainName = z.string().trim().max(253).transform((value) => domainToASCII(value).replace(/\.$/, "").toLowerCase())
   .refine((value) => {
@@ -123,7 +130,7 @@ async function resolveRecords<T>(operation: Promise<T[]>): Promise<T[]> {
     return await operation;
   } catch (error) {
     if (isMissingDns(error)) return [];
-    throw new ConflictError("DNS lookup is temporarily unavailable");
+    throw new DomainDnsUnavailableError();
   }
 }
 
@@ -140,6 +147,13 @@ export class DomainService {
     return rows.map(publicDomain);
   }
 
+  async listVerifiedDomainOptions(actor: ActorContext, organizationId: string) {
+    await this.authz.requireOrganization(actor, organizationId, orgRoleSchema.options);
+    return this.db.select({ id: domains.id, name: domains.name }).from(domains).where(and(
+      eq(domains.organizationId, organizationId), eq(domains.status, "verified"),
+    )).orderBy(domains.name, domains.id);
+  }
+
   async get(actor: ActorContext, organizationId: string, domainId: string) {
     await this.authorize(actor, organizationId);
     return { ...publicDomain(await this.load(organizationId, domainId)), dnsRecords: await this.records(this.db, domainId) };
@@ -151,8 +165,9 @@ export class DomainService {
     const scopedCustom = settings.dnsRecords ? this.validateManagedRecords(settings.name, settings.dnsRecords) : [];
     return this.db.transaction(async (tx) => {
       await this.authz.requireOrganization(actor, organizationId, managers, "domains:manage", tx);
+      await this.lockDomainName(tx, settings.name);
       const [domain] = await tx.insert(domains).values({ organizationId, name: settings.name }).onConflictDoNothing().returning();
-      if (!domain) throw new ConflictError("Domain is already registered");
+      if (!domain) throw new ConflictError(domainRegistered);
       await tx.insert(domainDnsRecords).values({
         domainId: domain.id, type: "TXT", name: ownerRecordName(domain.name),
         value: `openagentinbox-verification=${randomBytes(24).toString("base64url")}`,
@@ -194,16 +209,20 @@ export class DomainService {
 
   async remove(actor: ActorContext, organizationId: string, domainId: string): Promise<void> {
     await this.authorize(actor, organizationId);
-    try {
-      const removed = await this.db.delete(domains).where(this.scope(organizationId, domainId)).returning({ id: domains.id });
-      if (!removed.length) throw new NotFoundError();
-    } catch (error) {
-      const cause = typeof error === "object" && error && "cause" in error ? error.cause : error;
-      if (typeof cause === "object" && cause && "code" in cause && cause.code === "23503") {
-        throw new ConflictError("Domain is assigned to an inbox");
-      }
-      throw error;
-    }
+    await this.db.transaction(async (tx) => {
+      await this.authz.requireOrganization(actor, organizationId, managers, "domains:manage", tx);
+      await this.lock(tx, organizationId, domainId);
+      const [inbox, alias] = await Promise.all([
+        tx.select({ id: inboxes.id }).from(inboxes).where(and(
+          eq(inboxes.organizationId, organizationId), eq(inboxes.domainId, domainId),
+        )).limit(1),
+        tx.select({ id: inboxAliases.id }).from(inboxAliases).where(and(
+          eq(inboxAliases.organizationId, organizationId), eq(inboxAliases.domainId, domainId),
+        )).limit(1),
+      ]);
+      if (inbox.length || alias.length) throw new ConflictError("Domain still has inboxes");
+      await tx.delete(domains).where(this.scope(organizationId, domainId));
+    });
   }
 
   async verify(actor: ActorContext, organizationId: string, domainId: string) {
@@ -246,6 +265,7 @@ export class DomainService {
 
     return this.db.transaction(async (tx) => {
       await this.authz.requireOrganization(actor, organizationId, managers, "domains:manage", tx);
+      await this.lockDomainName(tx, domain.name, domain.id);
       await this.lock(tx, organizationId, domainId);
       const expected = await this.records(tx, domainId);
       const now = new Date();
@@ -378,6 +398,17 @@ export class DomainService {
     const [row] = await this.db.select().from(domains).where(this.scope(organizationId, domainId));
     if (!row) throw new NotFoundError();
     return row;
+  }
+
+  private async lockDomainName(tx: Transaction, name: string, exceptId?: string) {
+    // A verified name is reserved platform-wide. Serialize creation and verification for this name.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`domain:${name}`}, 0))`);
+    const [verified] = await tx.select({ id: domains.id }).from(domains).where(and(
+      eq(sql`lower(${domains.name})`, name),
+      eq(domains.status, "verified"),
+      exceptId ? ne(domains.id, exceptId) : undefined,
+    )).limit(1);
+    if (verified) throw new ConflictError(domainRegistered);
   }
 
   private async lock(tx: Transaction, organizationId: string, domainId: string): Promise<Domain> {

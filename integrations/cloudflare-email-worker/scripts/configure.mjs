@@ -27,7 +27,7 @@ async function run() {
   try {
     endpoint = new URL(input);
   } catch {
-    throw new Error("Provide the HTTPS URL from your Cloudflare inbound connection.");
+    throw new Error("Provide the HTTPS URL from your Cloudflare provider.");
   }
   if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.href.includes("?")
     || endpoint.href.includes("#") || endpoint.hostname.endsWith(".invalid")) {
@@ -46,7 +46,7 @@ async function run() {
 Run these commands from the Worker directory:
   npx wrangler secret put OAI_WEBHOOK_SECRET
   npx wrangler deploy
-Paste the secret from the same OpenAgentInbox inbound connection when Wrangler prompts you.`);
+Paste the secret from the same OpenAgentInbox provider when Wrangler prompts you.`);
 }
 
 try {

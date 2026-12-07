@@ -54,7 +54,8 @@ test("mail storage cleanup survives organization deletion", async () => {
   const { db } = connection;
   const service = new OrganizationService(db, authz);
   const org = await service.create(owner, { name: "Disposable", slug: "disposable" });
-  const inbox = await inboxService.create(owner, org.id, { email: "disposable@example.com" });
+  await db.insert(domains).values({ id: "disposable-domain", organizationId: org.id, name: "disposable.example", status: "verified" });
+  const inbox = await inboxService.create(owner, org.id, { domainId: "disposable-domain", localPart: "disposable" });
   const [thread] = await db.insert(threads).values({ organizationId: org.id, inboxId: inbox.id }).returning();
   const rawStorageKey = "disposable/raw/example.eml";
   await db.insert(messages).values({
@@ -67,67 +68,99 @@ test("mail storage cleanup survives organization deletion", async () => {
   expect(job).toMatchObject({ organizationId: null, jobType: "storage.delete", payload: { key: rawStorageKey } });
 });
 
-test("provider management encrypts credentials, respects direction and tests connection health", async () => {
-  let checkedPassword: string | undefined;
+test("provider management encrypts credentials and tests each complete capability", async () => {
+  const checked: string[] = [];
   const service = new ProviderService(connection.db, authz, {
-    env: { APP_ENCRYPTION_KEY: "ab".repeat(32), SMTP_PASSWORD: "unrelated-global-value" },
+    env: { APP_ENCRYPTION_KEY: "ab".repeat(32), RESEND_API_KEY: "unrelated-global-value" },
+    createInbound(_, fields) {
+      return { async testConnection() { checked.push(fields.apiKey!); } };
+    },
     createOutbound(_, fields) {
-      return { async testConnection() { checkedPassword = fields.password; } };
+      return { async testConnection() { checked.push(fields.apiKey!); } };
     },
   });
   const config = {
-    direction: "outbound" as const, driver: "smtp" as const, name: "Private SMTP",
-    fields: { host: "smtp.example.com", port: "465", tls: "implicit", username: "smtp-user", password: "org-password" },
+    driver: "resend" as const, name: "Private Resend",
+    fields: { apiKey: "org-resend-key", webhookSecret: `whsec_${Buffer.alloc(32, 1).toString("base64")}` },
   };
   const provider = await service.create(owner, "org-a", config);
-  expect(provider.fields).toEqual({ host: "smtp.example.com", port: "465", tls: "implicit", username: "smtp-user" });
-  expect(provider.configuredSecretFields).toEqual(["password"]);
-  expect(JSON.stringify(provider)).not.toContain("org-password");
+  expect(provider.fields).toEqual({});
+  expect(provider.configuredSecretFields).toEqual(["apiKey", "webhookSecret"]);
+  expect(provider.capabilities).toMatchObject({ receive: true, send: true, deliveryEvents: true });
+  expect(JSON.stringify(provider)).not.toContain("org-resend-key");
   const [stored] = await connection.db.select().from(providerConnections).where(eq(providerConnections.id, provider.id));
   expect(stored?.encryptedConfig.encrypted).toStartWith("v1:");
-  expect(JSON.stringify(stored)).not.toContain("org-password");
-  expect((await service.getRuntimeConnection("org-a", provider.id, "outbound")).fields.password).toBe("org-password");
-  await expect(service.getRuntimeConnection("org-a", provider.id, "inbound")).rejects.toBeInstanceOf(NotFoundError);
+  expect(JSON.stringify(stored)).not.toContain("org-resend-key");
+  expect((await service.getRuntimeConnection("org-a", provider.id, "send")).fields.apiKey).toBe("org-resend-key");
+  expect((await service.getRuntimeConnection("org-a", provider.id, "receive")).fields.webhookSecret).toBe(config.fields.webhookSecret);
   await expect(service.get(otherOwner, "org-b", provider.id)).rejects.toBeInstanceOf(NotFoundError);
   await expect(service.list(mailboxMember, "org-a")).rejects.toBeInstanceOf(ForbiddenError);
   await expect(service.create(owner, "org-a", {
-    direction: "outbound", driver: "ses", name: "Ambient credentials", fields: { region: "us-east-1" },
+    driver: "ses", name: "Ambient credentials", fields: { region: "us-east-1" },
   })).rejects.toBeInstanceOf(ValidationError);
 
   expect(await service.testConnection(owner, "org-a", {}, provider.id)).toEqual({ status: "passed" });
-  expect(checkedPassword).toBe("org-password");
+  expect(checked).toEqual(["org-resend-key", "org-resend-key"]);
   expect((await service.get(owner, "org-a", provider.id)).health).toBe("healthy");
-  const edited = await service.update(owner, "org-a", provider.id, { fields: { password: "rotated-org-password" }, enabled: false });
+  const edited = await service.update(owner, "org-a", provider.id, { fields: { apiKey: "rotated-org-key" }, enabled: false });
   expect(edited.health).toBe("unknown");
-  expect(JSON.stringify(edited)).not.toContain("rotated-org-password");
-  await expect(service.getRuntimeConnection("org-a", provider.id, "outbound")).rejects.toBeInstanceOf(NotFoundError);
+  expect(JSON.stringify(edited)).not.toContain("rotated-org-key");
+  await expect(service.getRuntimeConnection("org-a", provider.id, "send")).rejects.toBeInstanceOf(NotFoundError);
 });
 
-test("equivalent polling mailbox identities are exclusive across named connections", async () => {
+test("providers preserve linked capabilities and cannot be archived while a domain uses them", async () => {
   const { db } = connection;
   const service = new ProviderService(db, authz, { env: { APP_ENCRYPTION_KEY: "ab".repeat(32) } });
   const settings = {
-    direction: "inbound" as const, driver: "imap" as const, name: "Original mailbox",
-    fields: { host: "mail.example.com", port: "993", tls: "implicit", username: "mailbox", password: "first-password" },
+    driver: "cloudflare" as const, name: "Cloudflare connection",
+    fields: { accountId: "acct", apiToken: "token", webhookSecret: "long-signed-webhook-secret-for-testing" },
   };
-  const primary = await service.create(owner, "org-a", settings);
-  const equivalent = { ...settings.fields, host: "MAIL.example.com.", port: "00993", mailbox: "inbox", password: "second-password" };
-  await expect(service.create(owner, "org-a", { ...settings, name: "Duplicate", fields: equivalent }))
-    .rejects.toBeInstanceOf(ConflictError);
-  const archive = await service.create(owner, "org-a", { ...settings, name: "Archive", fields: { ...settings.fields, mailbox: "Archive" } });
-  await expect(service.update(owner, "org-a", archive.id, { fields: { mailbox: "INBOX" } })).rejects.toBeInstanceOf(ConflictError);
+  const provider = await service.create(owner, "org-a", settings);
+  await expect(service.create(owner, "org-a", settings)).rejects.toBeInstanceOf(ConflictError);
   await expect(service.create(otherOwner, "org-b", settings)).resolves.toMatchObject({ organizationId: "org-b" });
+  await db.insert(domains).values({
+    id: "provider-archive-domain", name: "provider-archive.example.com", organizationId: "org-a",
+    receiveProviderId: provider.id, sendProviderId: provider.id,
+  });
+  const linked = await service.get(owner, "org-a", provider.id);
+  expect(linked.domains).toEqual((["receive", "send"] as const).map((role) => ({
+    id: "provider-archive-domain", name: "provider-archive.example.com", role,
+  })));
+  await expect(service.update(owner, "org-a", provider.id, { fields: { webhookSecret: "" } })).rejects.toBeInstanceOf(ValidationError);
+  await expect(service.update(owner, "org-a", provider.id, { fields: { apiToken: "" } })).rejects.toBeInstanceOf(ValidationError);
+  await expect(service.remove(owner, "org-a", provider.id)).rejects.toThrow("Provider is used by a domain");
+  await db.update(domains).set({ receiveProviderId: null, sendProviderId: null }).where(eq(domains.id, "provider-archive-domain"));
+  await service.remove(owner, "org-a", provider.id);
+  expect((await service.list(owner, "org-a")).some(({ id }) => id === provider.id)).toBe(false);
+  await expect(service.update(owner, "org-a", provider.id, { enabled: true })).rejects.toBeInstanceOf(NotFoundError);
+  await expect(service.getRuntimeConnection("org-a", provider.id, "receive")).rejects.toBeInstanceOf(NotFoundError);
+  const [archived] = await db.select().from(providerConnections).where(eq(providerConnections.id, provider.id));
+  expect(archived).toMatchObject({ archivedAt: expect.any(Date), enabled: false });
+  await expect(service.create(owner, "org-a", settings)).resolves.toMatchObject({ name: provider.name });
+});
 
-  const [row] = await db.select().from(providerConnections).where(eq(providerConnections.id, primary.id));
-  await db.insert(providerConnections).values({ ...row!, id: "legacy-duplicate-polling", name: "Legacy duplicate", isDefault: false });
-  await db.insert(inboxes).values([
-    { id: "primary-polling-assignment", organizationId: "org-a", email: "primary-poll@example.com", inboundProviderId: primary.id },
-    { id: "legacy-duplicate-assignment", organizationId: "org-a", email: "duplicate-poll@example.com", inboundProviderId: "legacy-duplicate-polling" },
+test("delegated inbox managers can list only verified domain options in their organization", async () => {
+  const { db } = connection;
+  const service = new DomainService(db, authz);
+  const org = await new OrganizationService(db, authz).create(owner, { name: "Domain Options", slug: "domain-options" });
+  const manager = { credential: "session", userId: "domain-options-manager", scopes: [] } satisfies ActorContext;
+  await db.insert(user).values({ id: manager.userId, name: "Inbox Manager", email: "options-manager@example.com" });
+  await db.insert(member).values({
+    id: "domain-options-member", organizationId: org.id, userId: manager.userId, role: "member",
+  });
+  await db.insert(domains).values([
+    { id: "options-verified", organizationId: org.id, name: "verified-options.example", status: "verified" },
+    { id: "options-pending", organizationId: org.id, name: "pending-options.example", status: "pending" },
+    { id: "options-failed", organizationId: org.id, name: "failed-options.example", status: "failed" },
+    { id: "options-foreign", organizationId: "org-b", name: "foreign-options.example", status: "verified" },
   ]);
-  await expect(service.getRuntimeConnection("org-a", primary.id, "inbound")).rejects.toBeInstanceOf(ConflictError);
-  await expect(service.getRuntimeConnection("org-a", "legacy-duplicate-polling", "inbound")).rejects.toBeInstanceOf(ConflictError);
-  await db.update(inboxes).set({ active: false }).where(eq(inboxes.id, "legacy-duplicate-assignment"));
-  await expect(service.getRuntimeConnection("org-a", primary.id, "inbound")).resolves.toMatchObject({ id: primary.id });
+  const inbox = await inboxService.create(owner, org.id, { domainId: "options-verified", localPart: "support" });
+  await inboxService.setMember(owner, inbox.id, { userId: manager.userId, permission: "manage" });
+
+  await expect(service.list(manager, org.id)).rejects.toBeInstanceOf(ForbiddenError);
+  expect(await service.listVerifiedDomainOptions(manager, org.id))
+    .toEqual([{ id: "options-verified", name: "verified-options.example" }]);
+  await expect(service.listVerifiedDomainOptions(otherOwner, org.id)).rejects.toBeInstanceOf(ForbiddenError);
 });
 
 test("domain ownership and MX are verified from live DNS independently", async () => {
@@ -294,20 +327,23 @@ test("Cloudflare applies exactly the confirmed MX preview and rejects stale and 
 
 test("inboxes enforce tenant membership, address uniqueness, rules and durable deletion", async () => {
   const { db } = connection;
-  const inbox = await inboxService.create(owner, "org-a", { email: "MAILBOX@example.com" });
-  const second = await inboxService.create(otherOwner, "org-b", { email: "second@example.com" });
-  expect(inbox.email).toBe("mailbox@example.com");
+  await db.insert(domains).values([
+    { id: "inbox-domain-a", organizationId: "org-a", name: "inbox-a.example", status: "verified" },
+    { id: "inbox-domain-b", organizationId: "org-b", name: "inbox-b.example", status: "verified" },
+  ]);
+  const inbox = await inboxService.create(owner, "org-a", { domainId: "inbox-domain-a", localPart: "MAILBOX" });
+  const second = await inboxService.create(otherOwner, "org-b", { domainId: "inbox-domain-b", localPart: "second" });
+  expect(inbox.email).toBe("mailbox@inbox-a.example");
   await expect(inboxService.get(otherOwner, inbox.id)).rejects.toBeInstanceOf(ForbiddenError);
   await expect(inboxService.setMember(owner, inbox.id, { userId: "b-owner", permission: "manage" })).rejects.toBeInstanceOf(NotFoundError);
   expect(await inboxService.list(mailboxMember)).toEqual([]);
   await inboxService.setMember(owner, inbox.id, { userId: "a-member", permission: "read" });
   expect((await inboxService.list(mailboxMember)).map(({ id }) => id)).toEqual([inbox.id]);
-  await expect(inboxService.addAlias(mailboxMember, inbox.id, { email: "alias@example.com" })).rejects.toBeInstanceOf(ForbiddenError);
-  const alias = await inboxService.addAlias(owner, inbox.id, { email: "Alias@example.com" });
-  await expect(inboxService.create(owner, "org-a", { email: "ALIAS@example.com" })).rejects.toBeInstanceOf(ConflictError);
-  await expect(inboxService.create(otherOwner, "org-b", { email: "ALIAS@example.com" })).resolves.toMatchObject({
-    organizationId: "org-b", email: "alias@example.com",
-  });
+  await expect(inboxService.addAlias(mailboxMember, inbox.id, { domainId: "inbox-domain-a", localPart: "alias" })).rejects.toBeInstanceOf(ForbiddenError);
+  const alias = await inboxService.addAlias(owner, inbox.id, { domainId: "inbox-domain-a", localPart: "Alias" });
+  await expect(inboxService.create(owner, "org-a", { domainId: "inbox-domain-a", localPart: "ALIAS" })).rejects.toBeInstanceOf(ConflictError);
+  await expect(inboxService.create(otherOwner, "org-b", { domainId: "inbox-domain-a", localPart: "ALIAS" }))
+    .rejects.toThrow("Select a verified domain");
   await expect(inboxService.removeAlias(otherOwner, second.id, alias.id)).rejects.toBeInstanceOf(NotFoundError);
   await inboxService.removeAlias(owner, inbox.id, alias.id);
 
@@ -340,77 +376,68 @@ test("inboxes enforce tenant membership, address uniqueness, rules and durable d
     .toEqual([{ payload: { key: "raw/purge-message.eml" } }]);
 });
 
-test("a verified domain's owner can use addresses already reserved in other organizations", async () => {
-  const external = await inboxService.create(otherOwner, "org-b", { email: "preclaim@example.com" });
-  await inboxService.addAlias(otherOwner, external.id, { email: "support@address-ownership.example.com" });
-  await inboxService.create(otherOwner, "org-b", { email: "sales@address-ownership.example.com" });
-  await connection.db.insert(domains).values({
-    id: "address-domain", organizationId: "org-a", name: "address-ownership.example.com", status: "verified",
-  });
-
-  const owned = await inboxService.create(owner, "org-a", { email: "support@address-ownership.example.com" });
-  await expect(inboxService.addAlias(owner, owned.id, { email: "sales@address-ownership.example.com" }))
-    .resolves.toMatchObject({ inboxId: owned.id });
-  await expect(inboxService.create(otherOwner, "org-b", { email: "another@address-ownership.example.com" }))
-    .rejects.toBeInstanceOf(ForbiddenError);
-  await expect(inboxService.addAlias(otherOwner, external.id, { email: "another@address-ownership.example.com" }))
-    .rejects.toBeInstanceOf(ForbiddenError);
-  await expect(inboxService.update(otherOwner, external.id, { email: "another@address-ownership.example.com" }))
-    .rejects.toBeInstanceOf(ForbiddenError);
+test("a foreign or unverified domain cannot be used for inbox or alias creation", async () => {
+  const { db } = connection;
+  await db.insert(domains).values([
+    { id: "owned-addresses", organizationId: "org-a", name: "address-ownership.example.com", status: "verified" },
+    { id: "pending-addresses", organizationId: "org-b", name: "address-ownership.example.com", status: "pending" },
+  ]);
+  const owned = await inboxService.create(owner, "org-a", { domainId: "owned-addresses", localPart: "support" });
+  await expect(inboxService.addAlias(owner, owned.id, { domainId: "owned-addresses", localPart: "sales" }))
+    .resolves.toMatchObject({ inboxId: owned.id, domainId: "owned-addresses" });
+  for (const domainId of ["owned-addresses", "pending-addresses"]) {
+    await expect(inboxService.create(otherOwner, "org-b", { domainId, localPart: "support" }))
+      .rejects.toThrow("Select a verified domain");
+  }
+  await expect(inboxService.addAlias(owner, owned.id, { domainId: "pending-addresses", localPart: "help" }))
+    .rejects.toThrow("Select a verified domain");
 });
 
-test("only one active inbox can use a polling connection", async () => {
-  await connection.db.insert(providerConnections).values({
-    id: "single-mailbox-connection", organizationId: "org-a", direction: "inbound", driver: "pop3",
-    name: "Mailbox assignment", encryptedConfig: { encrypted: "fixture" },
-  });
-  const inboundProviderId = "single-mailbox-connection";
-  const attempts = await Promise.allSettled([
-    inboxService.create(owner, "org-a", { email: "first-polling-inbox@example.com", inboundProviderId }),
-    inboxService.create(owner, "org-a", { email: "second-polling-inbox@example.com", inboundProviderId }),
+test("concurrent inbox and alias creation reserve one address", async () => {
+  const mailbox = await inboxService.create(owner, "org-a", { domainId: "owned-addresses", localPart: "test" });
+  const outcomes = await Promise.allSettled([
+    inboxService.create(owner, "org-a", { domainId: "owned-addresses", localPart: "shared" }),
+    inboxService.addAlias(owner, mailbox.id, { domainId: "owned-addresses", localPart: "SHARED" }),
   ]);
-  const active = attempts.find((result) => result.status === "fulfilled")?.value;
-  expect(active).toBeDefined();
-  expect(attempts.find((result) => result.status === "rejected")?.reason).toBeInstanceOf(ConflictError);
-  const inactive = await inboxService.create(owner, "org-a", { email: "inactive-polling-inbox@example.com", inboundProviderId, active: false });
-  await expect(inboxService.update(owner, inactive.id, { active: true })).rejects.toBeInstanceOf(ConflictError);
-  await inboxService.update(owner, active!.id, { active: false });
-  await expect(inboxService.update(owner, inactive.id, { active: true })).resolves.toMatchObject({ active: true });
+  expect(outcomes.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+  expect(outcomes.find((result) => result.status === "rejected")?.reason).toBeInstanceOf(ConflictError);
 });
 
 test("metrics distinguish recipients, attempts, provider acceptance and known outcomes", async () => {
   const { db } = connection;
   const now = new Date("2026-03-07T02:10:00Z");
   const prior = new Date("2026-03-06T03:10:00Z");
-  await db.insert(domains).values({ id: "metrics-domain", organizationId: "org-a", name: "metrics.example.com", status: "verified" });
   await db.insert(providerConnections).values([
-    { id: "metrics-webhook", organizationId: "org-a", direction: "outbound", driver: "resend", name: "Webhook",
-      encryptedConfig: { encrypted: "fixture" }, capabilities: { supportsDeliveryEvents: true, supportsComplaintEvents: true } },
-    { id: "metrics-smtp", organizationId: "org-a", direction: "outbound", driver: "smtp", name: "SMTP",
+    { id: "metrics-webhook", organizationId: "org-a", driver: "resend", name: "Webhook",
+      encryptedConfig: { encrypted: "fixture" }, capabilities: { send: true, deliveryEvents: true, supportsDeliveryEvents: true, supportsComplaintEvents: true } },
+    { id: "metrics-acceptance", organizationId: "org-a", driver: "ses", name: "Acceptance",
       encryptedConfig: { encrypted: "fixture" } },
-    { id: "metrics-imap", organizationId: "org-a", direction: "inbound", driver: "imap", name: "IMAP",
+    { id: "metrics-receive", organizationId: "org-a", driver: "cloudflare", name: "Receiving",
       encryptedConfig: { encrypted: "fixture" } },
   ]);
+  await db.insert(domains).values({
+    id: "metrics-domain", organizationId: "org-a", name: "metrics.example.com", status: "verified",
+    receiveProviderId: "metrics-receive", sendProviderId: "metrics-acceptance",
+  });
   await db.insert(inboxes).values({
     id: "metrics-inbox", organizationId: "org-a", domainId: "metrics-domain", email: "inbox@metrics.example.com",
-    outboundProviderId: "metrics-smtp", inboundProviderId: "metrics-imap",
   });
   await db.insert(threads).values({ id: "metrics-thread", organizationId: "org-a", inboxId: "metrics-inbox" });
   const base = { organizationId: "org-a", inboxId: "metrics-inbox", threadId: "metrics-thread", fromAddress: "inbox@metrics.example.com" };
   await db.insert(messages).values([
     { ...base, id: "send-tracked", rawStorageKey: "metrics/tracked.eml", status: "sent", direction: "outbound", messageAt: now },
-    { ...base, id: "send-smtp", rawStorageKey: "metrics/smtp.eml", status: "sent", direction: "outbound", messageAt: now },
+    { ...base, id: "send-acceptance", rawStorageKey: "metrics/acceptance.eml", status: "sent", direction: "outbound", messageAt: now },
     { ...base, id: "queued", rawStorageKey: "metrics/queued.eml", status: "queued", direction: "outbound", messageAt: now },
     { ...base, id: "scheduled", rawStorageKey: "metrics/scheduled.eml", status: "queued", direction: "outbound", messageAt: now },
     { ...base, id: "received", rawStorageKey: "metrics/received.eml", status: "received", direction: "inbound", messageAt: now,
-      inboundProviderConnectionId: "metrics-imap" },
+      inboundProviderConnectionId: "metrics-receive" },
     { ...base, id: "prior", rawStorageKey: "metrics/prior.eml", status: "sent", direction: "outbound", messageAt: prior },
   ]);
   const tracked = ["accepted@example.com", "bounced@example.com", "deferred@example.com"] as const;
   await db.insert(messageRecipients).values([
     ...tracked.map((email) => ({ messageId: "send-tracked", email, kind: "to" as const })),
     { messageId: "send-tracked", email: "ACCEPTED@example.com", kind: "cc" },
-    { messageId: "send-smtp", email: "smtp@example.com", kind: "to" },
+    { messageId: "send-acceptance", email: "acceptance@example.com", kind: "to" },
   ]);
   const attempt = { organizationId: "org-a", inboxId: "metrics-inbox", attemptNumber: 1, createdAt: now };
   await db.insert(outboundAttempts).values([
@@ -418,9 +445,9 @@ test("metrics distinguish recipients, attempts, provider acceptance and known ou
       idempotencyKey: "tracked", status: "failed" },
     { ...attempt, id: "attempt-tracked", messageId: "send-tracked", providerConnectionId: "metrics-webhook",
       idempotencyKey: "tracked", attemptNumber: 2, status: "accepted", providerMessageId: "external-tracked" },
-    { ...attempt, id: "attempt-smtp", messageId: "send-smtp", providerConnectionId: "metrics-smtp",
-      idempotencyKey: "smtp", status: "accepted" },
-    { ...attempt, id: "attempt-prior", messageId: "prior", providerConnectionId: "metrics-smtp",
+    { ...attempt, id: "attempt-acceptance", messageId: "send-acceptance", providerConnectionId: "metrics-acceptance",
+      idempotencyKey: "acceptance", status: "accepted" },
+    { ...attempt, id: "attempt-prior", messageId: "prior", providerConnectionId: "metrics-acceptance",
       idempotencyKey: "prior", status: "accepted", createdAt: prior },
   ]);
   const event = { providerConnectionId: "metrics-webhook", outboundAttemptId: "attempt-tracked", occurredAt: now };
@@ -433,8 +460,8 @@ test("metrics distinguish recipients, attempts, provider acceptance and known ou
     { ...event, providerEventId: "complained", recipientAddress: tracked[0], status: "complained" },
     { ...event, providerEventId: "late-deferred", recipientAddress: tracked[0].toUpperCase(),
       status: "deferred", occurredAt: new Date(now.getTime() + 1000) },
-    { ...event, providerConnectionId: "metrics-smtp", outboundAttemptId: "attempt-smtp", providerEventId: "smtp-accepted",
-      recipientAddress: "smtp@example.com", status: "accepted" },
+    { ...event, providerConnectionId: "metrics-acceptance", outboundAttemptId: "attempt-acceptance", providerEventId: "acceptance-accepted",
+      recipientAddress: "acceptance@example.com", status: "accepted" },
   ]);
   await db.insert(drafts).values({ id: "scheduled-draft", inboxId: "metrics-inbox", subject: "Scheduled" });
   await db.insert(scheduledMessages).values({
@@ -456,8 +483,8 @@ test("metrics distinguish recipients, attempts, provider acceptance and known ou
   expect(comparison.totals.uniqueOutboundMessages).toBe(1);
   expect(breakdowns.inbox[0]?.id).toBe("metrics-inbox");
   expect(breakdowns.domain[0]?.id).toBe("metrics-domain");
-  expect(breakdowns.provider.find(({ id }) => id === "metrics-imap")?.totals.inboundCount).toBe(1);
-  expect(breakdowns.provider.find(({ id }) => id === "metrics-smtp")?.totals.deliveryRate).toBeNull();
+  expect(breakdowns.provider.find(({ id }) => id === "metrics-receive")?.totals.inboundCount).toBe(1);
+  expect(breakdowns.provider.find(({ id }) => id === "metrics-acceptance")?.totals.deliveryRate).toBeNull();
   const summary = await service.overview(owner, "org-a", query, "summary");
   expect(summary).toMatchObject({ totals, comparison, series: [], breakdowns: { provider: [] } });
   expect((await service.overview(owner, "org-a", query, "series")).series).toEqual(series);
@@ -466,4 +493,26 @@ test("metrics distinguish recipients, attempts, provider acceptance and known ou
   expect(includesDueTime.totals).toMatchObject({ scheduledCount: 1, queuedCount: 1 });
   expect((await service.overview(mailboxMember, "org-a", query)).totals.uniqueOutboundMessages).toBe(0);
   await expect(service.overview(otherOwner, "org-a", query)).rejects.toBeInstanceOf(ForbiddenError);
+
+  await db.update(providerConnections).set({ capabilities: { send: true, deliveryEvents: false } })
+    .where(eq(providerConnections.id, "metrics-webhook"));
+  const historical = await service.overview(owner, "org-a", { ...query, providerId: "metrics-webhook" });
+  expect(historical.breakdowns.provider).toMatchObject([{
+    id: "metrics-webhook", availability: { delivery: true, complaints: true }, totals: { deliveryRate: 0.5, complaintRate: 1 },
+  }]);
+  await db.update(deliveryEvents).set({ occurredAt: new Date("2026-03-08T00:00:00Z") })
+    .where(eq(deliveryEvents.providerEventId, "complained"));
+  const withoutComplaintEvidence = await service.overview(owner, "org-a", { ...query, providerId: "metrics-webhook" });
+  expect(withoutComplaintEvidence.availability).toEqual({ delivery: true, complaints: false });
+  expect(withoutComplaintEvidence.totals.complainedCount).toBe(0);
+
+  await db.update(deliveryEvents).set({ occurredAt: new Date("2026-03-08T00:01:00Z") })
+    .where(eq(deliveryEvents.providerEventId, "delivered"));
+  await db.update(deliveryEvents).set({ occurredAt: new Date("2026-03-06T23:59:00Z") })
+    .where(eq(deliveryEvents.providerEventId, "bounced"));
+  const withoutFinalEvidence = await service.overview(owner, "org-a", { ...query, providerId: "metrics-webhook" });
+  expect(withoutFinalEvidence.totals).toMatchObject({
+    acceptedCount: 3, deliveredCount: 0, bouncedCount: 0, complainedCount: 0, deliveryRate: null, complaintRate: null,
+  });
+  expect(withoutFinalEvidence.availability).toEqual({ delivery: false, complaints: false });
 });

@@ -1,6 +1,6 @@
 import { formatTime } from '@openagentinbox/i18n'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { Link } from '@tanstack/react-router'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -24,11 +24,7 @@ import {
   CloudflareSetupDialog,
   errorText,
   NumberedStep,
-  ProviderChooserDialog,
-  SesSetupDialog,
   Stepper,
-  useCloudflareRepair,
-  type SetupChoice,
 } from '@/components/provider-setup'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -66,9 +62,7 @@ type ServiceLink = NonNullable<DomainSetupView['services']['receiving']>
 type Connection = DomainSetupView['connections'][number]
 type AutoResult = Awaited<ReturnType<typeof autoConfigureDomain>>
 type Review = Extract<AutoResult, { status: 'needsConfirmation' }>
-type DriverKey = 'cloudflare' | 'resend' | 'ses' | 'smtp' | 'imap' | 'pop3'
-
-const NO_DNS_DRIVERS = new Set(['imap', 'pop3', 'smtp'])
+type DriverKey = Connection['driver']
 
 function useDriverName() {
   const { t } = useTranslation()
@@ -256,73 +250,28 @@ function ServicesStep({
 }: { view: DomainSetupView; onSaved: (view: DomainSetupView) => void; onRefresh: () => void; onBack?: () => void }) {
   const { t } = useTranslation()
   const { organizationId } = useWorkspace()
-  const navigate = useNavigate()
-  const queryClient = useQueryClient()
-  const [receiving, setReceiving] = useState<string | null>(view.services.receiving?.id ?? null)
-  const [sending, setSending] = useState<string | null>(view.services.sending?.id ?? null)
-  const [chooserOpen, setChooserOpen] = useState(false)
-  const [wizard, setWizard] = useState<'cloudflare' | 'ses' | null>(null)
+  const [receiving, setReceiving] = useState(view.domain.receiveProviderId)
+  const [sending, setSending] = useState(view.domain.sendProviderId)
   const domain = view.domain.name
 
-  // Provider wizards link the domain on their own; pick up their choices when the view refreshes.
-  useEffect(() => {
-    setReceiving((current) => current ?? view.services.receiving?.id ?? null)
-    setSending((current) => current ?? view.services.sending?.id ?? null)
-  }, [view.services.receiving?.id, view.services.sending?.id])
-
   const save = useMutation({
-    mutationFn: () => linkDomainServices({ data: { organizationId: organizationId!, domainId: view.domain.id, input: { receiving, sending } } }),
+    mutationFn: () => linkDomainServices({
+      data: {
+        organizationId: organizationId!,
+        domainId: view.domain.id,
+        input: {
+          ...(receiving !== view.domain.receiveProviderId ? { receiving } : {}),
+          ...(sending !== view.domain.sendProviderId ? { sending } : {}),
+        },
+      },
+    }),
     onSuccess: onSaved,
   })
 
-  const inbound = view.connections.filter((connection) => connection.direction === 'inbound')
-  const outbound = view.connections.filter((connection) => connection.direction === 'outbound')
-  const chosenReceiving = inbound.find((connection) => connection.id === receiving)
-  const movesMail = Boolean(view.mailHost && chosenReceiving && !NO_DNS_DRIVERS.has(chosenReceiving.driver)
-    && view.mailHost.id !== chosenReceiving.driver)
-
-  function choose(choice: SetupChoice) {
-    setChooserOpen(false)
-    if (choice === 'cloudflare') setWizard('cloudflare')
-    else if (choice === 'ses') setWizard('ses')
-    else void navigate({ to: '/providers' })
-  }
-
-  function finished() {
-    void queryClient.invalidateQueries({ queryKey: ['providers', organizationId] })
-    onRefresh()
-  }
-
-  const wizards = (
-    <>
-      <ProviderChooserDialog open={chooserOpen} onOpenChange={setChooserOpen} onChoose={choose} />
-      <CloudflareSetupDialog open={wizard === 'cloudflare'} onOpenChange={(open) => !open && setWizard(null)} onFinished={finished} domain={domain} />
-      <SesSetupDialog open={wizard === 'ses'} onOpenChange={(open) => !open && setWizard(null)} onFinished={finished} domain={domain} />
-    </>
-  )
-
-  if (!view.connections.length) {
-    return (
-      <>
-        <DialogBody className="space-y-4">
-          <div className="space-y-1">
-            <p className="text-sm font-semibold">{t('domains.services.noConnectionsTitle')}</p>
-            <p className="text-xs text-muted-foreground leading-relaxed">{t('domains.services.noConnectionsHint')}</p>
-          </div>
-          <Button className="w-full" onClick={() => setChooserOpen(true)}>
-            <Plus className="size-3.5" />
-            <span>{t('domains.services.connectAnother')}</span>
-          </Button>
-        </DialogBody>
-        {onBack && (
-          <DialogFooter className="border-t border-border/70 bg-muted/30 px-6 py-3.5">
-            <Button variant="ghost" size="sm" onClick={onBack}>{t('common.back')}</Button>
-          </DialogFooter>
-        )}
-        {wizards}
-      </>
-    )
-  }
+  const receivingProviders = view.connections.filter((connection) => connection.enabled && connection.capabilities.receive)
+  const sendingProviders = view.connections.filter((connection) => connection.enabled && connection.capabilities.send)
+  const chosenReceiving = receivingProviders.find((connection) => connection.id === receiving)
+  const movesMail = view.mailHost && chosenReceiving && view.mailHost.id !== chosenReceiving.driver
 
   return (
     <>
@@ -333,11 +282,13 @@ function ServicesStep({
         </div>
 
         <ServiceChoice
-          label={t('domains.services.receive')}
-          connections={inbound}
+          role="receive"
+          domain={domain}
+          connections={receivingProviders}
           selected={receiving}
           onSelect={setReceiving}
-          noneHint={t('domains.services.noneReceiveHint')}
+          service={view.services.receiving}
+          onCheck={onRefresh}
         />
         {movesMail && view.mailHost && (
           <Alert variant="warning">
@@ -347,17 +298,14 @@ function ServicesStep({
         )}
 
         <ServiceChoice
-          label={t('domains.services.send')}
-          connections={outbound}
+          role="send"
+          domain={domain}
+          connections={sendingProviders}
           selected={sending}
           onSelect={setSending}
-          noneHint={t('domains.services.noneSendHint')}
+          service={view.services.sending}
+          onCheck={onRefresh}
         />
-
-        <Button variant="outline" size="sm" onClick={() => setChooserOpen(true)}>
-          <Plus className="size-3.5" />
-          <span>{t('domains.services.connectAnother')}</span>
-        </Button>
 
         {save.isError && (
           <Alert variant="destructive">
@@ -373,72 +321,69 @@ function ServicesStep({
           <span>{t('common.continue')}</span>
         </Button>
       </DialogFooter>
-      {wizards}
     </>
   )
 }
 
-function ServiceChoice({
-  label, connections, selected, onSelect, noneHint,
-}: { label: string; connections: Connection[]; selected: string | null; onSelect: (id: string | null) => void; noneHint: string }) {
+export function ServiceChoice({
+  role, domain, connections, selected, onSelect, service, onCheck,
+}: {
+  role: ServiceLink['role']
+  domain: string
+  connections: Connection[]
+  selected: string | null
+  onSelect: (id: string | null) => void
+  service: ServiceLink | null
+  onCheck: () => void
+}) {
   const { t } = useTranslation()
-  const driverName = useDriverName()
-  const hintFor = (connection: Connection) => {
-    if (!connection.enabled) return t('domains.services.turnedOff')
-    if (NO_DNS_DRIVERS.has(connection.driver)) return t('domains.services.noDnsNeeded')
-    if (connection.driver === 'cloudflare') return t('domains.services.managedByCloudflare')
-    return t('domains.services.needsDns')
-  }
+  const label = t(role === 'receive' ? 'domains.services.receive' : 'domains.services.send')
+  const id = `domain-provider-${role}`
+  const connection = connections.find((candidate) => candidate.id === selected)
+  const linkedService = service?.id === selected ? service : null
+  const unavailableService = service && !connections.some((candidate) => candidate.id === service.id) ? service : null
+  const canChoose = connections.length > 0 || service !== null
+  const hint = connection?.driver === 'cloudflare' ? t('domains.services.managedByCloudflare')
+    : connection ? t('domains.services.needsDns')
+      : selected ? t('domains.services.turnedOff')
+        : t(role === 'receive' ? 'domains.services.noneReceiveHint' : 'domains.services.noneSendHint')
   return (
-    <fieldset className="space-y-2">
-      <legend className="eyebrow mb-2">{label}</legend>
-      <div className="grid gap-2 sm:grid-cols-2">
-        {connections.map((connection) => (
-          <ChoiceCard
-            key={connection.id}
-            selected={selected === connection.id}
-            onSelect={() => onSelect(connection.id)}
-            icon={<ProviderBrandIcon driver={connection.driver} size="sm" />}
-            title={connection.name}
-            subtitle={driverName(connection.driver)}
-            hint={hintFor(connection)}
-          />
-        ))}
-        <ChoiceCard
-          selected={selected === null}
-          onSelect={() => onSelect(null)}
-          icon={<div className="inline-flex size-7 items-center justify-center rounded-lg bg-muted text-muted-foreground"><CircleDashed className="size-3.5" /></div>}
-          title={t('domains.services.none')}
-          hint={noneHint}
-        />
-      </div>
-    </fieldset>
-  )
-}
-
-function ChoiceCard({
-  selected, onSelect, icon, title, subtitle, hint,
-}: { selected: boolean; onSelect: () => void; icon: React.ReactNode; title: string; subtitle?: string; hint: string }) {
-  return (
-    <button
-      type="button"
-      onClick={onSelect}
-      aria-pressed={selected}
-      className={cn(
-        'flex w-full items-start gap-3 rounded-xl border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 cursor-pointer',
-        selected ? 'border-primary/50 bg-accent/60 ring-1 ring-primary/30' : 'border-border/80 hover:bg-muted/60',
+    <div className="space-y-2">
+      {canChoose ? (
+        <>
+          <Label htmlFor={id}>{label}</Label>
+          <Select value={selected ?? '__none__'} onValueChange={(value) => onSelect(value === '__none__' ? null : value)}>
+            <SelectTrigger id={id} className="w-full">
+              <SelectValue>{selected === null ? t('domains.services.none') : connection?.name ?? linkedService?.name}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__none__">{t('domains.services.none')}</SelectItem>
+              {unavailableService && <SelectItem value={unavailableService.id} disabled>{unavailableService.name}</SelectItem>}
+              {connections.map((candidate) => (
+                <SelectItem key={candidate.id} value={candidate.id}>{candidate.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </>
+      ) : (
+        <>
+          <p className="text-sm font-medium">{label}</p>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+            <p className="text-muted-foreground">
+              {t(role === 'receive' ? 'domains.services.noReceiveProvider' : 'domains.services.noSendProvider')}
+            </p>
+            <Link to="/providers" className="font-medium text-primary underline-offset-4 hover:underline">
+              {t('domains.services.addProvider')}
+            </Link>
+          </div>
+        </>
       )}
-    >
-      <span className="shrink-0">{icon}</span>
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-1.5">
-          <span className="truncate text-sm font-medium">{title}</span>
-          {selected && <CheckCircle2 className="size-3.5 shrink-0 text-primary" />}
-        </span>
-        {subtitle && <span className="block text-2xs text-muted-foreground">{subtitle}</span>}
-        <span className="mt-1 block text-xs text-muted-foreground leading-relaxed">{hint}</span>
-      </span>
-    </button>
+      {linkedService && connection ? (
+        <ul className="rounded-xl border border-border/80">
+          <ServiceRow service={linkedService} domain={domain} onCheck={onCheck} />
+        </ul>
+      ) : canChoose && <p className="text-xs leading-relaxed text-muted-foreground">{hint}</p>}
+    </div>
   )
 }
 
@@ -587,23 +532,25 @@ function ServicesStatus({ view, onCheck }: { view: DomainSetupView; onCheck: () 
   if (!services.length) return null
   return (
     <ul className="divide-y divide-border/70 rounded-xl border border-border/80">
-      {services.map((service) => <ServiceRow key={`${service.direction}-${service.id}`} service={service} onCheck={onCheck} />)}
+      {services.map((service) => (
+        <ServiceRow key={`${service.role}-${service.id}`} service={service} domain={view.domain.name} onCheck={onCheck} />
+      ))}
     </ul>
   )
 }
 
-function ServiceRow({ service, onCheck }: { service: ServiceLink; onCheck: () => void }) {
+function ServiceRow({ service, domain, onCheck }: { service: ServiceLink; domain: string; onCheck: () => void }) {
   const { t } = useTranslation()
   const driverName = useDriverName()
-  const repair = useCloudflareRepair(onCheck)
+  const [repairOpen, setRepairOpen] = useState(false)
   const provider = driverName(service.driver)
   const message = service.status === 'error'
     ? t('domains.service.vendorError', { provider, message: service.message ?? '' })
-    : service.reason && service.reason !== 'noDnsNeeded' && service.reason !== 'vendorError'
+    : service.reason && service.reason !== 'vendorError'
       ? t(`domains.service.${service.reason}`)
       : service.status === 'pending'
         ? t('domains.service.pending', { provider })
-        : service.reason === 'noDnsNeeded' ? t('domains.service.noDnsNeeded') : null
+        : null
   const Icon = service.status === 'ready' ? CheckCircle2 : service.status === 'error' ? XCircle
     : service.status === 'action' ? AlertTriangle : CircleDashed
   return (
@@ -612,16 +559,25 @@ function ServiceRow({ service, onCheck }: { service: ServiceLink; onCheck: () =>
       <div className="min-w-0 flex-1 space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-2xs uppercase tracking-wide text-muted-foreground">
-            {t(service.direction === 'inbound' ? 'domains.service.receiving' : 'domains.service.sending')}
+            {t(service.role === 'receive' ? 'domains.service.receiving' : 'domains.service.sending')}
           </span>
           <span className="truncate text-sm font-medium">{service.name}</span>
         </div>
         {message && <p className="text-xs text-muted-foreground leading-relaxed break-words">{message}</p>}
         {service.reason === 'cloudflareRoutingOff' && (
-          <Button size="sm" variant="outline" className="h-7" disabled={repair.isPending} onClick={() => repair.mutate(service.id)}>
-            {repair.isPending ? <Loader2 className="size-3 animate-spin" /> : <Wand2 className="size-3" />}
+          <Button size="sm" variant="outline" className="h-7" onClick={() => setRepairOpen(true)}>
+            <Wand2 className="size-3" />
             <span>{t('domains.service.fixRouting')}</span>
           </Button>
+        )}
+        {repairOpen && (
+          <CloudflareSetupDialog
+            open={repairOpen}
+            onOpenChange={setRepairOpen}
+            connectionId={service.id}
+            domain={domain}
+            onFinished={onCheck}
+          />
         )}
         {service.reason === 'cloudflareManagesSending' && (
           <Button asChild size="sm" variant="outline" className="h-7">
@@ -631,7 +587,6 @@ function ServiceRow({ service, onCheck }: { service: ServiceLink; onCheck: () =>
             </a>
           </Button>
         )}
-        {repair.isError && <p className="text-xs text-destructive">{errorText(repair.error, t('common.unexpectedError'))}</p>}
       </div>
       <Icon
         className={cn(

@@ -35,7 +35,7 @@ describe("secrets", () => {
 
   test("redacts nested, encoded, and URL credentials without mutating the input", () => {
     const input = {
-      host: "smtp.example.test",
+      region: "us-east-1",
       password: "password-value",
       access_key_id: "access-id",
       nested: [{ webhookSigningSecret: "signing-secret", apiToken: "token", emails: ["a@example.test"] }],
@@ -45,7 +45,7 @@ describe("secrets", () => {
     };
     expect(redactSecret(input)).toBe("[REDACTED]");
     expect(redactConfigSecrets(input)).toEqual({
-      host: "smtp.example.test",
+      region: "us-east-1",
       password: "[REDACTED]",
       access_key_id: "[REDACTED]",
       nested: [{ webhookSigningSecret: "[REDACTED]", apiToken: "[REDACTED]", emails: ["a@example.test"] }],

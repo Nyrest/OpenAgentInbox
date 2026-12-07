@@ -1,15 +1,15 @@
 import { PGlite } from "@electric-sql/pglite";
 import {
-  aiProviderConfigs, createDbClient, decryptSecret, drafts, encryptSecret, inboxes, inboxFilters, inboxMembers, member,
-  platformSettings, providerConnections, runMigrations, scheduledMessages, setupState, user,
+  aiProviderConfigs, createDbClient, decryptSecret, deliveryEvents, domains, drafts, encryptSecret, inboxAliases, inboxes,
+  inboxFilters, inboxMembers, member, platformSettings, providerConnections, runMigrations, scheduledMessages, setupState, user,
 } from "@openagentinbox/db";
 import {
   ConflictError, ForbiddenError, NotFoundError, UnauthorizedError, ValidationError, type ActorContext,
 } from "@openagentinbox/shared";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { AuthzService, ConfigService, DraftService, InboxFilterService, MessageService, OrganizationService, ProviderService, UserPreferenceService } from "../src";
+import { AuthzService, ConfigService, DraftService, InboxFilterService, MessageService, OrganizationService, ProviderService, sendSystemMail, setupMailConnectionId, UserPreferenceService } from "../src";
 
 const client = createDbClient({ pglite: new PGlite() });
 const { db } = client;
@@ -52,10 +52,14 @@ beforeAll(async () => {
   alphaId = (await organizations.create(admin, { name: "Alpha", slug: "alpha" })).id;
   betaId = (await organizations.create(outsider, { name: "Beta", slug: "beta" })).id;
   await db.insert(member).values({ id: "alpha-reader", organizationId: alphaId, userId: "reader", role: "viewer", createdAt: new Date() });
+  await db.insert(domains).values([
+    { id: "alpha-domain", organizationId: alphaId, name: "example.org", status: "verified" },
+    { id: "beta-domain", organizationId: betaId, name: "beta.example.org", status: "verified" },
+  ]);
   await db.insert(inboxes).values([
-    { id: "alpha-primary", organizationId: alphaId, email: "alpha-primary@example.org" },
-    { id: "alpha-other", organizationId: alphaId, email: "alpha-other@example.org" },
-    { id: "beta-primary", organizationId: betaId, email: "beta-primary@example.org" },
+    { id: "alpha-primary", organizationId: alphaId, domainId: "alpha-domain", email: "alpha-primary@example.org" },
+    { id: "alpha-other", organizationId: alphaId, domainId: "alpha-domain", email: "alpha-other@example.org" },
+    { id: "beta-primary", organizationId: betaId, domainId: "beta-domain", email: "beta-primary@beta.example.org" },
   ]);
   await db.insert(inboxMembers).values([
     { inboxId: "alpha-primary", userId: "reader", permission: "manage" },
@@ -139,28 +143,23 @@ describe("ConfigService", () => {
         DATABASE_URL: "postgres://private-database",
         S3_BUCKET: "private-bucket",
         S3_SECRET_ACCESS_KEY: "private-s3-key",
-        IMAP_HOST: "imap.example.org",
-        IMAP_PORT: "993",
-        IMAP_TLS: "implicit",
-        IMAP_USERNAME: "inbox@example.org",
-        IMAP_PASSWORD: "private-imap-password",
+        CLOUDFLARE_INBOUND_WEBHOOK_SECRET: "private-cloudflare-secret-with-at-least-32-bytes",
     };
     const service = new ConfigService(db, authz, { env, initialOrganizationId: alphaId });
     await service.initialize();
     const wizard = await service.getSetup(admin);
-    expect(wizard.steps.inbound).toMatchObject({
-      status: "completed", driver: "imap", envDetected: true,
-      lockedFields: ["driver", "host", "port", "tls", "username", "password"],
-      configuredSecretFields: ["password"],
+    expect(wizard.steps.mail).toMatchObject({
+      status: "completed", driver: "cloudflare", envDetected: true,
+      lockedFields: ["driver", "webhookSecret"], configuredSecretFields: ["webhookSecret"],
     });
-    expect(wizard.steps.outbound).toMatchObject({ status: "pending", driver: null, envDetected: false });
+    expect(wizard.steps.embedding).toMatchObject({ status: "pending", driver: null, envDetected: false });
     expect(JSON.stringify(wizard)).not.toMatch(/DATABASE_URL|S3_|private-/);
-    const [connection] = await db.select().from(providerConnections).where(eq(providerConnections.direction, "inbound"));
+    const [connection] = await db.select().from(providerConnections).where(eq(providerConnections.id, `setup-mail-${alphaId}`));
     expect(connection?.organizationId).toBe(alphaId);
-    expect(decryptSecret(connection!.encryptedConfig.encrypted, configurationKey)).not.toContain(env.IMAP_PASSWORD);
-    const runtime = await new ProviderService(db, authz, { env }).getRuntimeConnection(alphaId, connection!.id, "inbound");
-    expect(runtime.fields).toMatchObject({ host: env.IMAP_HOST, password: env.IMAP_PASSWORD });
-    await expect(service.saveStep(admin, "inbound", { fields: { password: "replacement" } }))
+    expect(decryptSecret(connection!.encryptedConfig.encrypted, configurationKey)).not.toContain(env.CLOUDFLARE_INBOUND_WEBHOOK_SECRET);
+    const runtime = await new ProviderService(db, authz, { env }).getRuntimeConnection(alphaId, connection!.id, "receive");
+    expect(runtime.fields).toEqual({ webhookSecret: env.CLOUDFLARE_INBOUND_WEBHOOK_SECRET });
+    await expect(service.saveStep(admin, "mail", { fields: { webhookSecret: "replacement" } }))
       .rejects.toBeInstanceOf(ValidationError);
     await expect(service.getSetup(reader)).rejects.toBeInstanceOf(ForbiddenError);
   });
@@ -168,35 +167,34 @@ describe("ConfigService", () => {
   test("persists encrypted input, preserves wizard state and applies environment overrides on resume", async () => {
     const service = new ConfigService(db, authz, { env: { APP_ENCRYPTION_KEY: configurationKey } });
     await Promise.all([
-      service.saveStep(admin, "outbound", {
-        driver: "smtp",
-        fields: { host: "stored.example.org", port: "587", tls: "starttls", username: "sender", password: "stored-password" },
+      service.saveStep(admin, "mail", {
+        driver: "cloudflare",
+        fields: { accountId: "stored-account", apiToken: "stored-token" },
       }),
       service.skipStep(admin, "reranker"),
     ]);
-    const [stored] = await db.select().from(platformSettings).where(eq(platformSettings.key, "setup.outbound"));
+    const [stored] = await db.select().from(platformSettings).where(eq(platformSettings.key, "setup.mail"));
     if (!stored || typeof stored.value !== "object") throw new Error("Expected stored provider settings");
     expect(stored.value.encrypted).toBeString();
-    expect(JSON.stringify(stored)).not.toContain("stored-password");
-    expect(decryptSecret(stored.value.encrypted, configurationKey)).toContain("stored-password");
-    const [connection] = await db.select().from(providerConnections).where(eq(providerConnections.direction, "outbound"));
-    expect(connection).toMatchObject({ organizationId: alphaId, enabled: true, driver: "smtp" });
+    expect(JSON.stringify(stored)).not.toContain("stored-token");
+    expect(decryptSecret(stored.value.encrypted, configurationKey)).toContain("stored-token");
+    const [connection] = await db.select().from(providerConnections).where(eq(providerConnections.id, `setup-mail-${alphaId}`));
+    expect(connection).toMatchObject({ organizationId: alphaId, enabled: true, driver: "cloudflare" });
 
-    const resumed = new ConfigService(db, authz, { env: { APP_ENCRYPTION_KEY: configurationKey, SMTP_HOST: "env.example.org" } });
+    const env = { APP_ENCRYPTION_KEY: configurationKey, CLOUDFLARE_ACCOUNT_ID: "env-account" };
+    const resumed = new ConfigService(db, authz, { env });
     const wizard = await resumed.getSetup(admin);
-    expect(wizard.steps.outbound).toMatchObject({
-      status: "completed", envDetected: true, fields: { host: "env.example.org" },
-      lockedFields: ["host"], configuredSecretFields: ["password"],
+    expect(wizard.steps.mail).toMatchObject({
+      status: "completed", envDetected: true, fields: { accountId: "env-account" },
+      lockedFields: ["accountId"], configuredSecretFields: ["apiToken"],
     });
     expect(wizard.steps.reranker.status).toBe("skipped");
-    expect(JSON.stringify(wizard)).not.toContain("stored-password");
-    const runtime = await new ProviderService(db, authz, {
-      env: { APP_ENCRYPTION_KEY: configurationKey, SMTP_HOST: "env.example.org" },
-    }).getRuntimeConnection(alphaId, connection!.id, "outbound");
-    expect(runtime.fields).toMatchObject({ host: "env.example.org", password: "stored-password" });
-    await expect(resumed.saveStep(admin, "outbound", { fields: { DATABASE_URL: "postgres://injected" } }))
+    expect(JSON.stringify(wizard)).not.toContain("stored-token");
+    const runtime = await new ProviderService(db, authz, { env }).getRuntimeConnection(alphaId, connection!.id, "send");
+    expect(runtime.fields).toEqual({ accountId: "env-account", apiToken: "stored-token" });
+    await expect(resumed.saveStep(admin, "mail", { fields: { DATABASE_URL: "postgres://injected" } }))
       .rejects.toBeInstanceOf(ValidationError);
-    await expect(resumed.saveStep(admin, "outbound", { fields: { S3_BUCKET: "injected" } }))
+    await expect(resumed.saveStep(admin, "mail", { fields: { S3_BUCKET: "injected" } }))
       .rejects.toBeInstanceOf(ValidationError);
   });
 
@@ -206,7 +204,6 @@ describe("ConfigService", () => {
       env: { APP_ENCRYPTION_KEY: configurationKey, EMBEDDING_MODEL: "test-model" },
       resolveHostname: async () => [{ address: "8.8.8.8", family: 4 }],
       verifiers: {
-        inbound: async () => "unavailable",
         embedding: async ({ fields, target }) => {
           expect(target?.kind).toBe("http");
           expect(target?.addresses).toEqual([{ address: "8.8.8.8", family: 4 }]);
@@ -222,11 +219,80 @@ describe("ConfigService", () => {
       .toEqual({ status: "failed" });
     expect(await service.testConnection(admin, "embedding", { fields: { baseUrl: "http://127.0.0.1" } }))
       .toEqual({ status: "failed" });
-    expect(await service.testConnection(admin, "inbound", {
-      driver: "cloudflare", fields: { webhookSecret: "unused-test-cloudflare-secret-with-32-bytes" },
+    expect(await service.testConnection(admin, "mail", {
+      driver: "cloudflare", fields: { accountId: "", apiToken: "", webhookSecret: "unused-test-cloudflare-secret-with-32-bytes" },
     })).toEqual({ status: "unavailable" });
     expect(seen).toEqual(["test-secret", "failed-credential"]);
     expect((await service.getSetup(admin)).steps.embedding.status).toBe("pending");
+  });
+
+  test("invalidates a saved setup provider after explicit or detected environment driver changes", async () => {
+    const base = { APP_ENCRYPTION_KEY: configurationKey };
+    const setup = new ConfigService(db, authz, { env: base, initialOrganizationId: alphaId });
+    await setup.saveStep(admin, "mail", {
+      driver: "resend",
+      fields: { apiKey: "re_saved", webhookSecret: "whsec_" + Buffer.alloc(16).toString("base64") },
+    });
+    const id = setupMailConnectionId(alphaId);
+    const previous = new ProviderService(db, authz, {
+      env: base, setupOrganizationId: alphaId,
+      createInbound: () => ({ testConnection: async () => {} }),
+      createOutbound: () => ({ testConnection: async () => {} }),
+    });
+    expect((await previous.getRuntimeConnection(alphaId, id, "send")).driver).toBe("resend");
+    expect((await previous.getRuntimeConnection(alphaId, id, "receive")).driver).toBe("resend");
+    expect(await previous.testConnection(admin, alphaId, {}, id)).toEqual({ status: "passed" });
+    expect(await previous.get(admin, alphaId, id)).toMatchObject({ health: "healthy", needsSetup: false });
+
+    const detected = { ...base, CLOUDFLARE_INBOUND_WEBHOOK_SECRET: "cloudflare-secret-for-the-new-driver" };
+    for (const env of [{ ...base, MAIL_PROVIDER: "cloudflare" }, detected]) {
+      const switched = new ConfigService(db, authz, { env, initialOrganizationId: alphaId });
+      const providers = new ProviderService(db, authz, { env, setupOrganizationId: alphaId });
+      await switched.initialize();
+      expect((await switched.getSetup(admin)).steps.mail).toMatchObject({ driver: "cloudflare", status: "pending" });
+      const expected = {
+        id, driver: "resend", enabled: false, health: "unknown", lastHealthCheckAt: null, needsSetup: true,
+        capabilities: { send: false, receive: false, deliveryEvents: false },
+      };
+      expect(await providers.get(admin, alphaId, id)).toMatchObject(expected);
+      expect((await providers.list(admin, alphaId)).find((provider) => provider.id === id)).toMatchObject(expected);
+      await expect(providers.getRuntimeConnection(alphaId, id, "send")).rejects.toBeInstanceOf(NotFoundError);
+      await expect(providers.getRuntimeConnection(alphaId, id, "receive")).rejects.toBeInstanceOf(NotFoundError);
+    }
+    const resumed = new ConfigService(db, authz, { env: detected, initialOrganizationId: alphaId });
+    expect((await resumed.saveStep(admin, "mail", {})).steps.mail.status).toBe("completed");
+    const providers = new ProviderService(db, authz, { env: detected, setupOrganizationId: alphaId });
+    expect((await providers.getRuntimeConnection(alphaId, id, "receive")).driver).toBe("cloudflare");
+    expect(await providers.get(admin, alphaId, id)).toMatchObject({ needsSetup: false });
+  });
+
+  test("sends an invitation for another workspace from the platform setup provider and protects it from archiving", async () => {
+    const env = { APP_ENCRYPTION_KEY: configurationKey, AUTH_MAIL_FROM: "accounts@example.org" };
+    const setup = new ConfigService(db, authz, { env, initialOrganizationId: alphaId });
+    await setup.saveStep(admin, "mail", { driver: "resend", fields: { apiKey: "re_platform_setup" } });
+    const providers = new ProviderService(db, authz, { env, setupOrganizationId: alphaId });
+    const providerId = setupMailConnectionId(alphaId);
+    await expect(providers.remove(admin, alphaId, providerId)).rejects.toThrow("Change this connection in the setup guide");
+    const invitation = await organizations.createInvitation(outsider, betaId, { email: "invitee@example.org", role: "viewer" });
+    const target = await organizations.invitationForDelivery(outsider, betaId, invitation.id);
+    const mail = { to: target.email, subject: "Invitation", text: "Join Beta", idempotencyKey: target.id };
+    const submitted: unknown[] = [];
+    expect(await sendSystemMail(providers, mail, { env, fetch: async (url, init) => {
+      expect(String(url)).toBe("https://api.resend.com/emails");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer re_platform_setup");
+      submitted.push(JSON.parse(String(init?.body)));
+      return Response.json({ id: "provider-message" });
+    } })).toBe("sent");
+    expect(submitted).toMatchObject([{ from: env.AUTH_MAIL_FROM, to: [target.email] }]);
+    const info = spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await providers.update(admin, alphaId, providerId, { enabled: false });
+      expect(await sendSystemMail(providers, mail, { env })).toBe("unavailable");
+      expect(info.mock.calls).toEqual([[JSON.stringify({ event: "system_mail_skipped", reason: "setup_sender_unavailable" })]]);
+    } finally {
+      await providers.update(admin, alphaId, providerId, { enabled: true });
+      info.mockRestore();
+    }
   });
 
   test("materializes saved AI providers, and restores legacy embedding setup without stored dimensions", async () => {
@@ -247,7 +313,7 @@ describe("ConfigService", () => {
     await db.insert(platformSettings).values({
       key: "setup.embedding", value: { encrypted: encryptSecret(JSON.stringify(old), configurationKey) },
     });
-    await db.update(setupState).set({ steps: { outbound: "completed", embedding: "completed", reranker: "completed" } });
+    await db.update(setupState).set({ steps: { mail: "completed", embedding: "completed", reranker: "completed" } });
     expect((await service.getSetup(admin)).steps.embedding.status).toBe("pending");
     const repaired = new ConfigService(db, authz, {
       ...options,
@@ -288,6 +354,31 @@ describe("OrganizationService and UserPreferenceService", () => {
     await organizations.removeMember(admin, alphaId, joined.id);
     const grants = await db.select().from(inboxMembers).where(eq(inboxMembers.userId, "invitee"));
     expect(grants).toHaveLength(0);
+  });
+
+  test("removes an owned workspace with domains, inbox aliases, and unmatched provider events", async () => {
+    const { id: organizationId } = await organizations.create(admin, { name: "Removable", slug: "removable" });
+    const [provider] = await db.insert(providerConnections).values({
+      organizationId, driver: "resend", name: "Resend", encryptedConfig: { encrypted: "test" },
+    }).returning();
+    const [domain] = await db.insert(domains).values({
+      organizationId, name: "removable.example.org", status: "verified", receiveProviderId: provider!.id,
+    }).returning();
+    const [inbox] = await db.insert(inboxes).values({
+      organizationId, domainId: domain!.id, email: "inbox@removable.example.org",
+    }).returning();
+    await db.insert(inboxAliases).values({
+      organizationId, domainId: domain!.id, inboxId: inbox!.id, email: "alias@removable.example.org",
+    });
+    await db.insert(deliveryEvents).values({
+      providerConnectionId: provider!.id, providerEventId: "unmatched", status: "delivered", occurredAt: new Date(),
+    });
+    await expect(organizations.remove(outsider, organizationId)).rejects.toBeInstanceOf(ForbiddenError);
+    await organizations.remove(admin, organizationId);
+    expect(await db.select().from(deliveryEvents).where(eq(deliveryEvents.providerConnectionId, provider!.id))).toEqual([]);
+    expect(await db.select().from(providerConnections).where(eq(providerConnections.organizationId, organizationId))).toEqual([]);
+    expect(await db.select().from(inboxAliases).where(eq(inboxAliases.organizationId, organizationId))).toEqual([]);
+    expect(await db.select().from(inboxes).where(eq(inboxes.organizationId, alphaId))).toHaveLength(2);
   });
 
   test("persists preferences only for the requesting user", async () => {

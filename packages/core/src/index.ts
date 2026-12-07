@@ -1,7 +1,7 @@
 export * from "./authz";
 export * from "./config";
 export * from "./organizations";
-export * from "./organization-invitation-mail";
+export * from "./system-mail";
 export * from "./preferences";
 export type { ConnectionVerifier, ProviderTarget, ResolvedProviderSettings } from "./provider-settings";
 export * from "./attachment-service";

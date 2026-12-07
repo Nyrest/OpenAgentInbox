@@ -1,24 +1,10 @@
 import type { Readable } from "node:stream";
-import type {
-  DeliveryStatus, InboundProviderCapabilities as InboundCapabilities, OutboundProviderCapabilities as OutboundCapabilities,
-} from "@openagentinbox/shared";
+import type { DeliveryStatus, InboundProviderCapabilities, OutboundProviderCapabilities, providerDriverSchema } from "@openagentinbox/shared";
 
-export type InboundDriver = "cloudflare" | "resend" | "ses" | "imap" | "pop3";
-export type OutboundDriver = "cloudflare" | "resend" | "ses" | "smtp";
+export type ProviderDriver = keyof typeof providerDriverSchema.enum;
 export type ProviderFields = Readonly<Record<string, string | undefined>>;
 
-export type InboundProviderCapabilities = InboundCapabilities & {
-  supportsIdle: boolean;
-  supportsUidl: boolean;
-  supportsRawMime: boolean;
-};
-
-export type OutboundProviderCapabilities = OutboundCapabilities & {
-  supportsBounceEvents: boolean;
-  supportsRawMime: boolean;
-  supportsTags: boolean;
-  deliveryTrackingMode: "webhook" | "acceptance_only" | "none";
-};
+export type { InboundProviderCapabilities, OutboundProviderCapabilities, ProviderCapabilities } from "@openagentinbox/shared";
 
 export type InboundMessage = {
   key: string;
@@ -39,8 +25,7 @@ export type DeliveryEvent = {
 };
 
 export type WebhookResult = { messages: InboundMessage[]; events: DeliveryEvent[] };
-export type SyncCursor = Record<string, unknown>;
-export type PollResult = { messages: InboundMessage[]; cursor: SyncCursor; skippedCount?: number };
+export type ProviderWebhook = { handleWebhook(request: Request): Promise<WebhookResult> };
 export type BinarySource = Uint8Array | ReadableStream<Uint8Array> | Readable;
 
 export type OutboundMessage = {
@@ -69,16 +54,14 @@ export type OutboundSubmission = {
 };
 
 export interface InboundProvider {
-  readonly driver: InboundDriver;
+  readonly driver: ProviderDriver;
   readonly capabilities: InboundProviderCapabilities;
   testConnection(): Promise<void>;
-  handleWebhook?(request: Request): Promise<WebhookResult>;
-  poll?(cursor: SyncCursor, signal?: AbortSignal): Promise<PollResult>;
-  waitForChanges?(signal?: AbortSignal): Promise<void>;
+  handleWebhook(request: Request): Promise<WebhookResult>;
 }
 
 export interface OutboundProvider {
-  readonly driver: OutboundDriver;
+  readonly driver: ProviderDriver;
   readonly capabilities: OutboundProviderCapabilities;
   testConnection(): Promise<void>;
   send(message: OutboundMessage): Promise<OutboundSubmission>;

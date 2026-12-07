@@ -11,6 +11,7 @@ import { paginationSchema } from "@openagentinbox/shared";
 import { z } from "zod";
 import { McpExtensionRegistry, type McpContext } from "./mcp-registry";
 import { attachmentSummary, dataResult, emailSummary, namedAddress, threadSummary, untrusted } from "./mcp-results";
+import { setDomainProviders } from "./schemas";
 
 const id = mailIdSchema;
 const inboxLocator = z.strictObject({ inboxId: id });
@@ -72,6 +73,11 @@ async function readAttachmentBytes(body: ReadableStream<Uint8Array>, length: num
 }
 
 export function registerCoreTools(registry: McpExtensionRegistry): void {
+  writeTool(registry, "domains_set_providers", "Set a domain's receiving and sending providers. Pass null to unlink a provider.",
+    setDomainProviders.extend({ domainId: id }),
+    async ({ domainId, receiveProviderId, sendProviderId }, { services, actor }) =>
+      (await services.domainSetup.link(actor, undefined, domainId, { receiving: receiveProviderId, sending: sendProviderId })).domain);
+
   readOnlyTool(registry, "inboxes_list", "List inboxes accessible to this credential.", inboxList,
     (input, { services, actor }) => services.inboxes.listPage(actor, input));
   readOnlyTool(registry, "inboxes_get", "Read inbox settings.", inboxLocator,

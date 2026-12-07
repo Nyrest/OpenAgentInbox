@@ -1,6 +1,8 @@
 # Self-hosting OpenAgentInbox
 
-The web and worker processes apply PostgreSQL migrations, bootstrap the initial administrator, and check object storage. The web app exposes Better Auth at `/api/auth/*` and readiness at `/api/health`. Authenticated Server Functions manage mail providers, domains, inboxes, messages, drafts, and metrics. Configure the [provider webhook endpoints and capabilities](./provider-capabilities.md#4-backend-integration) for the connections you enable.
+The web and worker processes apply PostgreSQL migrations, bootstrap the initial administrator, and check object storage. The web app exposes Better Auth at `/api/auth/*` and readiness at `/api/health`. Each mail provider uses one webhook URL for the domains it serves. [Provider webhooks and capabilities](./provider-capabilities.md#backend-integration)
+
+**Existing databases must be recreated for this version.** Back up the existing instance and use a fresh PostgreSQL database for the new schema.
 
 ## Run the included stack
 
@@ -90,11 +92,13 @@ To check storage readiness, use `/api/health` on the web app. If it returns `503
 
 Web and worker both run migrations and the administrator bootstrap during startup. On a fresh database, bootstrap creates the platform administrator and an initial organization. Subsequent starts preserve the existing account and organization. To change the account password after bootstrap, use the account flow. Changing `ADMIN_PASSWORD` in the environment alone leaves the existing credentials in place.
 
-Organization invitation emails use a dedicated SMTP relay managed by the instance operator. Set `AUTH_MAIL_FROM`, `AUTH_SMTP_HOST`, `AUTH_SMTP_PORT`, and `AUTH_SMTP_TLS` (`starttls` or `implicit`). Set `AUTH_SMTP_USERNAME` and `AUTH_SMTP_PASSWORD` together if the relay requires authentication. The From address must be authorized by that relay. Managers can send or retry a pending invitation from Settings. The recipient's link expires 48 hours after creation and can be redeemed once. Invited users can create an account even when `AUTH_ALLOW_SIGNUP` is disabled.
+Invitation and authentication email use the platform setup provider in the bootstrap organization. Set `AUTH_MAIL_FROM` to an address that provider authorizes. Managers can send or retry a pending invitation from Settings. The recipient's link expires after 48 hours and can be redeemed once. Invited users can create an account even when `AUTH_ALLOW_SIGNUP` is disabled.
 
 Self-service email signup defaults to disabled. Set `AUTH_ALLOW_SIGNUP=true` if you want to permit it. Use `AUTH_ENABLE_TWO_FACTOR=true` or `AUTH_ENABLE_PASSKEY=true` to expose the corresponding Better Auth endpoints. Passkeys on a public deployment require an HTTPS origin.
 
-Optional provider settings supplied in the environment take precedence over stored settings and lock matching fields. Use `INBOUND_PROVIDER`, `OUTBOUND_PROVIDER`, `EMBEDDING_PROVIDER`, and `RERANKER_PROVIDER` to select an explicit driver when more than one driver is configured. The [environment example](../.env.example) includes SMTP, IMAP, embedding, and reranker inputs. Setup creates mail connections in the initial administrator’s owned workspace. Select each connection on the inboxes that should use it.
+Optional environment settings take precedence over saved fields and lock them in the app. `MAIL_PROVIDER` selects `cloudflare`, `resend`, or `ses` for the mail setup step. Setup creates a single connection in the initial administrator's workspace. Assign its receiving or sending capability to the domains it serves, then create inboxes on verified domains. Set `EMBEDDING_PROVIDER` and `RERANKER_PROVIDER` to configure AI search during setup. [Environment example](../.env.example)
+
+Configure the vendor to call `https://inbox.example.com/webhooks/providers/<providerId>` using the public instance origin. The app uses `PUBLIC_URL`, then the saved public URL, then `BETTER_AUTH_URL`. When a provider supports receiving and delivery events, use the same URL for both.
 
 Enhanced search activates when setup or an administrator enables an embedding model. The runtime applies `EMBEDDING_*` and `RERANKER_*` overrides to saved search configurations. Set `EMBEDDING_DIMENSIONS` to configure the vector length explicitly. Setup can detect the dimension from a test embedding when the field is blank. Set the corresponding `*_BASE_URL` when supplying an API key through the environment. An embedding model, endpoint, or dimension change triggers a new index build.
 

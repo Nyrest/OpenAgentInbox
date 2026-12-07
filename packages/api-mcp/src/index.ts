@@ -37,7 +37,7 @@ export function getOpenApiDocument(baseUrl = restPrefix) {
     info: {
       title: "OpenAgentInbox API",
       version: "1.0.0",
-      description: "Manage inboxes, messages, drafts, attachments, events, and metrics with scoped API keys or OAuth access tokens.",
+      description: "Manage domains, providers, inboxes, messages, drafts, attachments, and events with scoped API keys or OAuth access tokens. Read mail metrics.",
     },
     servers: [{ url: restPrefix }],
   });

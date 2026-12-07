@@ -1,4 +1,6 @@
-import { createProviderConnectionSchema, testProviderConnectionSchema, updateProviderConnectionSchema } from '@openagentinbox/core'
+import {
+  createProviderConnectionSchema, providerWebhookUrl, testProviderConnectionSchema, updateProviderConnectionSchema,
+} from '@openagentinbox/core'
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
 import { requireWebSession } from './session.server'
@@ -8,24 +10,13 @@ const organization = z.strictObject({ organizationId: id })
 const connection = organization.extend({ connectionId: id })
 const setupInput = organization.extend({ input: z.unknown() })
 
-const webhookPaths: Record<string, string> = {
-  'inbound:cloudflare': 'inbound/cloudflare',
-  'inbound:resend': 'inbound/resend',
-  'outbound:resend': 'events/resend',
-  'inbound:ses': 'inbound/ses',
-  'outbound:ses': 'inbound/ses',
-}
-
 export const listProviderConnections = createServerFn().validator(organization).handler(async ({ data }) => {
   const { actor, providers, config, auth } = await requireWebSession()
   const [rows, origin] = await Promise.all([
     providers.list(actor, data.organizationId),
     config.publicOrigin(String(auth.options.baseURL)),
   ])
-  return rows.map((row) => {
-    const path = webhookPaths[`${row.direction}:${row.driver}`]
-    return { ...row, webhookUrl: path ? new URL(`/webhooks/${path}/${encodeURIComponent(row.id)}`, origin).href : null }
-  })
+  return rows.map((row) => ({ ...row, webhookUrl: providerWebhookUrl(origin, row.id) }))
 })
 
 export const createProviderConnection = createServerFn({ method: 'POST' })

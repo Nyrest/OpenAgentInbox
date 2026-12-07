@@ -18,8 +18,8 @@
   },
   "cloudflare": {
     "bindings": {
-      "OAI_WEBHOOK_URL": { "description": "Paste the HTTPS webhook URL from your OpenAgentInbox Cloudflare inbound connection." },
-      "OAI_WEBHOOK_SECRET": { "description": "Use the same secret of at least 32 bytes as your OpenAgentInbox Cloudflare inbound connection." }
+      "OAI_WEBHOOK_URL": { "description": "Paste the HTTPS webhook URL from your OpenAgentInbox Cloudflare provider." },
+      "OAI_WEBHOOK_SECRET": { "description": "Use the same signing secret of at least 32 bytes as your OpenAgentInbox Cloudflare provider." }
     }
   }
 }

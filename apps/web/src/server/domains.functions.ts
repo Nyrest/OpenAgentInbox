@@ -1,4 +1,4 @@
-import { createDomainSchema, domainDnsRecordsInputSchema, updateDomainSchema } from '@openagentinbox/core'
+import { createDomainSchema, domainDnsRecordsInputSchema, domainLinkInputSchema, updateDomainSchema } from '@openagentinbox/core'
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
 import { requireWebSession } from './session.server'
@@ -15,6 +15,11 @@ export const listDomains = createServerFn().validator(organization).handler(asyn
   return domains.list(actor, data.organizationId)
 })
 
+export const listVerifiedDomainOptions = createServerFn().validator(organization).handler(async ({ data }) => {
+  const { actor, domains } = await requireWebSession()
+  return domains.listVerifiedDomainOptions(actor, data.organizationId)
+})
+
 /** Domains with their linked services and record progress, for the Domains page. */
 export const listDomainSummaries = createServerFn().validator(organization).handler(async ({ data }) => {
   const { actor, domainSetup } = await requireWebSession()
@@ -27,10 +32,12 @@ export const checkDomainSetup = createServerFn({ method: 'POST' }).validator(dom
   return domainSetup.check(actor, data.organizationId, data.domainId)
 })
 
-export const linkDomainServices = createServerFn({ method: 'POST' }).validator(domainInput).handler(async ({ data }) => {
-  const { actor, domainSetup } = await requireWebSession()
-  return domainSetup.link(actor, data.organizationId, data.domainId, data.input)
-})
+export const linkDomainServices = createServerFn({ method: 'POST' })
+  .validator(domain.extend({ input: domainLinkInputSchema }))
+  .handler(async ({ data }) => {
+    const { actor, domainSetup } = await requireWebSession()
+    return domainSetup.link(actor, data.organizationId, data.domainId, data.input)
+  })
 
 export const connectDomainCloudflare = createServerFn({ method: 'POST' }).validator(domainInput).handler(async ({ data }) => {
   const { actor, domainSetup } = await requireWebSession()

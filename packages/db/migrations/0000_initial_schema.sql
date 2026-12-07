@@ -1,6 +1,5 @@
 CREATE TYPE "public"."ai_provider_kind" AS ENUM('embedding', 'reranker');--> statement-breakpoint
 CREATE TYPE "public"."domain_status" AS ENUM('pending', 'verified', 'failed');--> statement-breakpoint
-CREATE TYPE "public"."provider_direction" AS ENUM('inbound', 'outbound');--> statement-breakpoint
 CREATE TYPE "public"."provider_health" AS ENUM('unknown', 'healthy', 'unhealthy');--> statement-breakpoint
 CREATE TYPE "public"."automation_action" AS ENUM('forward', 'reply', 'label', 'filter');--> statement-breakpoint
 CREATE TYPE "public"."inbox_permission" AS ENUM('read', 'send', 'manage');--> statement-breakpoint
@@ -8,7 +7,7 @@ CREATE TYPE "public"."rule_action" AS ENUM('allow', 'block');--> statement-break
 CREATE TYPE "public"."rule_operation" AS ENUM('send', 'receive', 'reply');--> statement-breakpoint
 CREATE TYPE "public"."message_direction" AS ENUM('inbound', 'outbound');--> statement-breakpoint
 CREATE TYPE "public"."extraction_status" AS ENUM('pending', 'completed', 'unsupported', 'failed');--> statement-breakpoint
-CREATE TYPE "public"."message_status" AS ENUM('received', 'queued', 'sending', 'sent', 'failed');--> statement-breakpoint
+CREATE TYPE "public"."message_status" AS ENUM('received', 'queued', 'sending', 'sent', 'failed', 'unknown', 'cancelled');--> statement-breakpoint
 CREATE TYPE "public"."recipient_kind" AS ENUM('to', 'cc', 'bcc');--> statement-breakpoint
 CREATE TYPE "public"."delivery_status" AS ENUM('accepted', 'delivered', 'bounced', 'complained', 'deferred', 'failed', 'unknown');--> statement-breakpoint
 CREATE TYPE "public"."job_status" AS ENUM('pending', 'running', 'completed', 'failed');--> statement-breakpoint
@@ -281,16 +280,32 @@ CREATE TABLE "verification" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "api_idempotency" (
+	"credential_hash" text NOT NULL,
+	"method" text NOT NULL,
+	"resource" text NOT NULL,
+	"key_hash" text NOT NULL,
+	"body_hash" text NOT NULL,
+	"status" integer,
+	"response" jsonb,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL,
+	CONSTRAINT "api_idempotency_credential_hash_method_resource_key_hash_pk" PRIMARY KEY("credential_hash","method","resource","key_hash")
+);
+--> statement-breakpoint
 CREATE TABLE "ai_provider_configs" (
 	"id" text PRIMARY KEY NOT NULL,
 	"kind" "ai_provider_kind" NOT NULL,
 	"driver" text NOT NULL,
 	"model" text NOT NULL,
 	"endpoint" text NOT NULL,
+	"dimensions" integer,
 	"encrypted_config" jsonb NOT NULL,
 	"enabled" boolean DEFAULT false NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "ai_provider_dimensions_check" CHECK ("ai_provider_configs"."dimensions" is null or
+    ("ai_provider_configs"."kind" = 'embedding' and "ai_provider_configs"."dimensions" between 1 and 4096))
 );
 --> statement-breakpoint
 CREATE TABLE "domain_dns_records" (
@@ -312,6 +327,9 @@ CREATE TABLE "domains" (
 	"name" text NOT NULL,
 	"status" "domain_status" DEFAULT 'pending' NOT NULL,
 	"cloudflare_zone_id" text,
+	"receive_provider_id" text,
+	"send_provider_id" text,
+	"dns_credentials" jsonb,
 	"last_verified_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -328,7 +346,6 @@ CREATE TABLE "platform_settings" (
 CREATE TABLE "provider_connections" (
 	"id" text PRIMARY KEY NOT NULL,
 	"organization_id" text NOT NULL,
-	"direction" "provider_direction" NOT NULL,
 	"driver" text NOT NULL,
 	"name" text NOT NULL,
 	"encrypted_config" jsonb NOT NULL,
@@ -336,10 +353,11 @@ CREATE TABLE "provider_connections" (
 	"enabled" boolean DEFAULT true NOT NULL,
 	"health" "provider_health" DEFAULT 'unknown' NOT NULL,
 	"last_health_check_at" timestamp with time zone,
+	"archived_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "provider_org_id_unique" UNIQUE("organization_id","id"),
-	CONSTRAINT "provider_org_direction_name_unique" UNIQUE("organization_id","direction","name")
+	CONSTRAINT "provider_driver_check" CHECK ("provider_connections"."driver" in ('cloudflare', 'resend', 'ses'))
 );
 --> statement-breakpoint
 CREATE TABLE "setup_state" (
@@ -360,7 +378,9 @@ CREATE TABLE "inbox_access_rules" (
 --> statement-breakpoint
 CREATE TABLE "inbox_aliases" (
 	"id" text PRIMARY KEY NOT NULL,
+	"organization_id" text NOT NULL,
 	"inbox_id" text NOT NULL,
+	"domain_id" text NOT NULL,
 	"email" text NOT NULL,
 	"active" boolean DEFAULT true NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
@@ -390,16 +410,27 @@ CREATE TABLE "inbox_members" (
 CREATE TABLE "inboxes" (
 	"id" text PRIMARY KEY NOT NULL,
 	"organization_id" text NOT NULL,
-	"domain_id" text,
+	"domain_id" text NOT NULL,
 	"email" text NOT NULL,
 	"display_name" text,
 	"signature" text,
-	"inbound_provider_id" text,
-	"outbound_provider_id" text,
 	"active" boolean DEFAULT true NOT NULL,
+	"is_catch_all" boolean DEFAULT false NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "inbox_org_id_unique" UNIQUE("organization_id","id")
+);
+--> statement-breakpoint
+CREATE TABLE "inbox_filters" (
+	"id" text PRIMARY KEY NOT NULL,
+	"organization_id" text NOT NULL,
+	"user_id" text NOT NULL,
+	"name" text NOT NULL,
+	"criteria" jsonb NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "inbox_filters_name_check" CHECK (char_length(trim("inbox_filters"."name")) between 1 and 80),
+	CONSTRAINT "inbox_filters_criteria_check" CHECK (jsonb_typeof("inbox_filters"."criteria") = 'object' and "inbox_filters"."criteria" <> '{}'::jsonb)
 );
 --> statement-breakpoint
 CREATE TABLE "attachments" (
@@ -452,6 +483,7 @@ CREATE TABLE "message_embeddings" (
 	"message_id" text NOT NULL,
 	"ai_provider_config_id" text NOT NULL,
 	"model" text NOT NULL,
+	"source_revision" integer DEFAULT 0 NOT NULL,
 	"chunk_index" integer DEFAULT 0 NOT NULL,
 	"embedding" real[] NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -481,13 +513,16 @@ CREATE TABLE "messages" (
 	"organization_id" text NOT NULL,
 	"inbox_id" text NOT NULL,
 	"thread_id" text NOT NULL,
+	"inbound_provider_connection_id" text,
 	"raw_storage_key" text NOT NULL,
+	"raw_is_original" boolean DEFAULT true NOT NULL,
 	"message_id" text,
 	"in_reply_to" text,
 	"references" text[] DEFAULT '{}'::text[] NOT NULL,
 	"headers_json" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"from_address" text NOT NULL,
 	"from_name" text,
+	"reply_to" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"recipient_search_text" text DEFAULT '' NOT NULL,
 	"subject" text DEFAULT '' NOT NULL,
 	"text_body" text,
@@ -496,6 +531,8 @@ CREATE TABLE "messages" (
 	"direction" "message_direction" NOT NULL,
 	"status" "message_status" NOT NULL,
 	"read_at" timestamp with time zone,
+	"archived_at" timestamp with time zone,
+	"starred" boolean DEFAULT false NOT NULL,
 	"message_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"search_vector" "tsvector" GENERATED ALWAYS AS (
     to_tsvector('simple'::regconfig, coalesce(from_address, '') || ' ' || coalesce(from_name, '')
@@ -516,6 +553,14 @@ CREATE TABLE "threads" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "thread_inbox_id_unique" UNIQUE("inbox_id","id")
+);
+--> statement-breakpoint
+CREATE TABLE "message_search_documents" (
+	"message_id" text PRIMARY KEY NOT NULL,
+	"document_text" text NOT NULL,
+	"revision" integer DEFAULT 1 NOT NULL,
+	"search_vector" "tsvector" GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, document_text)) STORED,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "background_jobs" (
@@ -590,6 +635,7 @@ CREATE TABLE "outbound_attempts" (
 	"message_id" text NOT NULL,
 	"provider_connection_id" text NOT NULL,
 	"attempt_number" integer NOT NULL,
+	"recipient_addresses" text[],
 	"idempotency_key" text NOT NULL,
 	"provider_message_id" text,
 	"status" "submission_status" DEFAULT 'pending' NOT NULL,
@@ -601,6 +647,16 @@ CREATE TABLE "outbound_attempts" (
 	CONSTRAINT "attempt_message_number_unique" UNIQUE("message_id","attempt_number"),
 	CONSTRAINT "attempt_idempotency_unique" UNIQUE("inbox_id","idempotency_key","attempt_number"),
 	CONSTRAINT "attempt_number_check" CHECK ("outbound_attempts"."attempt_number" > 0)
+);
+--> statement-breakpoint
+CREATE TABLE "outbound_send_receipts" (
+	"job_id" text PRIMARY KEY NOT NULL,
+	"organization_id" text NOT NULL,
+	"idempotency_key" text NOT NULL,
+	"fingerprint" text NOT NULL,
+	"message_id" text NOT NULL,
+	"scheduled_id" text,
+	CONSTRAINT "send_receipt_idempotency_unique" UNIQUE("organization_id","idempotency_key")
 );
 --> statement-breakpoint
 CREATE TABLE "outbox_events" (
@@ -617,7 +673,8 @@ CREATE TABLE "outbox_events" (
 CREATE TABLE "scheduled_messages" (
 	"id" text PRIMARY KEY NOT NULL,
 	"inbox_id" text NOT NULL,
-	"draft_id" text NOT NULL,
+	"draft_id" text,
+	"message_id" text,
 	"job_id" text,
 	"idempotency_key" text NOT NULL,
 	"scheduled_at" timestamp with time zone NOT NULL,
@@ -625,17 +682,6 @@ CREATE TABLE "scheduled_messages" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "schedule_idempotency_unique" UNIQUE("inbox_id","idempotency_key")
-);
---> statement-breakpoint
-CREATE TABLE "sync_cursors" (
-	"id" text PRIMARY KEY NOT NULL,
-	"organization_id" text NOT NULL,
-	"inbox_id" text NOT NULL,
-	"provider_connection_id" text NOT NULL,
-	"source" text NOT NULL,
-	"cursor" jsonb DEFAULT '{}'::jsonb NOT NULL,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "sync_cursor_source_unique" UNIQUE("inbox_id","provider_connection_id","source")
 );
 --> statement-breakpoint
 CREATE TABLE "webhook_deliveries" (
@@ -678,16 +724,18 @@ ALTER TABLE "session" ADD CONSTRAINT "session_active_organization_id_organizatio
 ALTER TABLE "two_factor" ADD CONSTRAINT "two_factor_user_id_user_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."user"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "domain_dns_records" ADD CONSTRAINT "domain_dns_records_domain_id_domains_id_fk" FOREIGN KEY ("domain_id") REFERENCES "public"."domains"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "domains" ADD CONSTRAINT "domains_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "domains" ADD CONSTRAINT "domain_org_receive_provider_fk" FOREIGN KEY ("organization_id","receive_provider_id") REFERENCES "public"."provider_connections"("organization_id","id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "domains" ADD CONSTRAINT "domain_org_send_provider_fk" FOREIGN KEY ("organization_id","send_provider_id") REFERENCES "public"."provider_connections"("organization_id","id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "provider_connections" ADD CONSTRAINT "provider_connections_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "inbox_access_rules" ADD CONSTRAINT "inbox_access_rules_inbox_id_inboxes_id_fk" FOREIGN KEY ("inbox_id") REFERENCES "public"."inboxes"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inbox_aliases" ADD CONSTRAINT "inbox_aliases_inbox_id_inboxes_id_fk" FOREIGN KEY ("inbox_id") REFERENCES "public"."inboxes"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "inbox_aliases" ADD CONSTRAINT "inbox_alias_org_inbox_fk" FOREIGN KEY ("organization_id","inbox_id") REFERENCES "public"."inboxes"("organization_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "inbox_aliases" ADD CONSTRAINT "inbox_alias_org_domain_fk" FOREIGN KEY ("organization_id","domain_id") REFERENCES "public"."domains"("organization_id","id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "inbox_automation_rules" ADD CONSTRAINT "inbox_automation_rules_inbox_id_inboxes_id_fk" FOREIGN KEY ("inbox_id") REFERENCES "public"."inboxes"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "inbox_members" ADD CONSTRAINT "inbox_members_inbox_id_inboxes_id_fk" FOREIGN KEY ("inbox_id") REFERENCES "public"."inboxes"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "inbox_members" ADD CONSTRAINT "inbox_members_user_id_user_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."user"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "inboxes" ADD CONSTRAINT "inboxes_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inboxes" ADD CONSTRAINT "inbox_org_domain_fk" FOREIGN KEY ("organization_id","domain_id") REFERENCES "public"."domains"("organization_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inboxes" ADD CONSTRAINT "inbox_org_inbound_provider_fk" FOREIGN KEY ("organization_id","inbound_provider_id") REFERENCES "public"."provider_connections"("organization_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inboxes" ADD CONSTRAINT "inbox_org_outbound_provider_fk" FOREIGN KEY ("organization_id","outbound_provider_id") REFERENCES "public"."provider_connections"("organization_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "inboxes" ADD CONSTRAINT "inbox_org_domain_fk" FOREIGN KEY ("organization_id","domain_id") REFERENCES "public"."domains"("organization_id","id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "inbox_filters" ADD CONSTRAINT "inbox_filters_membership_fk" FOREIGN KEY ("organization_id","user_id") REFERENCES "public"."member"("organization_id","user_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "attachments" ADD CONSTRAINT "attachments_message_id_messages_id_fk" FOREIGN KEY ("message_id") REFERENCES "public"."messages"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "attachments" ADD CONSTRAINT "attachments_draft_id_drafts_id_fk" FOREIGN KEY ("draft_id") REFERENCES "public"."drafts"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "drafts" ADD CONSTRAINT "drafts_inbox_id_inboxes_id_fk" FOREIGN KEY ("inbox_id") REFERENCES "public"."inboxes"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -701,9 +749,11 @@ ALTER TABLE "message_labels" ADD CONSTRAINT "message_label_inbox_label_fk" FOREI
 ALTER TABLE "message_recipients" ADD CONSTRAINT "message_recipients_message_id_messages_id_fk" FOREIGN KEY ("message_id") REFERENCES "public"."messages"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "messages" ADD CONSTRAINT "message_org_inbox_fk" FOREIGN KEY ("organization_id","inbox_id") REFERENCES "public"."inboxes"("organization_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "messages" ADD CONSTRAINT "message_inbox_thread_fk" FOREIGN KEY ("inbox_id","thread_id") REFERENCES "public"."threads"("inbox_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "messages" ADD CONSTRAINT "message_org_inbound_provider_fk" FOREIGN KEY ("organization_id","inbound_provider_connection_id") REFERENCES "public"."provider_connections"("organization_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "threads" ADD CONSTRAINT "thread_org_inbox_fk" FOREIGN KEY ("organization_id","inbox_id") REFERENCES "public"."inboxes"("organization_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "message_search_documents" ADD CONSTRAINT "message_search_documents_message_id_messages_id_fk" FOREIGN KEY ("message_id") REFERENCES "public"."messages"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "background_jobs" ADD CONSTRAINT "background_jobs_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "delivery_events" ADD CONSTRAINT "delivery_events_provider_connection_id_provider_connections_id_fk" FOREIGN KEY ("provider_connection_id") REFERENCES "public"."provider_connections"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "delivery_events" ADD CONSTRAINT "delivery_events_provider_connection_id_provider_connections_id_fk" FOREIGN KEY ("provider_connection_id") REFERENCES "public"."provider_connections"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "delivery_events" ADD CONSTRAINT "delivery_provider_attempt_fk" FOREIGN KEY ("provider_connection_id","outbound_attempt_id") REFERENCES "public"."outbound_attempts"("provider_connection_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "event_subscriptions" ADD CONSTRAINT "event_subscriptions_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "event_subscriptions" ADD CONSTRAINT "subscription_org_inbox_fk" FOREIGN KEY ("organization_id","inbox_id") REFERENCES "public"."inboxes"("organization_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -712,13 +762,13 @@ ALTER TABLE "inbound_dedup" ADD CONSTRAINT "dedup_inbox_message_fk" FOREIGN KEY 
 ALTER TABLE "outbound_attempts" ADD CONSTRAINT "attempt_org_inbox_fk" FOREIGN KEY ("organization_id","inbox_id") REFERENCES "public"."inboxes"("organization_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "outbound_attempts" ADD CONSTRAINT "attempt_inbox_message_fk" FOREIGN KEY ("inbox_id","message_id") REFERENCES "public"."messages"("inbox_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "outbound_attempts" ADD CONSTRAINT "attempt_org_provider_fk" FOREIGN KEY ("organization_id","provider_connection_id") REFERENCES "public"."provider_connections"("organization_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "outbound_send_receipts" ADD CONSTRAINT "outbound_send_receipts_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "outbox_events" ADD CONSTRAINT "outbox_events_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "outbox_events" ADD CONSTRAINT "outbox_org_inbox_fk" FOREIGN KEY ("organization_id","inbox_id") REFERENCES "public"."inboxes"("organization_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "scheduled_messages" ADD CONSTRAINT "scheduled_messages_inbox_id_inboxes_id_fk" FOREIGN KEY ("inbox_id") REFERENCES "public"."inboxes"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "scheduled_messages" ADD CONSTRAINT "scheduled_messages_job_id_background_jobs_id_fk" FOREIGN KEY ("job_id") REFERENCES "public"."background_jobs"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "scheduled_messages" ADD CONSTRAINT "schedule_inbox_draft_fk" FOREIGN KEY ("inbox_id","draft_id") REFERENCES "public"."drafts"("inbox_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "sync_cursors" ADD CONSTRAINT "cursor_org_inbox_fk" FOREIGN KEY ("organization_id","inbox_id") REFERENCES "public"."inboxes"("organization_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "sync_cursors" ADD CONSTRAINT "cursor_org_provider_fk" FOREIGN KEY ("organization_id","provider_connection_id") REFERENCES "public"."provider_connections"("organization_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "scheduled_messages" ADD CONSTRAINT "schedule_inbox_draft_fk" FOREIGN KEY ("inbox_id","draft_id") REFERENCES "public"."drafts"("inbox_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "scheduled_messages" ADD CONSTRAINT "schedule_inbox_message_fk" FOREIGN KEY ("inbox_id","message_id") REFERENCES "public"."messages"("inbox_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "webhook_deliveries" ADD CONSTRAINT "webhook_org_event_fk" FOREIGN KEY ("organization_id","event_id") REFERENCES "public"."outbox_events"("organization_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "webhook_deliveries" ADD CONSTRAINT "webhook_org_subscription_fk" FOREIGN KEY ("organization_id","subscription_id") REFERENCES "public"."event_subscriptions"("organization_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "account_user_id_idx" ON "account" USING btree ("user_id");--> statement-breakpoint
@@ -746,17 +796,23 @@ CREATE INDEX "session_user_id_idx" ON "session" USING btree ("user_id");--> stat
 CREATE INDEX "two_factor_secret_idx" ON "two_factor" USING btree ("secret");--> statement-breakpoint
 CREATE INDEX "two_factor_user_idx" ON "two_factor" USING btree ("user_id");--> statement-breakpoint
 CREATE INDEX "verification_identifier_idx" ON "verification" USING btree ("identifier");--> statement-breakpoint
+CREATE INDEX "api_idempotency_expiration_idx" ON "api_idempotency" USING btree ("expires_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "ai_provider_enabled_kind_unique" ON "ai_provider_configs" USING btree ("kind") WHERE "ai_provider_configs"."enabled";--> statement-breakpoint
-CREATE UNIQUE INDEX "domains_name_unique" ON "domains" USING btree (lower("name"));--> statement-breakpoint
+CREATE UNIQUE INDEX "domains_org_name_unique" ON "domains" USING btree ("organization_id",lower("name"));--> statement-breakpoint
+CREATE UNIQUE INDEX "domains_verified_name_unique" ON "domains" USING btree (lower("name")) WHERE "domains"."status" = 'verified';--> statement-breakpoint
+CREATE UNIQUE INDEX "provider_org_name_unique" ON "provider_connections" USING btree ("organization_id","name") WHERE "provider_connections"."archived_at" is null;--> statement-breakpoint
 CREATE UNIQUE INDEX "inbox_alias_email_unique" ON "inbox_aliases" USING btree (lower("email"));--> statement-breakpoint
 CREATE INDEX "inbox_alias_inbox_idx" ON "inbox_aliases" USING btree ("inbox_id");--> statement-breakpoint
 CREATE INDEX "automation_inbox_idx" ON "inbox_automation_rules" USING btree ("inbox_id");--> statement-breakpoint
 CREATE INDEX "inbox_member_user_idx" ON "inbox_members" USING btree ("user_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "inbox_email_unique" ON "inboxes" USING btree (lower("email"));--> statement-breakpoint
+CREATE UNIQUE INDEX "inbox_domain_catch_all_unique" ON "inboxes" USING btree ("domain_id") WHERE "inboxes"."is_catch_all";--> statement-breakpoint
+CREATE UNIQUE INDEX "inbox_filters_owner_name_unique" ON "inbox_filters" USING btree ("organization_id","user_id",lower("name"));--> statement-breakpoint
 CREATE INDEX "attachment_message_idx" ON "attachments" USING btree ("message_id");--> statement-breakpoint
 CREATE INDEX "attachment_draft_idx" ON "attachments" USING btree ("draft_id");--> statement-breakpoint
 CREATE INDEX "draft_inbox_updated_idx" ON "drafts" USING btree ("inbox_id","updated_at" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "label_inbox_name_unique" ON "labels" USING btree ("inbox_id",lower("name"));--> statement-breakpoint
+CREATE INDEX "message_embedding_config_messages_idx" ON "message_embeddings" USING btree ("ai_provider_config_id","message_id","chunk_index");--> statement-breakpoint
 CREATE INDEX "message_label_label_idx" ON "message_labels" USING btree ("inbox_id","label_id");--> statement-breakpoint
 CREATE INDEX "recipient_message_idx" ON "message_recipients" USING btree ("message_id","kind","position");--> statement-breakpoint
 CREATE INDEX "message_org_date_idx" ON "messages" USING btree ("organization_id","message_at" DESC NULLS LAST,"id");--> statement-breakpoint
@@ -765,9 +821,11 @@ CREATE INDEX "message_thread_date_idx" ON "messages" USING btree ("thread_id","m
 CREATE INDEX "message_header_id_idx" ON "messages" USING btree ("inbox_id","message_id");--> statement-breakpoint
 CREATE INDEX "message_search_vector_idx" ON "messages" USING gin ("search_vector");--> statement-breakpoint
 CREATE INDEX "thread_inbox_last_message_idx" ON "threads" USING btree ("inbox_id","last_message_at" DESC NULLS LAST,"id");--> statement-breakpoint
+CREATE INDEX "message_search_documents_vector_idx" ON "message_search_documents" USING gin ("search_vector");--> statement-breakpoint
 CREATE UNIQUE INDEX "job_platform_idempotency_unique" ON "background_jobs" USING btree ("job_type","idempotency_key") WHERE "background_jobs"."organization_id" is null;--> statement-breakpoint
 CREATE INDEX "job_poll_idx" ON "background_jobs" USING btree ("job_type","run_at","priority" DESC NULLS LAST,"id") WHERE "background_jobs"."status" in ('pending', 'running');--> statement-breakpoint
 CREATE INDEX "job_lease_idx" ON "background_jobs" USING btree ("lease_expires_at") WHERE "background_jobs"."status" = 'running';--> statement-breakpoint
+CREATE INDEX "job_terminal_idx" ON "background_jobs" USING btree ("updated_at","id") WHERE "background_jobs"."status" in ('completed', 'failed');--> statement-breakpoint
 CREATE INDEX "delivery_attempt_idx" ON "delivery_events" USING btree ("outbound_attempt_id","recipient_address","occurred_at");--> statement-breakpoint
 CREATE INDEX "delivery_provider_occurred_idx" ON "delivery_events" USING btree ("provider_connection_id","occurred_at");--> statement-breakpoint
 CREATE INDEX "subscription_org_expiration_idx" ON "event_subscriptions" USING btree ("organization_id","expires_at") WHERE "event_subscriptions"."revoked_at" is null;--> statement-breakpoint
@@ -775,5 +833,7 @@ CREATE INDEX "attempt_provider_message_idx" ON "outbound_attempts" USING btree (
 CREATE INDEX "attempt_org_created_idx" ON "outbound_attempts" USING btree ("organization_id","created_at");--> statement-breakpoint
 CREATE INDEX "outbox_org_event_idx" ON "outbox_events" USING btree ("organization_id","occurred_at","id");--> statement-breakpoint
 CREATE INDEX "outbox_pending_idx" ON "outbox_events" USING btree ("occurred_at","id") WHERE "outbox_events"."published_at" is null;--> statement-breakpoint
+CREATE INDEX "outbox_published_idx" ON "outbox_events" USING btree ("published_at","id") WHERE "outbox_events"."published_at" is not null;--> statement-breakpoint
 CREATE INDEX "schedule_due_idx" ON "scheduled_messages" USING btree ("status","scheduled_at");--> statement-breakpoint
-CREATE INDEX "webhook_delivery_retry_idx" ON "webhook_deliveries" USING btree ("next_retry_at") WHERE "webhook_deliveries"."status" = 'pending';
+CREATE INDEX "webhook_delivery_retry_idx" ON "webhook_deliveries" USING btree ("next_retry_at") WHERE "webhook_deliveries"."status" = 'pending';--> statement-breakpoint
+CREATE INDEX "webhook_delivery_event_idx" ON "webhook_deliveries" USING btree ("organization_id","event_id");

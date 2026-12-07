@@ -1,4 +1,4 @@
-import { createInvitationSchema, createOrganizationSchema, organizationInvitationToken, sendOrganizationInvitationMail, updateOrganizationSchema } from '@openagentinbox/core'
+import { createInvitationSchema, createOrganizationSchema, organizationInvitationToken, sendSystemMail, updateOrganizationSchema } from '@openagentinbox/core'
 import { createI18n, resolveLocale } from '@openagentinbox/i18n'
 import { ForbiddenError, NotFoundError, orgRoleSchema } from '@openagentinbox/shared'
 import { createServerFn } from '@tanstack/react-start'
@@ -14,7 +14,7 @@ const invitationInput = z.strictObject({ invitationId: id })
 const invitationTokenInput = z.strictObject({ token: z.string().min(1).max(172) })
 
 async function deliverInvitation(services: Awaited<ReturnType<typeof requireWebSession>>, organizationId: string, invitationId: string) {
-  const { actor, organizations, auth, request } = services
+  const { actor, organizations, auth, request, providers } = services
   const target = await organizations.invitationForDelivery(actor, organizationId, invitationId)
   const url = new URL('/invite', auth.options.baseURL as string)
   url.hash = organizationInvitationToken(target.id, auth.options.secret!)
@@ -24,8 +24,8 @@ async function deliverInvitation(services: Awaited<ReturnType<typeof requireWebS
     acceptLanguage: request.headers.get('accept-language') ?? undefined,
   }))
   const organization = target.organizationName
-  return sendOrganizationInvitationMail({
-    to: target.email, invitationId,
+  return sendSystemMail(providers, {
+    to: target.email, idempotencyKey: invitationId,
     subject: i18n.t('invitation.emailSubject', { organization }),
     text: i18n.t('invitation.emailBody', { organization, url: url.href }),
   })
