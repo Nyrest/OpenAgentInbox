@@ -35,12 +35,14 @@ import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
 import { AIModelSettings } from '@/components/ai-model-settings'
 import { LetterAvatar, StatusPulse, TintedIcon } from '@/components/brand-icons'
+import { CopyButton } from '@/components/copy-button'
 import { PageHeader } from '@/components/page-header'
 import { PublicAddressSetting } from '@/components/provider-setup'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -52,13 +54,14 @@ import { ACCENT_PRESETS, usePreferences, type AccentColor } from '@/lib/preferen
 import { systemSettingsQuery } from '@/lib/system-settings'
 import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/lib/workspace'
+import { createPasswordResetLink } from '@/server/auth.functions'
 import {
   createOrganizationInvitation,
+  getInvitationLink,
   listOrganizationInvitations,
   listOrganizationMembers,
   removeOrganizationMember,
   revokeOrganizationInvitation,
-  sendOrganizationInvitation,
   updateOrganization,
   updateOrganizationMember,
 } from '@/server/org.functions'
@@ -174,6 +177,18 @@ function SettingsPage() {
 
   const setEnhancedAvatar = useMutation({
     mutationFn: (enabled: boolean) => updateSystemSettings({ data: { enhancedAvatar: enabled } }),
+    onSuccess: async (settings) => {
+      await queryClient.cancelQueries({ queryKey: systemSettingsQuery.queryKey })
+      queryClient.setQueryData(systemSettingsQuery.queryKey, settings)
+      notify(t('common.savedSuccessfully'), 'success')
+    },
+    onError: () => notify(t('common.unexpectedError'), 'error'),
+  })
+
+  const { data: systemSettings } = useQuery({ ...systemSettingsQuery, enabled: isPlatformAdmin && activeTab === 'system' })
+  const allowSignUp = systemSettings?.allowSignUp ?? false
+  const setAllowSignUp = useMutation({
+    mutationFn: (enabled: boolean) => updateSystemSettings({ data: { allowSignUp: enabled } }),
     onSuccess: async (settings) => {
       await queryClient.cancelQueries({ queryKey: systemSettingsQuery.queryKey })
       queryClient.setQueryData(systemSettingsQuery.queryKey, settings)
@@ -324,6 +339,7 @@ function SettingsPage() {
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteRole, setInviteRole] = useState<'admin' | 'member' | 'viewer'>('member')
   const [busy, setBusy] = useState(false)
+  const [sharedLink, setSharedLink] = useState<{ kind: 'invitation' | 'reset'; url: string } | null>(null)
 
   useEffect(() => {
     setWsName(activeOrganization?.name ?? '')
@@ -381,29 +397,49 @@ function SettingsPage() {
       const result = await createOrganizationInvitation({
         data: { organizationId, invitation: { email: inviteEmail.trim(), role: inviteRole } },
       })
+      if (!result.ok) {
+        switch (result.code) {
+          case 'invitation_exists': return notify(t('invitation.errors.exists'), 'error')
+          case 'already_member': return notify(t('invitation.errors.alreadyMember'), 'error')
+          case 'invalid_email': return notify(t('invitation.errors.invalidEmail'), 'error')
+          default: return notify(t('common.unexpectedError'), 'error')
+        }
+      }
       setInviteEmail('')
       void queryClient.invalidateQueries({ queryKey: ['org-invitations', organizationId] })
-      reportInvitationDelivery(result.delivery)
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+      setSharedLink({ kind: 'invitation', url: result.url })
+    } catch {
+      notify(t('common.unexpectedError'), 'error')
     } finally {
       setBusy(false)
     }
   }
 
-  function reportInvitationDelivery(delivery: 'sent' | 'failed' | 'unavailable') {
-    if (delivery === 'sent') notify(t('invitation.sent'), 'success')
-    else notify(t(delivery === 'unavailable' ? 'invitation.sendingUnavailable' : 'invitation.sendFailed'), 'error')
-  }
-
-  async function handleInvitationResend(invitationId: string) {
+  async function copyInvitationLink(invitationId: string) {
     if (!organizationId) return
     setBusy(true)
     try {
-      const result = await sendOrganizationInvitation({ data: { organizationId, invitationId } })
-      reportInvitationDelivery(result.delivery)
+      const url = await getInvitationLink({ data: { organizationId, invitationId } })
+      try {
+        await navigator.clipboard.writeText(url)
+        notify(t('common.copied'), 'success')
+      } catch {
+        setSharedLink({ kind: 'invitation', url })
+      }
     } catch {
-      notify(t('invitation.sendFailed'), 'error')
+      notify(t('invitation.unavailable'), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function resetMemberPassword(userId: string) {
+    setBusy(true)
+    try {
+      const url = await createPasswordResetLink({ data: { userId } })
+      setSharedLink({ kind: 'reset', url })
+    } catch {
+      notify(t('common.unexpectedError'), 'error')
     } finally {
       setBusy(false)
     }
@@ -915,7 +951,7 @@ function SettingsPage() {
                   </div>
                 </CardHeader>
                 <CardContent className="pt-5 space-y-4">
-                  <form onSubmit={handleInvite} className="flex flex-col sm:flex-row gap-2 rounded-xl border border-border/75 bg-muted/40 p-2.5">
+                  <form noValidate onSubmit={handleInvite} className="flex flex-col sm:flex-row gap-2 rounded-xl border border-border/75 bg-muted/40 p-2.5">
                     <Input
                       type="email"
                       value={inviteEmail}
@@ -954,7 +990,12 @@ function SettingsPage() {
                             <p className="font-mono text-2xs text-muted-foreground truncate">{m.userId}</p>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {isPlatformAdmin && (
+                            <Button variant="ghost" size="sm" disabled={busy} onClick={() => void resetMemberPassword(m.userId)}>
+                              {t('members.resetPassword')}
+                            </Button>
+                          )}
                           <Select
                             value={m.role}
                             onValueChange={async (role) => {
@@ -1022,8 +1063,8 @@ function SettingsPage() {
                               </Badge>
                             </div>
                             <div className="flex flex-wrap gap-1">
-                              <Button variant="ghost" size="sm" disabled={busy} onClick={() => void handleInvitationResend(inv.id)}>
-                                {t('invitation.sendEmail')}
+                              <Button variant="ghost" size="sm" disabled={busy} onClick={() => void copyInvitationLink(inv.id)}>
+                                {t('invitation.copyLink')}
                               </Button>
                               <Button
                                 variant="ghost"
@@ -1155,6 +1196,26 @@ function SettingsPage() {
                     />
                   </div>
 
+                  <div className="flex items-start justify-between gap-4 px-6 py-4">
+                    <div className="min-w-0 space-y-1">
+                      <Label htmlFor="allow-sign-up" className="text-sm font-medium">
+                        {t('settings.allowSignUp')}
+                      </Label>
+                      <p id="allow-sign-up-description" className="text-xs text-muted-foreground leading-relaxed">
+                        {t('settings.allowSignUpDescription')}
+                      </p>
+                    </div>
+                    <Switch
+                      id="allow-sign-up"
+                      aria-describedby="allow-sign-up-description"
+                      aria-busy={setAllowSignUp.isPending || undefined}
+                      checked={setAllowSignUp.isPending ? setAllowSignUp.variables ?? allowSignUp : allowSignUp}
+                      disabled={setAllowSignUp.isPending}
+                      onCheckedChange={(checked) => setAllowSignUp.mutate(checked)}
+                      className="mt-0.5 shrink-0"
+                    />
+                  </div>
+
                   <div className="space-y-3 px-6 py-4">
                     <div className="min-w-0 space-y-1">
                       <Label htmlFor="public-address" className="text-sm font-medium">
@@ -1188,6 +1249,26 @@ function SettingsPage() {
           )}
         </div>
       </div>
+      <Dialog open={sharedLink !== null} onOpenChange={(open) => { if (!open) setSharedLink(null) }}>
+        {sharedLink && (
+          <DialogContent padded={false}>
+            <DialogHeader className="px-6 py-4">
+              <DialogTitle>
+                {t(sharedLink.kind === 'invitation' ? 'invitation.linkTitle' : 'members.resetPassword')}
+              </DialogTitle>
+              <DialogDescription>
+                {t(sharedLink.kind === 'invitation' ? 'invitation.linkBody' : 'members.resetPasswordBody')}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogBody className="flex flex-wrap gap-2 space-y-0 pt-0">
+              <Input className="flex-1 min-w-40" value={sharedLink.url} readOnly
+                aria-label={t(sharedLink.kind === 'invitation' ? 'invitation.linkTitle' : 'members.resetPassword')}
+                onFocus={(event) => event.currentTarget.select()} />
+              <CopyButton value={sharedLink.url} label={t('invitation.copyLink')} />
+            </DialogBody>
+          </DialogContent>
+        )}
+      </Dialog>
     </div>
   )
 }

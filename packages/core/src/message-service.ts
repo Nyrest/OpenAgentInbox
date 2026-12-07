@@ -22,7 +22,6 @@ import {
   mailFingerprint, processOutboundJob, queueOutbound, reconcileFailedOutboundJobs, recordDeliveryEvents,
   type OutboundProviderResolver, type OutgoingMail,
 } from "./outbound-mail";
-import { ProviderService } from "./provider-service";
 
 type MailJob = typeof backgroundJobs.$inferSelect;
 type Locator = z.input<typeof messageLocatorSchema>;
@@ -58,8 +57,8 @@ function validAddress(value: MailAddress): MailAddress[] {
 export class MessageService {
   private readonly context: MailContext;
 
-  constructor(private readonly db: Db, private readonly authz: AuthzService, storage: AttachmentStorage, providers = new ProviderService(db, authz)) {
-    this.context = { db, authz, storage, providers };
+  constructor(private readonly db: Db, private readonly authz: AuthzService, storage: AttachmentStorage) {
+    this.context = { db, authz, storage };
   }
 
   async listMessages(actor: ActorContext, input: z.input<typeof messageListSchema> = {}, organizationId?: string) {

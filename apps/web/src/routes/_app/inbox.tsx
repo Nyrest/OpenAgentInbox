@@ -603,7 +603,7 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
   return (
     <div
       className={cn(
-        'flex flex-col h-[calc(100vh-3.5rem)] lg:h-screen bg-background p-2.5 sm:p-3.5 gap-3 animate-page-in',
+        'flex flex-col h-[calc(100vh-3.5rem)] bg-background p-2.5 sm:p-3.5 gap-3 animate-page-in',
         draggingSplit && 'select-none cursor-col-resize',
       )}
       data-route="inbox"

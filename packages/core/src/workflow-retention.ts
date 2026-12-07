@@ -1,5 +1,5 @@
-import type { Db } from "@openagentinbox/db";
-import { sql } from "drizzle-orm";
+import { notifications, rateLimitWindows, workerHeartbeats, type Db } from "@openagentinbox/db";
+import { and, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { MAIL_SEND_JOB } from "./outbound-mail";
 import { SEARCH_INDEX_JOB } from "./search-index";
 import { WEBHOOK_DELIVERY_JOB } from "./webhook-delivery";
@@ -8,6 +8,9 @@ const batchSize = 500;
 const oneDay = 24 * 60 * 60_000;
 
 export async function pruneWorkflowHistory(db: Db, now = new Date()): Promise<boolean> {
+  const dayAgo = new Date(now.getTime() - oneDay);
+  await db.delete(workerHeartbeats).where(lt(workerHeartbeats.lastSeenAt, dayAgo));
+  await db.delete(rateLimitWindows).where(lt(rateLimitWindows.windowStart, dayAgo));
   const jobCutoff = new Date(now.getTime() - 30 * oneDay).toISOString();
   const eventCutoff = new Date(now.getTime() - 90 * oneDay).toISOString();
   const { rows: [jobs] } = await db.execute<{ removed: number }>(sql`
@@ -56,5 +59,9 @@ export async function pruneWorkflowHistory(db: Db, now = new Date()): Promise<bo
       delete from outbox_events event using eligible where event.id = eligible.id returning 1
     ) select count(*)::int as removed from removed
   `);
-  return jobs?.removed === batchSize || events?.removed === batchSize;
+  const expired = db.select({ id: notifications.id }).from(notifications)
+    .where(and(isNotNull(notifications.readAt), lt(notifications.createdAt, new Date(eventCutoff))))
+    .orderBy(notifications.createdAt, notifications.id).limit(batchSize).for("update", { skipLocked: true });
+  const removed = await db.delete(notifications).where(inArray(notifications.id, expired)).returning({ id: notifications.id });
+  return jobs?.removed === batchSize || events?.removed === batchSize || removed.length === batchSize;
 }

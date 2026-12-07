@@ -1,72 +1,66 @@
 import {
-  AttachmentService, AuthzService, ConfigService, DomainService, DomainSetupService, DraftService, InboxFilterService, InboxService, MessageService,
-  EventService, LabelService, MetricsService, OrganizationService, ProviderIngressService, ProviderService, ProviderSetupService,
-  SearchService, sendSystemMail, UserPreferenceService,
+  AuthzService, DomainService, DomainSetupService, DraftService, InboxFilterService, InboxService,
+  EventService, LabelService, NotificationService, OrganizationService, ProviderIngressService, ProviderSetupService,
+  UserPreferenceService, type ProviderSetupOptions,
 } from '@openagentinbox/core'
-import { bootstrapInitialAdmin, createDbClient, runMigrations, type DbClient } from '@openagentinbox/db'
-import { CloudflareDnsService } from '@openagentinbox/providers'
+import { issueInitialSetupToken } from '@openagentinbox/db'
+import { loadServerEnv, type ServerEnv } from '@openagentinbox/shared'
 import type { HostResolver } from '@openagentinbox/shared/ssrf'
-import { createAttachmentStorage } from '@openagentinbox/storage'
 import { createAuth } from './auth'
 import { createCredentialVerifier } from './credentials.server'
+import { startInfrastructure } from './infrastructure.server'
+import { createServices } from './services.server'
 
+type Infrastructure = Awaited<ReturnType<typeof startInfrastructure>>
 export type WebRuntimeOptions = {
+  env?: ServerEnv
   eventResolver?: HostResolver
-  /** The caller owns any supplied database connection. */
-  dbClient?: Pick<DbClient, 'db'>
+  cloudflareFetch?: ProviderSetupOptions['cloudflareFetch']
+  /** The caller owns the initialized infrastructure when supplied. */
+  infrastructure?: Pick<Infrastructure, 'db' | 'storage'>
 }
 
-async function startWebRuntime({ eventResolver, dbClient }: WebRuntimeOptions = {}) {
-  const connection = dbClient
-    ? { db: dbClient.db, close: async () => {} }
-    : createDbClient({ databaseUrl: process.env.DATABASE_URL })
+async function startWebRuntime({ env = loadServerEnv(), eventResolver, cloudflareFetch, infrastructure }: WebRuntimeOptions = {}) {
+  const connection = infrastructure ? { ...infrastructure, close: async () => {} } : await startInfrastructure(env)
   try {
-    await runMigrations(connection.db)
-    const auth = createAuth(connection.db, process.env, (mail) => sendSystemMail(providers, mail))
-    const { organizationId } = await bootstrapInitialAdmin(connection.db, auth)
-    const authz = new AuthzService(connection.db, createCredentialVerifier(auth))
-    const { db } = connection
-    const storage = createAttachmentStorage()
-    const providers = new ProviderService(db, authz, { setupOrganizationId: organizationId })
-    const messages = new MessageService(db, authz, storage, providers)
-    const cloudflare = process.env.CLOUDFLARE_DNS_API_TOKEN
-      ? new CloudflareDnsService({
-        apiToken: process.env.CLOUDFLARE_DNS_API_TOKEN,
-        confirmationSecret: auth.options.secret!,
-      })
-      : undefined
-    const config = new ConfigService(db, authz, { initialOrganizationId: organizationId })
+    const encryptionKey = env.BETTER_AUTH_SECRET
+    const { db, storage } = connection
+    const auth = createAuth(db, env)
+    const authz = new AuthzService(db, createCredentialVerifier(auth))
+    const services = createServices({ db, storage, authz, encryptionKey })
+    const { config, messages, providers } = services
     await config.initialize()
-    const domains = new DomainService(db, authz, { cloudflare })
-    const domainSetup = new DomainSetupService(db, authz, providers, domains, {
-      confirmationSecret: auth.options.secret!,
-      serverCloudflareToken: process.env.CLOUDFLARE_DNS_API_TOKEN || undefined,
+    const domains = new DomainService(db, authz, { cloudflare: (domain) => domainSetup.cloudflareDns(domain) })
+    const domainSetup: DomainSetupService = new DomainSetupService(db, authz, providers, domains, {
+      confirmationSecret: env.BETTER_AUTH_SECRET,
+      encryptionKey,
     })
+    const token = await issueInitialSetupToken(db)
+    if (token) {
+      const url = `${env.BETTER_AUTH_URL}/welcome#token=${token}`
+      console.log(JSON.stringify({ event: 'setup.admin_required', url }))
+      console.log(`Open this link to create the administrator account: ${url}`)
+    }
     return {
       ...connection,
+      ...services,
       auth,
       authz,
-      config,
+      notifications: new NotificationService(db, authz),
       organizations: new OrganizationService(db, authz),
       preferences: new UserPreferenceService(db),
-      providers,
       domains,
       domainSetup,
       inboxes: new InboxService(db, authz),
       inboxFilters: new InboxFilterService(db, authz),
       labels: new LabelService(db, authz),
-      messages,
       drafts: new DraftService(db, authz, messages),
-      attachments: new AttachmentService(db, authz, storage),
-      metrics: new MetricsService(db, authz),
-      events: new EventService(db, authz, { resolveHostname: eventResolver }),
-      search: new SearchService(db, authz),
+      events: new EventService(db, authz, { resolveHostname: eventResolver, encryptionKey }),
       providerIngress: new ProviderIngressService(db, storage, providers, messages),
-      providerSetup: new ProviderSetupService(db, authz, providers, {
-        publicOrigin: () => config.publicOrigin(String(auth.options.baseURL)),
-        onDomainReady: (actor, organizationId, input) => domainSetup.registerFromProvider(actor, organizationId, input),
+      providerSetup: new ProviderSetupService(authz, providers, {
+        cloudflareFetch,
+        publicOrigin: () => config.publicOrigin(env.BETTER_AUTH_URL),
       }),
-      storage,
     }
   } catch (error) {
     await connection.close()

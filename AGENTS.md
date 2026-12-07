@@ -68,10 +68,12 @@ Keep separate `InboundProvider` and `OutboundProvider` adapter interfaces; a pro
 
 ### 3.3 First-Run Setup Wizard & Configuration Precedence
 
-- **Precedence:** Environment variables always override WebUI-stored settings and lock the corresponding fields in the UI.
-- **Auto-Detection:** Automatically detect configured environment variables on startup. If all required backend provider settings are already provided through environment variables, skip the corresponding setup steps.
+- **Mail providers are WebUI-only:** Because an organization can connect several providers, mail provider credentials (Cloudflare, Resend, Amazon SES) are never read from environment variables. They are created, tested and managed only in the WebUI (setup wizard or Providers page).
+- **Application settings are WebUI-only:** AI models (embedding, reranker), sign-up policy, the webhook public URL and other application settings are configured only in the WebUI. Environment variables are limited to core infrastructure: `DATABASE_URL`, `BETTER_AUTH_SECRET` (the single application secret; credential encryption keys are derived from it), `BETTER_AUTH_URL`, `PORT` and `S3_*`. Do not add new environment variables without a strong reason.
 - **Validation & Persistence:** Allow live connection testing before saving WebUI configurations. Encrypt WebUI-managed credentials at rest.
-- **Bootstrap:** Always run database migrations and perform secure initial administrator bootstrap, regardless of whether the wizard is skipped.
+- **Bootstrap:** Always run database migrations on startup. The initial administrator account is created in the WebUI on first run (protected by a one-time setup token printed to the server log), never from environment variables.
+- **Processes:** One image, one entry point. By default a single container runs both the web server and the background worker; the worker can be split into separate, horizontally scalable containers.
+- **System notifications:** Invitations, password resets and operational alerts are delivered as in-app notifications. Do not require a system sender address.
 - **Guided Setup:** Provide detailed, step-by-step setup tutorials for every supported third-party integration.
 
 For third-party integrations, guide users through the actual configuration process:

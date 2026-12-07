@@ -11,7 +11,7 @@
   "scripts": {
     "dev": "bun run --parallel dev:web dev:worker",
     "dev:web": "bun run --filter @openagentinbox/web dev",
-    "dev:worker": "bun run --filter @openagentinbox/worker dev",
+    "dev:worker": "bun --watch apps/web/src/main.ts worker",
     "build": "bun run --filter @openagentinbox/web build",
     "typecheck": "bun run --filter '@openagentinbox/*' typecheck",
     "test": "bun test",

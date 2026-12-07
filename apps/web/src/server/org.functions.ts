@@ -1,9 +1,9 @@
-import { createInvitationSchema, createOrganizationSchema, organizationInvitationToken, sendSystemMail, updateOrganizationSchema } from '@openagentinbox/core'
-import { createI18n, resolveLocale } from '@openagentinbox/i18n'
-import { ForbiddenError, NotFoundError, orgRoleSchema } from '@openagentinbox/shared'
+import { createInvitationSchema, createOrganizationSchema, InvitationConflictError, organizationInvitationToken, updateOrganizationSchema } from '@openagentinbox/core'
+import { AppError, ForbiddenError, NotFoundError, orgRoleSchema, type ErrorCode } from '@openagentinbox/shared'
 import { createServerFn } from '@tanstack/react-start'
 import { getRequest, setResponseHeader } from '@tanstack/react-start/server'
 import { z } from 'zod'
+import type { Auth } from '../lib/auth'
 import { getWebRuntime } from '../lib/runtime.server'
 import { requireWebSession } from './session.server'
 
@@ -12,23 +12,16 @@ const organizationInput = z.strictObject({ organizationId: id })
 const memberInput = organizationInput.extend({ memberId: id })
 const invitationInput = z.strictObject({ invitationId: id })
 const invitationTokenInput = z.strictObject({ token: z.string().min(1).max(172) })
+const createInvitationInput = organizationInput.extend({ invitation: createInvitationSchema })
 
-async function deliverInvitation(services: Awaited<ReturnType<typeof requireWebSession>>, organizationId: string, invitationId: string) {
-  const { actor, organizations, auth, request, providers } = services
-  const target = await organizations.invitationForDelivery(actor, organizationId, invitationId)
+type CreateInvitationResult =
+  | { ok: true; url: string }
+  | { ok: false; code: InvitationConflictError['reason'] | 'invalid_email' | ErrorCode }
+
+function invitationLink(auth: Auth, invitationId: string) {
   const url = new URL('/invite', auth.options.baseURL as string)
-  url.hash = organizationInvitationToken(target.id, auth.options.secret!)
-  const i18n = createI18n(resolveLocale({
-    profileLocale: target.locale,
-    cookieHeader: request.headers.get('cookie') ?? undefined,
-    acceptLanguage: request.headers.get('accept-language') ?? undefined,
-  }))
-  const organization = target.organizationName
-  return sendSystemMail(providers, {
-    to: target.email, idempotencyKey: invitationId,
-    subject: i18n.t('invitation.emailSubject', { organization }),
-    text: i18n.t('invitation.emailBody', { organization, url: url.href }),
-  })
+  url.hash = organizationInvitationToken(invitationId, auth.options.secret!)
+  return url.href
 }
 
 export const createOrganization = createServerFn({ method: 'POST' })
@@ -90,19 +83,41 @@ export const listOrganizationInvitations = createServerFn()
   })
 
 export const createOrganizationInvitation = createServerFn({ method: 'POST' })
-  .validator(organizationInput.extend({ invitation: createInvitationSchema }))
-  .handler(async ({ data }) => {
-    const services = await requireWebSession()
-    const created = await services.organizations.createInvitation(services.actor, data.organizationId, data.invitation)
-    const delivery = await deliverInvitation(services, data.organizationId, created.id)
-    return { delivery }
+  .validator((input: z.input<typeof createInvitationInput>) => createInvitationInput.safeParse(input))
+  .handler(async ({ data }): Promise<CreateInvitationResult> => {
+    try {
+      const { actor, auth, organizations } = await requireWebSession()
+      if (!data.success) {
+        const invalidEmail = data.error.issues.some(({ path }) => path[0] === 'invitation' && path[1] === 'email')
+        return { ok: false, code: invalidEmail ? 'invalid_email' : 'validation_error' }
+      }
+      const created = await organizations.createInvitation(actor, data.data.organizationId, data.data.invitation)
+      return { ok: true, url: invitationLink(auth, created.id) }
+    } catch (error) {
+      if (error instanceof InvitationConflictError) return { ok: false, code: error.reason }
+      return { ok: false, code: error instanceof AppError ? error.code : 'internal_error' }
+    }
   })
 
-export const sendOrganizationInvitation = createServerFn({ method: 'POST' })
+export const getInvitationLink = createServerFn({ method: 'POST' })
   .validator(organizationInput.extend(invitationInput.shape))
   .handler(async ({ data }) => {
-    const services = await requireWebSession()
-    return { delivery: await deliverInvitation(services, data.organizationId, data.invitationId) }
+    const { actor, auth, organizations } = await requireWebSession()
+    const target = await organizations.invitationForManager(actor, data.organizationId, data.invitationId)
+    return invitationLink(auth, target.id)
+  })
+
+export const getInvitedUserLink = createServerFn({ method: 'POST' })
+  .validator(invitationInput)
+  .handler(async ({ data }) => {
+    const { actor, auth, organizations } = await requireWebSession()
+    try {
+      const target = await organizations.invitationForRecipient(actor, data.invitationId)
+      return invitationLink(auth, target.id)
+    } catch (error) {
+      if (error instanceof NotFoundError) return null
+      throw error
+    }
   })
 
 export const revokeOrganizationInvitation = createServerFn({ method: 'POST' })

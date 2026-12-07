@@ -1,5 +1,5 @@
 import type { Readable } from "node:stream";
-import type { DeliveryStatus, InboundProviderCapabilities, OutboundProviderCapabilities, providerDriverSchema } from "@openagentinbox/shared";
+import type { DeliveryStatus, providerDriverSchema } from "@openagentinbox/shared";
 
 export type ProviderDriver = keyof typeof providerDriverSchema.enum;
 export type ProviderFields = Readonly<Record<string, string | undefined>>;
@@ -54,16 +54,11 @@ export type OutboundSubmission = {
 };
 
 export interface InboundProvider {
-  readonly driver: ProviderDriver;
-  readonly capabilities: InboundProviderCapabilities;
   testConnection(): Promise<void>;
   handleWebhook(request: Request): Promise<WebhookResult>;
 }
 
 export interface OutboundProvider {
-  readonly driver: ProviderDriver;
-  readonly capabilities: OutboundProviderCapabilities;
   testConnection(): Promise<void>;
   send(message: OutboundMessage): Promise<OutboundSubmission>;
-  handleWebhook?(request: Request): Promise<WebhookResult>;
 }

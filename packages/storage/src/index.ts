@@ -4,8 +4,7 @@ import {
   PutObjectCommand, S3Client, S3ServiceException, type BucketLocationConstraint,
 } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
-import { NotFoundError } from "@openagentinbox/shared";
-import { infrastructureEnvSchema } from "@openagentinbox/shared/infrastructure";
+import { NotFoundError, type ServerEnv } from "@openagentinbox/shared";
 
 export type AttachmentBody = Readable | ReadableStream<Uint8Array>;
 export const INBOUND_STAGING_PREFIX = "incoming/";
@@ -46,7 +45,7 @@ export interface AttachmentStorage {
   checkReady(): Promise<void>;
 }
 
-const storageEnvSchema = infrastructureEnvSchema.omit({ DATABASE_URL: true });
+type StorageSettings = Pick<ServerEnv, Extract<keyof ServerEnv, `S3_${string}`>>;
 
 async function* readChunks(body: AttachmentBody): AsyncGenerator<Uint8Array> {
   if (body instanceof Readable) {
@@ -79,19 +78,13 @@ export class S3AttachmentStorage implements AttachmentStorage {
   readonly #bucket: string;
   readonly #region: string;
 
-  constructor(env: NodeJS.ProcessEnv = process.env, private readonly downloadIdleMs = 30_000) {
-    const parsed = storageEnvSchema.safeParse(env);
-    if (!parsed.success) {
-      const fields = parsed.error.issues.map(({ path }) => path.join("."));
-      throw new Error(`Invalid object storage environment: ${fields.join(", ")}`);
-    }
-    const settings = parsed.data;
+  constructor(settings: StorageSettings, private readonly downloadIdleMs = 30_000) {
     this.#bucket = settings.S3_BUCKET;
     this.#region = settings.S3_REGION;
     this.#client = new S3Client({
       endpoint: settings.S3_ENDPOINT,
       region: settings.S3_REGION,
-      forcePathStyle: settings.S3_FORCE_PATH_STYLE === "true",
+      forcePathStyle: settings.S3_FORCE_PATH_STYLE,
       credentials: { accessKeyId: settings.S3_ACCESS_KEY_ID, secretAccessKey: settings.S3_SECRET_ACCESS_KEY },
       // Keep optional checksum negotiation compatible with S3-compatible endpoints.
       requestChecksumCalculation: "WHEN_REQUIRED",
@@ -289,16 +282,18 @@ export class S3AttachmentStorage implements AttachmentStorage {
         ...(this.#region === "us-east-1" ? {} : {
           CreateBucketConfiguration: { LocationConstraint: this.#region as BucketLocationConstraint },
         }),
-      }));
+      }), { abortSignal: AbortSignal.timeout(4000) });
     } catch (error) {
-      if (!(error instanceof S3ServiceException) || error.name !== "BucketAlreadyOwnedByYou") throw error;
+      if (!(error instanceof S3ServiceException) ||
+          (error.$metadata.httpStatusCode !== 403 && error.$metadata.httpStatusCode !== 409 &&
+           error.name !== "BucketAlreadyOwnedByYou")) throw error;
     }
     await this.checkReady();
   }
 }
 
-export function createAttachmentStorage(env: NodeJS.ProcessEnv = process.env): S3AttachmentStorage {
-  return new S3AttachmentStorage(env);
+export function createAttachmentStorage(settings: StorageSettings): S3AttachmentStorage {
+  return new S3AttachmentStorage(settings);
 }
 
 export class MemoryStreamingStorage implements AttachmentStorage {

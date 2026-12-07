@@ -1,24 +1,22 @@
+import type { MailProviderDriver } from '@openagentinbox/shared'
+import type { SetupStepResult } from '@openagentinbox/core'
+import { Link } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  AlertTriangle,
   ArrowRight,
   Check,
   CheckCircle2,
-  ChevronDown,
-  CircleDashed,
   ExternalLink,
   Globe,
   KeyRound,
   Loader2,
   MailPlus,
-  RefreshCw,
   XCircle,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ProviderBrandIcon } from '@/components/brand-icons'
 import { CopyButton } from '@/components/copy-button'
-import { ProviderFieldSection } from '@/components/provider-fields'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -34,39 +32,26 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/lib/workspace'
 import {
-  checkMxRecord,
-  getAwsDomain,
   getProviderSetupEnvironment,
   inspectAwsAccount,
-  listCloudflareZones,
-  planCloudflareSetup,
   runAwsSetup,
   runCloudflareSetup,
 } from '@/server/providers.functions'
 import { systemSettingsQuery } from '@/lib/system-settings'
 import { updateSystemSettings } from '@/server/system-settings.functions'
 
-type SetupChoice = 'cloudflare' | 'ses' | 'resend'
-type StepResult = { id: string; status: 'done' | 'warning' | 'failed' | 'skipped'; message?: string }
-type DnsHint = { type: string; name: string; value: string; priority?: number }
-
-const STEP_IDS = ['connection', 'worker', 'routing', 'rule', 'sending', 'events', 'storage', 'subscription', 'receiptRule', 'domain'] as const
-type StepId = (typeof STEP_IDS)[number]
-
 export function errorText(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback
 }
 
-function useSetupEnvironment(enabled: boolean) {
+function useSetupEnvironment() {
   const { organizationId } = useWorkspace()
   return useQuery({
     queryKey: ['provider-setup-environment', organizationId],
-    enabled: enabled && Boolean(organizationId),
+    enabled: Boolean(organizationId),
     queryFn: () => getProviderSetupEnvironment({ data: { organizationId: organizationId! } }),
   })
 }
@@ -117,13 +102,12 @@ export function NumberedStep({ n, children }: { n: number; children: ReactNode }
   )
 }
 
-function StepResults({ steps }: { steps: StepResult[] }) {
+function StepResults({ steps }: { steps: SetupStepResult[] }) {
   const { t } = useTranslation()
   return (
     <ul className="divide-y divide-border/70 rounded-xl border border-border/80">
       {steps.map((step, index) => {
-        const id = (STEP_IDS as readonly string[]).includes(step.id) ? (step.id as StepId) : null
-        const Icon = step.status === 'done' ? CheckCircle2 : step.status === 'failed' ? XCircle : step.status === 'warning' ? AlertTriangle : CircleDashed
+        const Icon = step.status === 'done' ? CheckCircle2 : XCircle
         return (
           <li key={`${step.id}-${index}`} className="flex items-start gap-3 px-4 py-3">
             <Icon
@@ -131,12 +115,10 @@ function StepResults({ steps }: { steps: StepResult[] }) {
                 'mt-0.5 size-4 shrink-0',
                 step.status === 'done' && 'text-success',
                 step.status === 'failed' && 'text-destructive',
-                step.status === 'warning' && 'text-warning',
-                step.status === 'skipped' && 'text-muted-foreground',
               )}
             />
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium">{id ? t(`providerSetup.results.steps.${id}`) : step.id}</p>
+              <p className="text-sm font-medium">{t(`providerSetup.results.steps.${step.id}`)}</p>
               {step.message && <p className="mt-0.5 text-xs text-muted-foreground break-words">{step.message}</p>}
             </div>
             <span className="text-2xs text-muted-foreground shrink-0">{t(`providerSetup.results.${step.status}`)}</span>
@@ -147,75 +129,11 @@ function StepResults({ steps }: { steps: StepResult[] }) {
   )
 }
 
-function DnsRecords({ records }: { records: DnsHint[] }) {
-  const { t } = useTranslation()
-  return (
-    <div className="space-y-2">
-      {records.map((record) => (
-        <div key={`${record.type}-${record.name}-${record.value}`} className="rounded-xl border border-border/80 bg-muted/25 p-3 space-y-2 text-xs">
-          <div className="flex items-center gap-2">
-            <Badge variant="outline" className="font-mono">{record.type}</Badge>
-            {record.priority !== undefined && (
-              <span className="text-muted-foreground">{t('providerSetup.dns.priority')}: <span className="font-mono text-foreground">{record.priority}</span></span>
-            )}
-          </div>
-          <CopyRow label={t('providerSetup.dns.name')} value={record.name} />
-          <CopyRow label={t('providerSetup.dns.value')} value={record.value} />
-        </div>
-      ))}
-    </div>
-  )
-}
-
-export function CopyRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-center gap-2 min-w-0">
-      <span className="w-14 shrink-0 text-muted-foreground">{label}</span>
-      <code className="min-w-0 flex-1 truncate rounded-md bg-card px-2 py-1 font-mono ring-1 ring-border/70" title={value}>{value}</code>
-      <CopyButton value={value} size="icon-sm" variant="ghost" />
-    </div>
-  )
-}
-
-export function OptionCard({
-  selected, onSelect, title, hint, disabled,
-}: { selected: boolean; onSelect: () => void; title: string; hint: string; disabled?: boolean }) {
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={onSelect}
-      aria-pressed={selected}
-      className={cn(
-        'flex w-full items-start gap-3 rounded-xl border p-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50',
-        selected ? 'border-primary/50 bg-accent/60' : 'border-border/80 hover:bg-muted/60 cursor-pointer',
-      )}
-    >
-      <span className={cn('mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full border', selected ? 'border-primary bg-primary text-primary-foreground' : 'border-input')}>
-        {selected && <Check className="size-2.5" />}
-      </span>
-      <span className="min-w-0">
-        <span className="block text-sm font-medium">{title}</span>
-        <span className="mt-0.5 block text-xs text-muted-foreground leading-relaxed">{hint}</span>
-      </span>
-    </button>
-  )
-}
-
 /** Blocks vendor setup until the server has an address the internet can reach, and lets admins fix it in place. */
-export function PublicAddressGate({ children }: { children: ReactNode }) {
+function PublicAddressGate({ children }: { children: ReactNode }) {
   const { t } = useTranslation()
   const { isPlatformAdmin } = useWorkspace()
-  const queryClient = useQueryClient()
-  const environment = useSetupEnvironment(true)
-  const [value, setValue] = useState('')
-  const save = useMutation({
-    mutationFn: (publicUrl: string) => updateSystemSettings({ data: { publicUrl } }),
-    onSuccess: (next) => {
-      queryClient.setQueryData(systemSettingsQuery.queryKey, next)
-      return queryClient.invalidateQueries({ queryKey: ['provider-setup-environment'] })
-    },
-  })
+  const environment = useSetupEnvironment()
 
   if (environment.isLoading) {
     return (
@@ -225,8 +143,9 @@ export function PublicAddressGate({ children }: { children: ReactNode }) {
       </div>
     )
   }
+  if (!environment.data) return <p role="alert">{errorText(environment.error, t('common.unexpectedError'))}</p>
   const env = environment.data
-  if (!env?.publicOriginProblem) return <>{children}</>
+  if (!env.publicOriginProblem) return <>{children}</>
 
   return (
     <div className="space-y-4">
@@ -240,30 +159,7 @@ export function PublicAddressGate({ children }: { children: ReactNode }) {
         </AlertDescription>
       </Alert>
       {isPlatformAdmin ? (
-        <form
-          className="space-y-2"
-          onSubmit={(event) => {
-            event.preventDefault()
-            save.mutate(value)
-          }}
-        >
-          <Label htmlFor="setup-public-url">{t('providerSetup.publicAddress.label')}</Label>
-          <div className="flex gap-2">
-            <Input
-              id="setup-public-url"
-              value={value}
-              onChange={(event) => setValue(event.target.value)}
-              placeholder={t('providerSetup.publicAddress.placeholder')}
-              inputMode="url"
-              autoFocus
-            />
-            <Button type="submit" disabled={!value.trim() || save.isPending}>
-              {save.isPending ? <Loader2 className="size-3.5 animate-spin" /> : null}
-              <span>{t('providerSetup.publicAddress.save')}</span>
-            </Button>
-          </div>
-          {save.isError && <p className="text-xs text-destructive">{errorText(save.error, t('common.unexpectedError'))}</p>}
-        </form>
+        <PublicAddressSetting required />
       ) : (
         <p className="text-xs text-muted-foreground">{t('providerSetup.publicAddress.askAdmin')}</p>
       )}
@@ -272,13 +168,12 @@ export function PublicAddressGate({ children }: { children: ReactNode }) {
 }
 
 /** Settings row for the public address vendors use to deliver mail and events. */
-export function PublicAddressSetting() {
+export function PublicAddressSetting({ required = false }: { required?: boolean } = {}) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const settings = useQuery(systemSettingsQuery)
   const [value, setValue] = useState<string | null>(null)
   const current = settings.data?.publicUrl ?? ''
-  const locked = settings.data?.publicUrlLocked ?? false
   const draft = value ?? current
   const save = useMutation({
     mutationFn: (publicUrl: string) => updateSystemSettings({ data: { publicUrl: publicUrl.trim() || null } }),
@@ -294,27 +189,25 @@ export function PublicAddressSetting() {
       className="space-y-2"
       onSubmit={(event) => {
         event.preventDefault()
-        save.mutate(draft)
+        if (!required || draft.trim()) save.mutate(draft)
       }}
     >
+      {required && <Label htmlFor="public-address">{t('providerSetup.publicAddress.label')}</Label>}
       <div className="flex flex-col gap-2 sm:flex-row">
         <Input
           id="public-address"
-          aria-describedby="public-address-description"
+          aria-describedby={required ? undefined : "public-address-description"}
+          required={required}
           value={draft}
-          disabled={locked}
           onChange={(event) => setValue(event.target.value)}
           placeholder={t('providerSetup.publicAddress.placeholder')}
           inputMode="url"
         />
-        {!locked && (
-          <Button type="submit" variant="outline" disabled={save.isPending || draft === current}>
-            {save.isPending ? <Loader2 className="size-3.5 animate-spin" /> : null}
-            <span>{t('providerSetup.publicAddress.save')}</span>
-          </Button>
-        )}
+        <Button type="submit" variant="outline" disabled={save.isPending || draft === current || (required && !draft.trim())}>
+          {save.isPending ? <Loader2 className="size-3.5 animate-spin" /> : null}
+          <span>{t('providerSetup.publicAddress.save')}</span>
+        </Button>
       </div>
-      {locked && <p className="text-xs text-muted-foreground">{t('providerSetup.publicAddress.locked')}</p>}
       {save.isSuccess && value === null && <p className="text-xs text-success">{t('providerSetup.publicAddress.saved')}</p>}
       {save.isError && <p className="text-xs text-destructive">{errorText(save.error, t('common.unexpectedError'))}</p>}
     </form>
@@ -325,9 +218,13 @@ export function PublicAddressSetting() {
 // Chooser
 // ---------------------------------------------------------------------------
 
-export function ProviderChooserGrid({ onChoose }: { onChoose: (choice: SetupChoice) => void }) {
+export function ProviderChooserGrid({ onChoose, disabled, showAutomatic = true }: {
+  onChoose: (choice: MailProviderDriver) => void
+  disabled?: boolean
+  showAutomatic?: boolean
+}) {
   const { t } = useTranslation()
-  const options: { id: SetupChoice; automatic?: boolean; recommended?: boolean }[] = [
+  const options: { id: MailProviderDriver; automatic?: boolean; recommended?: boolean }[] = [
     { id: 'cloudflare', automatic: true, recommended: true },
     { id: 'resend' },
     { id: 'ses', automatic: true },
@@ -339,13 +236,14 @@ export function ProviderChooserGrid({ onChoose }: { onChoose: (choice: SetupChoi
           key={option.id}
           type="button"
           onClick={() => onChoose(option.id)}
-          className="group flex flex-col items-start gap-3 rounded-2xl border border-border/80 bg-card p-4 text-left transition-colors hover:border-primary/40 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 cursor-pointer"
+          disabled={disabled}
+          className="group flex flex-col items-start gap-3 disabled:opacity-50 rounded-2xl border border-border/80 bg-card p-4 text-left transition-colors hover:border-primary/40 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 cursor-pointer"
         >
           <div className="flex w-full items-start justify-between gap-2">
             <ProviderBrandIcon driver={option.id} size="lg" />
             <div className="flex flex-wrap justify-end gap-1">
               {option.recommended && <Badge>{t('providerSetup.recommended')}</Badge>}
-              {option.automatic && <Badge variant="success">{t('providerSetup.automatic')}</Badge>}
+              {showAutomatic && option.automatic && <Badge variant="success">{t('providerSetup.automatic')}</Badge>}
             </div>
           </div>
           <div className="space-y-1">
@@ -363,7 +261,7 @@ export function ProviderChooserGrid({ onChoose }: { onChoose: (choice: SetupChoi
 
 export function ProviderChooserDialog({
   open, onOpenChange, onChoose,
-}: { open: boolean; onOpenChange: (open: boolean) => void; onChoose: (choice: SetupChoice) => void }) {
+}: { open: boolean; onOpenChange: (open: boolean) => void; onChoose: (choice: MailProviderDriver) => void }) {
   const { t } = useTranslation()
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -380,749 +278,130 @@ export function ProviderChooserDialog({
   )
 }
 
-// ---------------------------------------------------------------------------
-// Cloudflare
-// ---------------------------------------------------------------------------
 
-type CloudflareZone = { id: string; name: string; accountId: string; accountName: string }
-type CloudflarePlan = Awaited<ReturnType<typeof planCloudflareSetup>>
-type CloudflareRun = Awaited<ReturnType<typeof runCloudflareSetup>>
+type AutomaticDriver = Exclude<MailProviderDriver, 'resend'>
 
-export function CloudflareSetupDialog({
-  open, onOpenChange, connectionId, onFinished, domain,
-}: { open: boolean; onOpenChange: (open: boolean) => void; connectionId?: string; onFinished: () => void; /** Preselects this domain's zone. */ domain?: string }) {
+export function AccountSetupHelp({ driver }: { driver: AutomaticDriver }) {
   const { t } = useTranslation()
-  const { organizationId } = useWorkspace()
-  const environment = useSetupEnvironment(open)
-  const [step, setStep] = useState(0)
-  const [token, setToken] = useState('')
-  const [zones, setZones] = useState<CloudflareZone[] | null>(null)
-  const [tokenProblem, setTokenProblem] = useState<string | null>(null)
-  const [zoneId, setZoneId] = useState<string | null>(null)
-  const [routing, setRouting] = useState<'all' | 'addresses'>('all')
-  const [enableSending, setEnableSending] = useState(false)
-  const [confirmDns, setConfirmDns] = useState(false)
-  const [confirmCatchAll, setConfirmCatchAll] = useState(false)
-  const [plan, setPlan] = useState<CloudflarePlan | null>(null)
-  const [planError, setPlanError] = useState<string | null>(null)
-  const [result, setResult] = useState<Extract<CloudflareRun, { status: 'completed' | 'partial' }> | null>(null)
-  // Set once a run has saved the connection, so later runs repair it instead of creating another one.
-  const [savedConnectionId, setSavedConnectionId] = useState<string | undefined>(undefined)
-  const lastChecked = useRef('')
-
-  useEffect(() => {
-    if (!open) return
-    setStep(0); setToken(''); setZones(null); setTokenProblem(null); setZoneId(null); setRouting('all')
-    setEnableSending(false); setConfirmDns(false); setConfirmCatchAll(false)
-    setPlan(null); setPlanError(null); setResult(null); setSavedConnectionId(undefined); lastChecked.current = ''
-  }, [open])
-
-  const verify = useMutation({
-    mutationFn: (apiToken: string) => listCloudflareZones({ data: { organizationId: organizationId!, input: { apiToken } } }),
-    onSuccess: (data) => {
-      if (!data.ok) {
-        setZones(null)
-        setTokenProblem(data.problem === 'invalidToken' ? t('providerSetup.cloudflare.invalidToken') : data.message ?? t('common.unexpectedError'))
-        return
-      }
-      setTokenProblem(data.zones.length ? null : t('providerSetup.cloudflare.noZones'))
-      setZones(data.zones)
-      const preferred = domain
-        ? data.zones.filter((candidate) => domain === candidate.name || domain.endsWith(`.${candidate.name}`)).sort((a, b) => b.name.length - a.name.length)[0]
-        : undefined
-      if (preferred) setZoneId(preferred.id)
-      else if (data.zones.length === 1) setZoneId(data.zones[0]!.id)
-    },
-    onError: (error) => setTokenProblem(errorText(error, t('common.unexpectedError'))),
-  })
-
-  // Check the token as soon as it is pasted.
-  useEffect(() => {
-    const value = token.trim()
-    if (value.length < 20 || value === lastChecked.current) return
-    const timer = setTimeout(() => {
-      lastChecked.current = value
-      verify.mutate(value)
-    }, 400)
-    return () => clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token])
-
-  const loadPlan = useMutation({
-    mutationFn: () => planCloudflareSetup({ data: { organizationId: organizationId!, input: { apiToken: token.trim(), zoneId, connectionId: savedConnectionId ?? connectionId } } }),
-    onSuccess: (data) => { setPlan(data); setPlanError(null) },
-    onError: (error) => { setPlan(null); setPlanError(errorText(error, t('common.unexpectedError'))) },
-  })
-
-  const run = useMutation({
-    mutationFn: (input: Record<string, unknown>) => runCloudflareSetup({ data: { organizationId: organizationId!, input } }),
-    onSuccess: (data) => {
-      if (data.status === 'completed' || data.status === 'partial') {
-        setSavedConnectionId(data.connectionId)
-        setResult(data)
-        setStep(3)
-        onFinished()
-      } else {
-        setPlan(data.plan ?? null)
-        setStep(2)
-      }
-    },
-  })
-
-  const zone = zones?.find((candidate) => candidate.id === zoneId) ?? null
-  const labels = [
-    t('providerSetup.cloudflare.steps.token'),
-    t('providerSetup.cloudflare.steps.domain'),
-    t('providerSetup.cloudflare.steps.review'),
-    t('providerSetup.cloudflare.steps.finish'),
-  ]
-  const needsDnsConfirm = Boolean(plan?.requiresDnsConfirmation)
-  const needsCatchAllConfirm = Boolean(plan?.catchAllConflict && routing === 'all')
-  const canStart = Boolean(plan && !plan.missingPermissions.length && (!needsDnsConfirm || confirmDns) && (!needsCatchAllConfirm || confirmCatchAll))
-  const catchAllTarget = plan?.catchAll?.targets.join(', ') || plan?.catchAll?.action || ''
-
-  function start() {
-    run.mutate({
-      apiToken: token.trim(), zoneId, connectionId: savedConnectionId ?? connectionId, routing, enableSending,
-      confirmDnsChanges: confirmDns, replaceCatchAll: confirmCatchAll,
-    })
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent padded={false} className="max-w-2xl">
-        <div className="border-b border-border/70 px-6 py-4 space-y-3">
-          <DialogHeader icon={<ProviderBrandIcon driver="cloudflare" size="md" />}>
-            <DialogTitle>{t('providerSetup.cloudflare.title')}</DialogTitle>
-            <DialogDescription>{t('providerSetup.cloudflare.tokenIntro')}</DialogDescription>
-          </DialogHeader>
-          <Stepper labels={labels} current={step} />
-        </div>
-
-        <DialogBody className="space-y-5">
-          <PublicAddressGate>
-            {step === 0 && (
-              <div className="space-y-5">
-                <p className="text-sm font-semibold">{t('providerSetup.cloudflare.tokenTitle')}</p>
-                <NumberedStep n={1}>
-                  <p>{t('providerSetup.cloudflare.createTokenStep')}</p>
-                  <Button asChild size="sm">
-                    <a href={environment.data?.cloudflareTokenUrl ?? 'https://dash.cloudflare.com/profile/api-tokens'} target="_blank" rel="noreferrer">
-                      <KeyRound className="size-3.5" />
-                      <span>{t('providerSetup.cloudflare.createTokenButton')}</span>
-                      <ExternalLink className="size-3.5 opacity-70" />
-                    </a>
-                  </Button>
-                </NumberedStep>
-                <NumberedStep n={2}>
-                  <p>{t('providerSetup.cloudflare.addPermissionStep')}</p>
-                  <div className="inline-flex items-center gap-2 rounded-lg border border-primary/30 bg-accent/50 px-3 py-1.5 text-xs font-medium">
-                    <span>{t('providerSetup.cloudflare.permissions.emailRoutingRules')}</span>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {t('providerSetup.cloudflare.sendingPermission', { permission: t('providerSetup.cloudflare.permissions.sending') })}
-                  </p>
-                </NumberedStep>
-                <NumberedStep n={3}>
-                  <p>{t('providerSetup.cloudflare.pasteStep')}</p>
-                  <ProviderFieldSection driver="cloudflare" group="account">
-                    <Label htmlFor="cf-token" className="sr-only">{t('providers.fields.apiToken')}</Label>
-                    <Input
-                      id="cf-token"
-                      type="password"
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={token}
-                      onChange={(event) => { setToken(event.target.value); setZones(null); setTokenProblem(null) }}
-                      placeholder={t('providerSetup.cloudflare.tokenPlaceholder')}
-                      className="font-mono"
-                    />
-                    {verify.isPending && (
-                      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <Loader2 className="size-3.5 animate-spin" />
-                        {t('providerSetup.cloudflare.verifying')}
-                      </p>
-                    )}
-                    {!verify.isPending && zones && zones.length > 0 && (
-                      <p className="flex items-center gap-1.5 text-xs text-success">
-                        <CheckCircle2 className="size-3.5" />
-                        {t('providerSetup.cloudflare.verified', { count: zones.length })}
-                      </p>
-                    )}
-                    {!verify.isPending && tokenProblem && <p className="text-xs text-destructive">{tokenProblem}</p>}
-                  </ProviderFieldSection>
-                </NumberedStep>
-              </div>
-            )}
-
-            {step === 1 && zones && (
-              <div className="space-y-5">
-                <div className="space-y-2">
-                  <p className="text-sm font-semibold">{t('providerSetup.cloudflare.domainTitle')}</p>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {zones.map((candidate) => (
-                      <OptionCard
-                        key={candidate.id}
-                        selected={zoneId === candidate.id}
-                        onSelect={() => setZoneId(candidate.id)}
-                        title={candidate.name}
-                        hint={candidate.accountName}
-                      />
-                    ))}
-                  </div>
-                </div>
-                {zone && (
-                  <>
-                    <ProviderFieldSection driver="cloudflare" group="receiving">
-                      <p className="text-sm font-semibold">{t('providerSetup.cloudflare.routingTitle')}</p>
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        <OptionCard
-                          selected={routing === 'all'}
-                          onSelect={() => setRouting('all')}
-                          title={t('providerSetup.cloudflare.routingAll')}
-                          hint={t('providerSetup.cloudflare.routingAllHint', { domain: zone.name })}
-                        />
-                        <OptionCard
-                          selected={routing === 'addresses'}
-                          onSelect={() => setRouting('addresses')}
-                          title={t('providerSetup.cloudflare.routingAddresses')}
-                          hint={t('providerSetup.cloudflare.routingAddressesHint')}
-                        />
-                      </div>
-                    </ProviderFieldSection>
-                    <ProviderFieldSection driver="cloudflare" group="sending">
-                      <div className="flex items-center justify-between gap-3 rounded-xl border border-border/80 bg-muted/25 px-4 py-3">
-                        <div className="space-y-0.5">
-                          <Label htmlFor="cf-sending" className="text-sm font-medium">{t('providerSetup.cloudflare.sendingLabel')}</Label>
-                          <p className="text-xs text-muted-foreground">{t('providerSetup.cloudflare.sendingHint')}</p>
-                        </div>
-                        <Switch id="cf-sending" checked={enableSending} onCheckedChange={setEnableSending} />
-                      </div>
-                    </ProviderFieldSection>
-                  </>
-                )}
-              </div>
-            )}
-
-            {step === 2 && zone && (
-              <div className="space-y-4">
-                {loadPlan.isPending && (
-                  <div className="flex items-center gap-2 py-6 justify-center text-sm text-muted-foreground">
-                    <Loader2 className="size-4 animate-spin" />
-                    <span>{t('providerSetup.checking')}</span>
-                  </div>
-                )}
-                {planError && <Alert variant="destructive"><XCircle /><AlertDescription>{planError}</AlertDescription></Alert>}
-                {plan && !loadPlan.isPending && (
-                  <>
-                    {plan.missingPermissions.length > 0 ? (
-                      <Alert variant="destructive">
-                        <KeyRound />
-                        <AlertTitle>{t('providerSetup.cloudflare.missingTitle')}</AlertTitle>
-                        <AlertDescription className="space-y-2">
-                          <p>{t('providerSetup.cloudflare.missingBody')}</p>
-                          <ul className="list-disc pl-4 font-medium">
-                            {plan.missingPermissions.map((permission) => (
-                              <li key={permission}>{t(`providerSetup.cloudflare.permissions.${permission}`)}</li>
-                            ))}
-                          </ul>
-                          <div className="flex flex-wrap gap-2 pt-1">
-                            <Button size="sm" variant="outline" asChild>
-                              <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noreferrer">
-                                <span>{t('providerSetup.cloudflare.editToken')}</span>
-                                <ExternalLink className="size-3.5 opacity-70" />
-                              </a>
-                            </Button>
-                            <Button size="sm" onClick={() => loadPlan.mutate()}>
-                              <RefreshCw className="size-3.5" />
-                              <span>{t('providerSetup.checkAgain')}</span>
-                            </Button>
-                          </div>
-                        </AlertDescription>
-                      </Alert>
-                    ) : (
-                      <>
-                        <p className="text-sm font-semibold">{t('providerSetup.cloudflare.reviewTitle')}</p>
-                        <ul className="space-y-2 text-sm">
-                          {[
-                            t('providerSetup.cloudflare.reviewWorker'),
-                            plan.routingEnabled
-                              ? t('providerSetup.cloudflare.reviewRoutingReady', { domain: zone.name })
-                              : t('providerSetup.cloudflare.reviewRouting', { domain: zone.name }),
-                            routing === 'all'
-                              ? t('providerSetup.cloudflare.reviewRule', { domain: zone.name })
-                              : t('providerSetup.cloudflare.reviewRuleAddresses', { domain: zone.name }),
-                            ...(enableSending ? [t('providerSetup.cloudflare.reviewSending')] : []),
-                          ].map((line) => (
-                            <li key={line} className="flex items-start gap-2.5">
-                              <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-primary" />
-                              <span>{line}</span>
-                            </li>
-                          ))}
-                        </ul>
-                        {!plan.routingEnabled && plan.requiredRecords.length > 0 && (
-                          <details className="group rounded-xl border border-border/80 px-4 py-3">
-                            <summary className="flex cursor-pointer list-none items-center justify-between text-xs font-medium text-muted-foreground">
-                              {t('providerSetup.cloudflare.recordsToAdd')}
-                              <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" />
-                            </summary>
-                            <div className="mt-3">
-                              <DnsRecords records={plan.requiredRecords.map((record) => ({ type: record.type, name: record.name, value: record.content, priority: record.priority }))} />
-                            </div>
-                          </details>
-                        )}
-                        {plan.conflictingMx.length > 0 && (
-                          <Alert variant="warning">
-                            <AlertTriangle />
-                            <AlertTitle>{t('providerSetup.cloudflare.mxConflictTitle', { domain: zone.name })}</AlertTitle>
-                            <AlertDescription className="space-y-2">
-                              <p>{t('providerSetup.cloudflare.mxConflictBody')}</p>
-                              <ul className="font-mono text-2xs space-y-0.5">
-                                {plan.conflictingMx.map((record) => <li key={record.id ?? record.content}>MX {record.priority ?? ''} {record.content}</li>)}
-                              </ul>
-                            </AlertDescription>
-                          </Alert>
-                        )}
-                        {plan.spfUpdate && (
-                          <Alert variant="info">
-                            <Globe />
-                            <AlertTitle>{t('providerSetup.cloudflare.spfTitle')}</AlertTitle>
-                            <AlertDescription className="space-y-1.5">
-                              <p>{t('providerSetup.cloudflare.spfBody')}</p>
-                              <p className="font-mono text-2xs line-through opacity-70 break-all">{plan.spfUpdate.before.content}</p>
-                              <p className="font-mono text-2xs break-all">{plan.spfUpdate.after}</p>
-                            </AlertDescription>
-                          </Alert>
-                        )}
-                        {needsDnsConfirm && (
-                          <label className="flex items-center gap-2.5 text-sm cursor-pointer">
-                            <Checkbox checked={confirmDns} onCheckedChange={(value) => setConfirmDns(value === true)} />
-                            <span>{t('providerSetup.cloudflare.confirmReplace')}</span>
-                          </label>
-                        )}
-                        {needsCatchAllConfirm && (
-                          <Alert variant="warning">
-                            <AlertTriangle />
-                            <AlertTitle>{t('providerSetup.cloudflare.catchAllTitle')}</AlertTitle>
-                            <AlertDescription className="space-y-2">
-                              <p>{t('providerSetup.cloudflare.catchAllBody', { target: catchAllTarget })}</p>
-                              <p>{t('providerSetup.cloudflare.catchAllHint')}</p>
-                              <label className="flex items-center gap-2.5 cursor-pointer pt-1">
-                                <Checkbox checked={confirmCatchAll} onCheckedChange={(value) => setConfirmCatchAll(value === true)} />
-                                <span>{t('providerSetup.cloudflare.confirmReplace')}</span>
-                              </label>
-                            </AlertDescription>
-                          </Alert>
-                        )}
-                      </>
-                    )}
-                  </>
-                )}
-                {run.isError && <Alert variant="destructive"><XCircle /><AlertDescription>{errorText(run.error, t('common.unexpectedError'))}</AlertDescription></Alert>}
-              </div>
-            )}
-
-            {step === 3 && result && (
-              <div className="space-y-4">
-                {result.status === 'completed' ? (
-                  <Alert variant="success">
-                    <CheckCircle2 />
-                    <AlertTitle>{t('providerSetup.results.successTitle')}</AlertTitle>
-                    <AlertDescription>{t('providerSetup.cloudflare.successBody', { domain: result.domain })}</AlertDescription>
-                  </Alert>
-                ) : (
-                  <Alert variant="warning">
-                    <AlertTriangle />
-                    <AlertTitle>{t('providerSetup.results.partialTitle')}</AlertTitle>
-                    <AlertDescription>{t('providerSetup.results.partialHint')}</AlertDescription>
-                  </Alert>
-                )}
-                <StepResults
-                  steps={result.steps.map((item) => item.id === 'routing' && item.status === 'warning'
-                    ? { ...item, message: t('providerSetup.cloudflare.routingStatus', { status: item.message ?? '' }) }
-                    : item)}
-                />
-              </div>
-            )}
-          </PublicAddressGate>
-        </DialogBody>
-
-        <DialogFooter className="border-t border-border/70 bg-muted/35 px-6 py-3.5">
-          <div className="flex w-full flex-wrap items-center justify-between gap-2">
-            {step > 0 && step < 3 ? (
-              <Button variant="ghost" size="sm" onClick={() => setStep(step - 1)} disabled={run.isPending}>
-                {t('providerSetup.back')}
-              </Button>
-            ) : <span />}
-            {step === 0 && (
-              <Button size="sm" disabled={!zones?.length || environment.data?.publicOriginProblem != null} onClick={() => setStep(1)}>
-                <span>{t('providerSetup.next')}</span>
-                <ArrowRight className="size-3.5" />
-              </Button>
-            )}
-            {step === 1 && (
-              <Button size="sm" disabled={!zone} onClick={() => { setStep(2); setConfirmDns(false); setConfirmCatchAll(false); loadPlan.mutate() }}>
-                <span>{t('providerSetup.next')}</span>
-                <ArrowRight className="size-3.5" />
-              </Button>
-            )}
-            {step === 2 && (
-              <Button size="sm" disabled={!canStart || run.isPending || loadPlan.isPending} onClick={start}>
-                {run.isPending ? <Loader2 className="size-3.5 animate-spin" /> : null}
-                <span>{run.isPending ? t('providerSetup.working') : t('providerSetup.cloudflare.start')}</span>
-              </Button>
-            )}
-            {step === 3 && result && (
-              <div className="flex gap-2">
-                {result.status !== 'completed' && (
-                  <Button size="sm" variant="outline" disabled={run.isPending} onClick={start}>
-                    {run.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
-                    <span>{t('providerSetup.retry')}</span>
-                  </Button>
-                )}
-                <Button size="sm" onClick={() => onOpenChange(false)}>{t('providerSetup.done')}</Button>
-              </div>
-            )}
-          </div>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+  const environment = useSetupEnvironment()
+  return driver === 'cloudflare' ? (
+    <div className="space-y-2 text-xs">
+      <p>{t('providerSetup.cloudflare.createTokenStep')}</p>
+      <Button asChild size="sm" variant="outline">
+        <a href={environment.data?.cloudflareTokenUrl ?? 'https://dash.cloudflare.com/profile/api-tokens'} target="_blank" rel="noreferrer">
+          <KeyRound className="size-3.5" />{t('providerSetup.cloudflare.createTokenButton')}
+        </a>
+      </Button>
+      <p>{t('providerSetup.cloudflare.addPermissionStep')} {t('providerSetup.cloudflare.permissions.emailRoutingRules')}</p>
+      <p>{t('providerSetup.cloudflare.sendingPermission', { permission: t('providerSetup.cloudflare.permissions.sending') })}</p>
+    </div>
+  ) : (
+    <div className="space-y-2 text-xs">
+      <p>{t('providerSetup.ses.createKeyStep')}</p>
+      <Button asChild size="sm" variant="outline">
+        <a href="https://console.aws.amazon.com/iam/" target="_blank" rel="noreferrer">
+          {t('providerSetup.ses.openIam')}<ExternalLink className="size-3.5" />
+        </a>
+      </Button>
+      {environment.data && (
+        <details>
+          <summary className="cursor-pointer">{t('providerSetup.ses.policyToggle')}</summary>
+          <p className="my-2">{t('providerSetup.ses.policyHint')}</p>
+          <pre className="max-h-56 overflow-auto rounded border p-2">{environment.data.sesPolicy}</pre>
+          <CopyButton value={environment.data.sesPolicy} />
+        </details>
+      )}
+    </div>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Amazon SES
-// ---------------------------------------------------------------------------
-
-type AwsAccount = Extract<Awaited<ReturnType<typeof inspectAwsAccount>>, { ok: true }>
-type AwsDomain = Awaited<ReturnType<typeof getAwsDomain>>
-type AwsRun = Awaited<ReturnType<typeof runAwsSetup>>
-
-export function SesSetupDialog({
-  open, onOpenChange, onFinished, domain: presetDomain,
-}: { open: boolean; onOpenChange: (open: boolean) => void; onFinished: () => void; /** Preselects or pre-fills this domain. */ domain?: string }) {
+export function AccountSetupDialog({ provider, onClose, onFinished }: {
+  provider: { id: string; driver: AutomaticDriver; region?: string }
+  onClose: () => void
+  onFinished: () => void
+}) {
   const { t } = useTranslation()
   const { organizationId } = useWorkspace()
-  const environment = useSetupEnvironment(open)
-  const regions = environment.data?.sesReceivingRegions ?? ['us-east-1']
-  const [step, setStep] = useState(0)
-  const [region, setRegion] = useState('us-east-1')
-  const [accessKeyId, setAccessKeyId] = useState('')
-  const [secretAccessKey, setSecretAccessKey] = useState('')
-  const [sessionToken, setSessionToken] = useState('')
-  const [account, setAccount] = useState<AwsAccount | null>(null)
-  const [accountProblem, setAccountProblem] = useState<string | null>(null)
-  const [domain, setDomain] = useState<string | null>(null)
-  const [newDomain, setNewDomain] = useState('')
-  const [identity, setIdentity] = useState<AwsDomain | null>(null)
+  const { id: connectionId, driver, region = '' } = provider
   const [sending, setSending] = useState(true)
   const [receiving, setReceiving] = useState(true)
-  const [showPolicy, setShowPolicy] = useState(false)
-  const [result, setResult] = useState<Extract<AwsRun, { status: 'completed' | 'partial' }> | null>(null)
-  const [mxLive, setMxLive] = useState<boolean | null>(null)
-
-  useEffect(() => {
-    if (!open) return
-    setStep(0); setAccount(null); setAccountProblem(null); setDomain(null); setNewDomain(''); setIdentity(null)
-    setSending(true); setReceiving(true); setShowPolicy(false); setResult(null); setMxLive(null)
-    setAccessKeyId(''); setSecretAccessKey(''); setSessionToken('')
-  }, [open])
-
-  const credentials = useMemo(() => ({
-    region, accessKeyId: accessKeyId.trim(), secretAccessKey: secretAccessKey.trim(), sessionToken: sessionToken.trim() || undefined,
-  }), [region, accessKeyId, secretAccessKey, sessionToken])
-
-  const connect = useMutation({
-    mutationFn: () => inspectAwsAccount({ data: { organizationId: organizationId!, input: { credentials } } }),
-    onSuccess: (data) => {
-      if (!data.ok) {
-        setAccount(null)
-        setAccountProblem(data.problem === 'invalidKeys' ? t('providerSetup.ses.invalidKeys')
-          : data.problem === 'accessDenied' ? t('providerSetup.ses.accessDenied') : data.message ?? t('common.unexpectedError'))
-        if (data.problem === 'accessDenied') setShowPolicy(true)
-        return
-      }
-      setAccountProblem(null)
-      setAccount(data)
-      setReceiving(data.receivingSupported)
-      const verified = data.domains.filter((item) => item.verified)
-      if (presetDomain && data.domains.some((item) => item.domain === presetDomain)) setDomain(presetDomain)
-      else if (presetDomain) setNewDomain(presetDomain)
-      else if (verified.length === 1) setDomain(verified[0]!.domain)
-      setStep(1)
-    },
-    onError: (error) => setAccountProblem(errorText(error, t('common.unexpectedError'))),
+  const account = useQuery({
+    queryKey: ['ses-setup-account', organizationId, connectionId],
+    enabled: driver === 'ses',
+    queryFn: () => inspectAwsAccount({ data: { organizationId: organizationId!, input: { connectionId } } }),
   })
-
-  const loadDomain = useMutation({
-    mutationFn: (input: { domain: string; create: boolean }) => getAwsDomain({ data: { organizationId: organizationId!, input: { credentials, ...input } } }),
-    onSuccess: (data) => {
-      setIdentity(data)
-      setDomain(data.domain)
-      if (data.verified && account) {
-        setAccount({ ...account, domains: [...account.domains.filter((item) => item.domain !== data.domain), { domain: data.domain, verified: true, status: data.status }] })
-      }
-    },
-  })
-
+  const inspected = account.data?.ok ? account.data : null
+  const canReceive = Boolean(inspected?.receivingSupported)
   const run = useMutation({
-    mutationFn: () => runAwsSetup({ data: { organizationId: organizationId!, input: { credentials, domain, sending, receiving } } }),
-    onSuccess: (data) => {
-      if (data.status === 'needsVerification') {
-        setStep(1)
-        loadDomain.mutate({ domain: data.domain, create: false })
-        return
-      }
-      setResult(data)
-      setMxLive(data.mxLive ?? null)
-      setStep(3)
-      onFinished()
-    },
+    mutationFn: async () => driver === 'ses'
+      ? runAwsSetup({ data: { organizationId: organizationId!, input: { connectionId, sending, receiving: receiving && canReceive } } })
+      : runCloudflareSetup({ data: { organizationId: organizationId!, input: { connectionId } } }),
+    onSuccess: onFinished,
   })
-
-  const mxCheck = useMutation({
-    mutationFn: () => checkMxRecord({ data: { organizationId: organizationId!, input: { domain: result!.domain, expected: result!.mx!.value } } }),
-    onSuccess: (data) => setMxLive(data.live),
-  })
-
-  const selected = account?.domains.find((item) => item.domain === domain) ?? null
-  const domainVerified = Boolean(selected?.verified || (identity?.domain === domain && identity.verified))
-  const labels = [
-    t('providerSetup.ses.steps.keys'), t('providerSetup.ses.steps.domain'), t('providerSetup.ses.steps.options'), t('providerSetup.ses.steps.finish'),
-  ]
-
+  const result = run.data
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent padded={false} className="max-w-2xl">
-        <div className="border-b border-border/70 px-6 py-4 space-y-3">
-          <DialogHeader icon={<ProviderBrandIcon driver="ses" size="md" />}>
-            <DialogTitle>{t('providerSetup.ses.title')}</DialogTitle>
-            <DialogDescription>{t('providerSetup.ses.keysIntro')}</DialogDescription>
-          </DialogHeader>
-          <Stepper labels={labels} current={step} />
-        </div>
-
-        <DialogBody className="space-y-5">
+    <Dialog open onOpenChange={(open) => { if (!open && !run.isPending) onClose() }}>
+      <DialogContent padded={false} className="max-w-xl">
+        <DialogHeader className="border-b px-6 py-4" icon={<ProviderBrandIcon driver={driver} />}>
+          <DialogTitle>{t(`providerSetup.${driver}.title`)}</DialogTitle>
+          <DialogDescription>{t(`providerSetup.options.${driver}.description`)}</DialogDescription>
+        </DialogHeader>
+        <DialogBody>
           <PublicAddressGate>
-            {step === 0 && (
-              <form
-                id="ses-connect"
-                className="space-y-5"
-                onSubmit={(event) => { event.preventDefault(); connect.mutate() }}
-              >
-                <p className="text-sm font-semibold">{t('providerSetup.ses.keysTitle')}</p>
-                <NumberedStep n={1}>
-                  <p>{t('providerSetup.ses.createKeyStep')}</p>
-                  <div className="flex flex-wrap gap-2">
-                    <Button asChild size="sm" variant="outline">
-                      <a href="https://console.aws.amazon.com/iam/" target="_blank" rel="noreferrer">
-                        <span>{t('providerSetup.ses.openIam')}</span>
-                        <ExternalLink className="size-3.5 opacity-70" />
-                      </a>
-                    </Button>
-                    <Button type="button" size="sm" variant="ghost" onClick={() => setShowPolicy(!showPolicy)} aria-expanded={showPolicy}>
-                      <span>{t('providerSetup.ses.policyToggle')}</span>
-                      <ChevronDown className={cn('size-3.5 transition-transform', showPolicy && 'rotate-180')} />
-                    </Button>
-                  </div>
-                  {showPolicy && environment.data && (
-                    <div className="space-y-2">
-                      <p className="text-xs text-muted-foreground">{t('providerSetup.ses.policyHint')}</p>
-                      <pre className="max-h-56 overflow-auto rounded-xl border code-surface p-3 text-2xs font-mono">{environment.data.sesPolicy}</pre>
-                      <div className="flex justify-end"><CopyButton value={environment.data.sesPolicy} /></div>
-                    </div>
+            <div className="space-y-4">
+              {!result && driver === 'cloudflare' && <p>{t('providerSetup.cloudflare.reviewWorker')}</p>}
+              {!result && driver === 'ses' && (
+                <>
+                  {account.isPending && <p>{t('providerSetup.checking')}</p>}
+                  {account.isError && <p role="alert">{errorText(account.error, t('common.unexpectedError'))}</p>}
+                  {account.data && !account.data.ok && (
+                    <p role="alert">{account.data.problem === 'vendor' ? account.data.message
+                      : t(`providerSetup.ses.${account.data.problem}`)}</p>
                   )}
-                </NumberedStep>
-                <NumberedStep n={2}>
-                  <ProviderFieldSection driver="ses" group="account">
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div className="space-y-1.5 sm:col-span-2">
-                        <Label htmlFor="ses-region">{t('providerSetup.ses.region')}</Label>
-                        <Select value={region} onValueChange={setRegion}>
-                          <SelectTrigger id="ses-region"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            {regions.map((code) => <SelectItem key={code} value={code}>{code}</SelectItem>)}
-                          </SelectContent>
-                        </Select>
-                        <p className="text-xs text-muted-foreground">{t('providerSetup.ses.regionHint')}</p>
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label htmlFor="ses-key-id">{t('providerSetup.ses.accessKeyId')}</Label>
-                        <Input id="ses-key-id" value={accessKeyId} onChange={(event) => setAccessKeyId(event.target.value)} autoComplete="off" spellCheck={false} className="font-mono" placeholder="AKIA…" />
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label htmlFor="ses-secret">{t('providerSetup.ses.secretAccessKey')}</Label>
-                        <Input id="ses-secret" type="password" value={secretAccessKey} onChange={(event) => setSecretAccessKey(event.target.value)} autoComplete="off" spellCheck={false} className="font-mono" />
-                      </div>
-                      <div className="space-y-1.5 sm:col-span-2">
-                        <Label htmlFor="ses-session-token" className="flex flex-wrap items-center gap-1.5">
-                          {t('providers.fields.sessionToken')}
-                          <span className="text-muted-foreground">{t('common.optional')}</span>
-                        </Label>
-                        <Input id="ses-session-token" type="password" value={sessionToken} onChange={(event) => setSessionToken(event.target.value)} autoComplete="off" spellCheck={false} className="font-mono" />
-                      </div>
-                    </div>
-                  </ProviderFieldSection>
-                  {accountProblem && <p className="text-xs text-destructive">{accountProblem}</p>}
-                </NumberedStep>
-              </form>
-            )}
-
-            {step === 1 && account && (
-              <div className="space-y-4">
-                <p className="flex items-center gap-1.5 text-xs text-success"><CheckCircle2 className="size-3.5" />{t('providerSetup.ses.connected')}</p>
-                {!account.productionAccess && <Alert variant="info"><AlertTriangle /><AlertDescription>{t('providerSetup.ses.sandbox')}</AlertDescription></Alert>}
-                {!account.sendingEnabled && <Alert variant="warning"><AlertTriangle /><AlertDescription>{t('providerSetup.ses.sendingDisabled', { region })}</AlertDescription></Alert>}
-                <p className="text-sm font-semibold">{t('providerSetup.ses.domainTitle')}</p>
-                {account.domains.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">{t('providerSetup.ses.noDomains')}</p>
-                ) : (
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {account.domains.map((item) => (
-                      <OptionCard
-                        key={item.domain}
-                        selected={domain === item.domain}
-                        onSelect={() => {
-                          setDomain(item.domain)
-                          setIdentity(null)
-                          if (!item.verified) loadDomain.mutate({ domain: item.domain, create: false })
-                        }}
-                        title={item.domain}
-                        hint={item.verified ? t('providerSetup.ses.verified') : t('providerSetup.ses.pending')}
-                      />
-                    ))}
-                  </div>
-                )}
-                <form
-                  className="space-y-1.5"
-                  onSubmit={(event) => { event.preventDefault(); if (newDomain.trim()) loadDomain.mutate({ domain: newDomain.trim(), create: true }) }}
-                >
-                  <Label htmlFor="ses-new-domain">{t('providerSetup.ses.addDomain')}</Label>
-                  <div className="flex gap-2">
-                    <Input id="ses-new-domain" value={newDomain} onChange={(event) => setNewDomain(event.target.value)} placeholder={t('providerSetup.ses.addDomainPlaceholder')} />
-                    <Button type="submit" variant="outline" disabled={!newDomain.trim() || loadDomain.isPending}>
-                      {loadDomain.isPending ? <Loader2 className="size-3.5 animate-spin" /> : null}
-                      <span>{t('providerSetup.ses.add')}</span>
-                    </Button>
-                  </div>
-                  {loadDomain.isError && <p className="text-xs text-destructive">{errorText(loadDomain.error, t('common.unexpectedError'))}</p>}
-                </form>
-                {identity && identity.domain === domain && !identity.verified && (
-                  <div className="space-y-3 rounded-xl border border-border/80 p-4">
-                    <p className="text-sm font-semibold">{t('providerSetup.ses.dnsTitle')}</p>
-                    <p className="text-xs text-muted-foreground">{t('providerSetup.ses.dnsBody', { domain: identity.domain })}</p>
-                    <DnsRecords records={identity.records} />
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-xs text-muted-foreground">{t('providerSetup.ses.waitingVerification')}</p>
-                      <Button size="sm" variant="outline" disabled={loadDomain.isPending} onClick={() => loadDomain.mutate({ domain: identity.domain, create: false })}>
-                        {loadDomain.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
-                        <span>{t('providerSetup.checkAgain')}</span>
-                      </Button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {step === 2 && account && domain && (
-              <div className="space-y-4">
-                <p className="text-sm font-semibold">{t('providerSetup.ses.optionsTitle')}</p>
-                <ProviderFieldSection driver="ses" group="receiving">
-                  <label className={cn('flex items-start gap-3 rounded-xl border border-border/80 p-3.5', account.receivingSupported ? 'cursor-pointer' : 'opacity-60')}>
-                    <Checkbox className="mt-0.5" disabled={!account.receivingSupported} checked={receiving} onCheckedChange={(value) => setReceiving(value === true)} />
-                    <span>
-                      <span className="block text-sm font-medium">{t('providerSetup.ses.receiveLabel')}</span>
-                      <span className="block text-xs text-muted-foreground">
-                        {account.receivingSupported ? t('providerSetup.ses.receiveHint') : t('providerSetup.ses.receiveUnavailable', { region })}
-                      </span>
-                    </span>
-                  </label>
-                </ProviderFieldSection>
-                <ProviderFieldSection driver="ses" group="sending">
-                  <label className="flex items-start gap-3 rounded-xl border border-border/80 p-3.5 cursor-pointer">
-                    <Checkbox className="mt-0.5" checked={sending} onCheckedChange={(value) => setSending(value === true)} />
-                    <span>
-                      <span className="block text-sm font-medium">{t('providerSetup.ses.sendLabel')}</span>
-                      <span className="block text-xs text-muted-foreground">{t('providerSetup.ses.sendHint')}</span>
-                    </span>
-                  </label>
-                </ProviderFieldSection>
-                {run.isError && <Alert variant="destructive"><XCircle /><AlertDescription>{errorText(run.error, t('common.unexpectedError'))}</AlertDescription></Alert>}
-              </div>
-            )}
-
-            {step === 3 && result && (
-              <div className="space-y-4">
-                {result.status === 'completed' ? (
-                  <Alert variant="success">
-                    <CheckCircle2 />
-                    <AlertTitle>{t('providerSetup.results.successTitle')}</AlertTitle>
-                    {result.steps.some((item) => item.id === 'sending' && item.status === 'done') && (
-                      <AlertDescription>{t('providerSetup.ses.successBody', { domain: result.domain })}</AlertDescription>
-                    )}
+                  {inspected && (
+                    <>
+                      {!inspected.productionAccess && <Alert variant="info"><AlertDescription>{t('providerSetup.ses.sandbox')}</AlertDescription></Alert>}
+                      {!inspected.sendingEnabled && <Alert variant="warning"><AlertDescription>{t('providerSetup.ses.sendingDisabled', { region })}</AlertDescription></Alert>}
+                      <label className="flex items-center gap-2">
+                        <Checkbox checked={canReceive && receiving} disabled={!canReceive} onCheckedChange={(v) => setReceiving(v === true)} />
+                        {t('providerSetup.ses.receiveLabel')}
+                      </label>
+                      <p className="text-xs text-muted-foreground">{canReceive ? t('providerSetup.ses.receiveHint') : t('providerSetup.ses.receiveUnavailable', { region })}</p>
+                      <label className="flex items-center gap-2">
+                        <Checkbox checked={sending} onCheckedChange={(v) => setSending(v === true)} />
+                        {t('providerSetup.ses.sendLabel')}
+                      </label>
+                      <p className="text-xs text-muted-foreground">{t('providerSetup.ses.sendHint')}</p>
+                    </>
+                  )}
+                </>
+              )}
+              {result && (
+                <>
+                  <Alert variant={result.status === 'completed' ? 'success' : 'warning'}>
+                    <AlertTitle>{t(result.status === 'completed' ? 'providerSetup.results.successTitle' : 'providerSetup.results.partialTitle')}</AlertTitle>
+                    {result.status === 'partial' && <AlertDescription>{t('providerSetup.results.partialHint')}</AlertDescription>}
                   </Alert>
-                ) : (
-                  <Alert variant="warning">
-                    <AlertTriangle />
-                    <AlertTitle>{t('providerSetup.results.partialTitle')}</AlertTitle>
-                    <AlertDescription>{t('providerSetup.results.partialHint')}</AlertDescription>
-                  </Alert>
-                )}
-                <StepResults steps={result.steps} />
-                {result.mx && (
-                  <div className="space-y-3 rounded-xl border border-border/80 p-4">
-                    <p className="text-sm font-semibold">{t('providerSetup.ses.mxTitle')}</p>
-                    <p className="text-xs text-muted-foreground">{t('providerSetup.ses.mxBody')}</p>
-                    <DnsRecords records={[result.mx]} />
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className={cn('flex items-center gap-1.5 text-xs', mxLive ? 'text-success' : 'text-muted-foreground')}>
-                        {mxLive ? <CheckCircle2 className="size-3.5" /> : <CircleDashed className="size-3.5" />}
-                        {mxLive ? t('providerSetup.ses.mxLive') : t('providerSetup.ses.mxPending')}
-                      </p>
-                      {!mxLive && (
-                        <Button size="sm" variant="outline" disabled={mxCheck.isPending} onClick={() => mxCheck.mutate()}>
-                          {mxCheck.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
-                          <span>{t('providerSetup.checkAgain')}</span>
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
+                  <StepResults steps={result.steps} />
+                </>
+              )}
+              {run.isError && <p role="alert">{errorText(run.error, t('common.unexpectedError'))}</p>}
+              {result?.status !== 'completed' && (
+                <Button size="sm" disabled={run.isPending || (driver === 'ses' && (!inspected || (!sending && !(canReceive && receiving))))} onClick={() => run.mutate()}>
+                  {run.isPending && <Loader2 className="size-3.5 animate-spin" />}
+                  {t(result ? 'providerSetup.retry' : driver === 'ses' ? 'providerSetup.ses.start' : 'providerSetup.cloudflare.start')}
+                </Button>
+              )}
+            </div>
           </PublicAddressGate>
         </DialogBody>
-
-        <DialogFooter className="border-t border-border/70 bg-muted/35 px-6 py-3.5">
-          <div className="flex w-full flex-wrap items-center justify-between gap-2">
-            {step > 0 && step < 3 ? (
-              <Button variant="ghost" size="sm" onClick={() => setStep(step - 1)} disabled={run.isPending}>{t('providerSetup.back')}</Button>
-            ) : <span />}
-            {step === 0 && (
-              <Button
-                type="submit"
-                form="ses-connect"
-                size="sm"
-                disabled={!accessKeyId.trim() || !secretAccessKey.trim() || connect.isPending || environment.data?.publicOriginProblem != null}
-              >
-                {connect.isPending ? <Loader2 className="size-3.5 animate-spin" /> : null}
-                <span>{t('providerSetup.ses.connect')}</span>
-              </Button>
-            )}
-            {step === 1 && (
-              <Button size="sm" disabled={!domain || !domainVerified} onClick={() => setStep(2)}>
-                <span>{t('providerSetup.next')}</span>
-                <ArrowRight className="size-3.5" />
-              </Button>
-            )}
-            {step === 2 && (
-              <Button size="sm" disabled={(!sending && !receiving) || run.isPending} onClick={() => run.mutate()}>
-                {run.isPending ? <Loader2 className="size-3.5 animate-spin" /> : null}
-                <span>{run.isPending ? t('providerSetup.working') : t('providerSetup.ses.start')}</span>
-              </Button>
-            )}
-            {step === 3 && <Button size="sm" onClick={() => onOpenChange(false)}>{t('providerSetup.done')}</Button>}
-          </div>
+        <DialogFooter>
+          <Button size="sm" variant="outline" onClick={onClose} disabled={run.isPending}>
+            {t(result ? 'providerSetup.done' : 'common.cancel')}
+          </Button>
+          {result?.status === 'completed' && (
+            <Button size="sm" asChild><Link to="/domains">{t('providers.addDomain')}</Link></Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

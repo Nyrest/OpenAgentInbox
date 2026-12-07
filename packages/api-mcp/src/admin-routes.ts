@@ -1,7 +1,6 @@
 import {
-  createDomainSchema, createInboxSchema, createProviderConnectionSchema, domainDnsRecordsInputSchema, inboxAccessRuleSchema,
-  inboxAliasSchema, inboxAutomationRuleSchema, inboxMemberSchema, mailIdSchema, testProviderConnectionSchema,
-  updateDomainSchema, updateInboxSchema, updateProviderConnectionSchema,
+  createDomainSchema, createInboxSchema, domainDnsRecordsInputSchema, inboxAccessRuleSchema, inboxAliasSchema,
+  inboxAutomationRuleSchema, inboxMemberSchema, mailIdSchema, updateDomainSchema, updateInboxSchema,
 } from "@openagentinbox/core";
 import { inboxPermissionSchema, pageSchema, paginationSchema } from "@openagentinbox/shared";
 import { z } from "zod";
@@ -11,7 +10,6 @@ import * as schemas from "./schemas";
 const inboxGuard = inboxWrite("inboxes:manage");
 const orgInboxGuard = orgWrite("inboxes:manage");
 const domainGuard = orgWrite("domains:manage");
-const providerGuard = orgWrite("providers:manage");
 const empty = { status: 204 as const };
 const memo = { idempotency: "memo" as const };
 const identifiers = z.strictObject({ organizationId: mailIdSchema.optional() });
@@ -164,29 +162,6 @@ export const adminRoutes = [
     method: "get", path: "/organizations/{organizationId}/providers/{providerId}", operationId: "getProvider",
     summary: "Read a provider connection", tag: "Providers", response: schemas.provider,
     handle: ({ services, actor, params }) => services.providers.get(actor, params.organizationId, params.providerId),
-  }),
-  defineRoute({
-    ...memo, status: 201, method: "post", path: "/organizations/{organizationId}/providers", operationId: "createProvider",
-    summary: "Create a provider connection", tag: "Providers", guard: providerGuard,
-    body: createProviderConnectionSchema, response: schemas.provider,
-    handle: ({ services, actor, params, body }) => services.providers.create(actor, params.organizationId, body),
-  }),
-  defineRoute({
-    ...memo, method: "patch", path: "/organizations/{organizationId}/providers/{providerId}", operationId: "updateProvider",
-    summary: "Update a provider connection", tag: "Providers", guard: providerGuard,
-    body: updateProviderConnectionSchema, response: schemas.provider,
-    handle: ({ services, actor, params, body }) => services.providers.update(actor, params.organizationId, params.providerId, body),
-  }),
-  defineRoute({
-    ...empty, ...memo, method: "delete", path: "/organizations/{organizationId}/providers/{providerId}", operationId: "deleteProvider",
-    summary: "Archive a provider connection", tag: "Providers", guard: providerGuard,
-    handle: ({ services, actor, params }) => services.providers.remove(actor, params.organizationId, params.providerId),
-  }),
-  defineRoute({
-    method: "post", path: "/organizations/{organizationId}/providers/{providerId}/test", operationId: "testProvider",
-    summary: "Test a provider connection", tag: "Providers", body: testProviderConnectionSchema,
-    response: z.object({ status: z.enum(["passed", "failed", "unavailable"]) }),
-    handle: ({ services, actor, params, body }) => services.providers.testConnection(actor, params.organizationId, body, params.providerId),
   }),
   defineRoute({
     method: "get", path: "/organizations/{organizationId}/domains", operationId: "listDomains",

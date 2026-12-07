@@ -5,12 +5,36 @@ import {
   backgroundJobs, claimBackgroundJob, createDbClient, failBackgroundJob, runMigrations,
 } from "@openagentinbox/db";
 import { eq, inArray } from "drizzle-orm";
-import { handleClaim, retryBackoff } from "./runner";
+import { handleClaim, retryBackoff, runJobs } from "./runner";
 import { ensureMetricsJob, ensurePlatformJobs, METRICS_RECONCILE_JOB, WEBHOOK_DISPATCH_JOB } from "./platform-jobs";
 
 const { db, close } = createDbClient({ pglite: new PGlite() });
 beforeAll(() => runMigrations(db));
 afterAll(close);
+
+test("drains an in-flight job without claiming the next job after shutdown", async () => {
+  const jobType = "fixture.drain";
+  await db.insert(backgroundJobs).values([{ jobType, payload: {} }, { jobType, payload: {} }]);
+  const shutdown = new AbortController();
+  const active = Promise.withResolvers<AbortSignal>();
+  const finish = Promise.withResolvers<void>();
+  const running = runJobs(db, "draining-worker", {
+    [jobType]: async (_job, signal) => {
+      active.resolve(signal);
+      await finish.promise;
+    },
+  }, shutdown.signal, new AbortController().signal);
+  const signal = await active.promise;
+  shutdown.abort();
+  try {
+    expect(signal.aborted).toBe(false);
+  } finally {
+    finish.resolve();
+    await running;
+  }
+  const jobs = await db.select({ status: backgroundJobs.status }).from(backgroundJobs).where(eq(backgroundJobs.jobType, jobType));
+  expect(jobs.map(({ status }) => status).sort()).toEqual(["completed", "pending"]);
+});
 
 test("repeats recurring jobs and dead-letters exhausted handler failures with redacted errors", async () => {
   const [created] = await db.insert(backgroundJobs).values({

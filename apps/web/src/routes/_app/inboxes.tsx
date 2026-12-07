@@ -371,10 +371,7 @@ function InboxesPage() {
               onChanged={() => {
                 void queryClient.invalidateQueries({ queryKey: ['inboxes', organizationId] })
               }}
-              onDeleted={() => {
-                closeManage()
-                void queryClient.invalidateQueries({ queryKey: ['inboxes', organizationId] })
-              }}
+              onDelete={() => handleQuickDelete(managedInbox.id, managedInbox.email)}
               onClose={closeManage}
             />
           )}
@@ -511,7 +508,7 @@ function InboxSettingsModalContent({
   domainsFailed,
   orgMembers,
   onChanged,
-  onDeleted,
+  onDelete,
   onClose,
 }: {
   inbox: Awaited<ReturnType<typeof listInboxes>>[number]
@@ -519,7 +516,7 @@ function InboxSettingsModalContent({
   domainsFailed: boolean
   orgMembers: Awaited<ReturnType<typeof listOrganizationMembers>>
   onChanged: () => void
-  onDeleted: () => void
+  onDelete: () => void
   onClose: () => void
 }) {
   const { t } = useTranslation()
@@ -599,17 +596,6 @@ function InboxSettingsModalContent({
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     } finally {
       setSaving(false)
-    }
-  }
-
-  async function handleDelete() {
-    if (!window.confirm(t('inboxes.deleteConfirm', { email: inbox.email }))) return
-    try {
-      await deleteInbox({ data: { inboxId: inbox.id } })
-      onDeleted()
-      notify(t('common.deletedSuccessfully'), 'success')
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     }
   }
 
@@ -1043,7 +1029,7 @@ function InboxSettingsModalContent({
           variant="ghost"
           size="sm"
           className="text-destructive hover:text-destructive hover:bg-destructive/10"
-          onClick={() => void handleDelete()}
+          onClick={onDelete}
         >
           <Trash2 className="size-3.5" />
           <span>{t('common.delete')}</span>

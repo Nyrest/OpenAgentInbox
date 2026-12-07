@@ -18,6 +18,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { useTranslation } from 'react-i18next'
 import { BrandLogo, LetterAvatar, TintedIcon } from '@/components/brand-icons'
 import { EmailAvatar } from '@/components/email-avatar'
+import { NotificationMenu } from '@/components/notification-menu'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -491,13 +492,17 @@ function AppShell() {
             collapsed ? 'lg:pl-[72px]' : 'lg:pl-64',
           )}
         >
-          {/* Mobile Header */}
-          <header className="lg:hidden sticky top-0 z-30 flex items-center gap-2 h-14 px-3 border-b bg-card/90 backdrop-blur-md">
-            <Button variant="ghost" size="icon-sm" onClick={() => setMobileOpen(true)} aria-label={t('nav.menu')}>
+          <header className="sticky top-0 z-30 flex items-center gap-2 h-14 px-3 border-b bg-card/90 backdrop-blur-md">
+            <Button variant="ghost" size="icon-sm" className="lg:hidden" onClick={() => setMobileOpen(true)} aria-label={t('nav.menu')}>
               <Menu className="size-4" />
             </Button>
-            <BrandLogo size="sm" />
-            <span className="font-semibold text-sm truncate">{activeOrganization?.name ?? t('app.name')}</span>
+            <div className="flex min-w-0 items-center gap-2 lg:hidden">
+              <BrandLogo size="sm" />
+              <span className="font-semibold text-sm truncate">{activeOrganization?.name ?? t('app.name')}</span>
+            </div>
+            <div className="ml-auto">
+              <NotificationMenu />
+            </div>
           </header>
 
           <main className="flex-1 min-w-0">

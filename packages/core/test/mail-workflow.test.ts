@@ -66,12 +66,6 @@ afterAll(async () => client.close());
 const receive = (key: string, raw: Uint8Array) => mail.ingest({ organizationId: "mail-org", inboxId, providerConnectionId: "receive-test", providerMessageKey: key, raw });
 const claim = (jobType: string) => claimBackgroundJob(db, { jobTypes: [jobType], workerId: "test-worker", leaseMs: 60_000 });
 const adapter = (send: OutboundProvider["send"]): OutboundProvider => ({
-  driver: "resend",
-  capabilities: {
-    supportsRawMime: true, supportsDeliveryEvents: false, supportsComplaintEvents: false, supportsBounceEvents: false,
-    supportsCustomHeaders: true, supportsAttachments: true, supportsIdempotency: false, supportsTags: false,
-    deliveryTrackingMode: "acceptance_only",
-  },
   testConnection: async () => {},
   send,
 });

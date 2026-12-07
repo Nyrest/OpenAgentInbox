@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { AuthzService } from "@openagentinbox/core";
+import { rateLimitWindows, type Db } from "@openagentinbox/db";
 import { API_KEY_PREFIX, AppError, RateLimitedError, UnauthorizedError, type ActorContext } from "@openagentinbox/shared";
+import { sql } from "drizzle-orm";
 
 export const transportErrorCodes = ["rate_limited", "method_not_allowed", "unsupported_media_type", "payload_too_large"] as const;
 
@@ -16,56 +18,49 @@ export class TransportError extends Error {
 }
 
 export interface AuthenticatedRateLimiter {
-  consume(credential: string): void;
+  consume(credential: string): Promise<void>;
 }
 
 export type MachineRateLimiterOptions = {
   limit?: number;
   windowMs?: number;
-  maxCredentials?: number;
-  now?: () => number;
 };
 
 export class MachineRateLimiter implements AuthenticatedRateLimiter {
-  private readonly entries = new Map<string, { used: number; resetAt: number }>();
   private readonly limit: number;
   private readonly window: number;
-  private readonly capacity: number;
-  private readonly now: () => number;
-  private sweepAt = 0;
 
-  constructor(options: MachineRateLimiterOptions = {}) {
+  constructor(private readonly db: Db, options: MachineRateLimiterOptions = {}) {
     this.limit = options.limit ?? 120;
     this.window = options.windowMs ?? 60_000;
-    this.capacity = options.maxCredentials ?? 20_000;
-    this.now = options.now ?? Date.now;
-    if ([this.limit, this.window, this.capacity].some((value) => !Number.isSafeInteger(value) || value < 1)) {
+    if (!Number.isInteger(this.limit) || this.limit < 1 || this.limit >= 2_147_483_647
+        || !Number.isSafeInteger(this.window) || this.window < 1) {
       throw new RangeError("Invalid machine rate-limit configuration");
     }
   }
 
-  consume(key: string): void {
-    const now = this.now();
-    if (now >= this.sweepAt) {
-      for (const [stored, entry] of this.entries) {
-        if (entry.resetAt <= now) this.entries.delete(stored);
-      }
-      this.sweepAt = now + this.window;
+  async consume(key: string): Promise<void> {
+    const now = sql`statement_timestamp()`;
+    const resetAt = sql`${rateLimitWindows.windowStart} + ${this.window}::double precision * interval '1 millisecond'`;
+    const [hit] = await this.db.insert(rateLimitWindows).values({ key, windowStart: now, count: 1 })
+      .onConflictDoUpdate({
+        target: rateLimitWindows.key,
+        set: {
+          windowStart: sql`case when ${resetAt} <= ${now} then ${now} else ${rateLimitWindows.windowStart} end`,
+          count: sql`case when ${resetAt} <= ${now} then 1
+            when ${rateLimitWindows.count} > ${this.limit} then ${rateLimitWindows.count}
+            else ${rateLimitWindows.count} + 1 end`,
+        },
+      }).returning({
+        count: rateLimitWindows.count,
+        retryAfter: sql<number>`greatest(1, ceil(extract(epoch from (${resetAt} - ${now}))))::int`,
+      });
+    if (!hit) throw new Error("Rate limit update returned no row");
+    if (hit.count > this.limit) {
+      throw new TransportError("rate_limited", "Too many requests", 429, { "retry-after": String(hit.retryAfter) });
     }
-    const entry = this.entries.get(key);
-    if ((!entry || entry.resetAt <= now) && (entry || this.entries.size < this.capacity)) {
-      this.entries.set(key, { used: 1, resetAt: now + this.window });
-      return;
-    }
-    if (!entry || entry.used >= this.limit) {
-      const seconds = Math.max(1, Math.ceil(((entry?.resetAt ?? this.sweepAt) - now) / 1000));
-      throw new TransportError("rate_limited", "Too many requests", 429, { "retry-after": String(seconds) });
-    }
-    entry.used++;
   }
 }
-
-export const defaultMachineRateLimiter = new MachineRateLimiter();
 
 export function credentialFingerprint(request: Request, actor: ActorContext): string {
   const credential = actor.credentialId
@@ -78,7 +73,7 @@ export function credentialFingerprint(request: Request, actor: ActorContext): st
 export async function authenticateMachine(
   request: Request,
   authz: Pick<AuthzService, "authenticate">,
-  throttle: AuthenticatedRateLimiter = defaultMachineRateLimiter,
+  throttle: AuthenticatedRateLimiter,
   options: { resourceUrl?: string } = {},
 ): Promise<ActorContext> {
   const key = request.headers.get("x-api-key");
@@ -100,7 +95,7 @@ export async function authenticateMachine(
   if (actor.credential === "oauth" && options.resourceUrl && !audiences?.includes(options.resourceUrl)) {
     throw new UnauthorizedError();
   }
-  throttle.consume(credentialFingerprint(request, actor));
+  await throttle.consume(credentialFingerprint(request, actor));
   return actor;
 }
 

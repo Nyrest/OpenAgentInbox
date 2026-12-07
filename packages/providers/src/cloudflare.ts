@@ -44,11 +44,9 @@ export async function cloudflareApi(
 export function createCloudflareOutbound(fields: ProviderFields, options: ProviderOptions = {}): OutboundProvider {
   const apiToken = required(fields, "apiToken");
   const account = encodeURIComponent(required(fields, "accountId"));
-  if (fields.transport === "smtp") return createCloudflareRelay(fields, apiToken, options);
+  if (fields.transport === "smtp") return createCloudflareRelay(apiToken, options);
   const path = `/accounts/${account}/email/sending`;
   return {
-    driver: "cloudflare",
-    capabilities: cloudflareOutboundCapabilities(fields),
     async testConnection() {
       await cloudflareApi(apiToken, path + "/suppressions?per_page=1", options.fetch);
     },
@@ -98,7 +96,7 @@ function recipientRejections(errors: RelayRecipientError[] | undefined) {
     recipient && responseCode !== undefined ? [{ recipient, responseCode }] : []);
 }
 
-function createCloudflareRelay(fields: ProviderFields, apiToken: string, options: ProviderOptions): OutboundProvider {
+function createCloudflareRelay(apiToken: string, options: ProviderOptions): OutboundProvider {
   const hostname = "smtp.mx.cloudflare.net";
   async function client(onData?: () => void) {
     const host = (await resolveAndValidateHostname(hostname, options.resolver))[0]?.address;
@@ -114,8 +112,6 @@ function createCloudflareRelay(fields: ProviderFields, apiToken: string, options
     });
   }
   return {
-    driver: "cloudflare",
-    capabilities: cloudflareOutboundCapabilities(fields),
     async testConnection() {
       const transport = await client();
       try {
@@ -168,13 +164,16 @@ function secretFrom(fields: ProviderFields): string {
   return secret;
 }
 
-export function createCloudflareInbound(fields: ProviderFields): InboundProvider {
+export function createCloudflareInbound(fields: ProviderFields, options: ProviderOptions = {}): InboundProvider {
   const secret = secretFrom(fields);
   return {
-    driver: "cloudflare",
-    capabilities: cloudflareInboundCapabilities,
     async testConnection() {
-      // The Worker initiates the connection. A real test email verifies routing.
+      const token = required(fields, "apiToken");
+      const account = encodeURIComponent(required(fields, "accountId"));
+      const worker = fields.workerName;
+      const path = `/accounts/${account}/workers/scripts`;
+      // Check Worker access. Verifying a route and its webhook still requires a test email.
+      await cloudflareApi(token, worker ? `${path}/${encodeURIComponent(worker)}/settings` : path, options.fetch);
     },
     async handleWebhook(request) {
       const stamp = request.headers.get(timestampHeader) ?? "";

@@ -1,34 +1,33 @@
-import { aiProviderConfigs, decryptSecret, encryptSecret, member, platformSettings, providerConnections, setupState, type Db } from "@openagentinbox/db";
+import { aiProviderConfigs, decryptSecret, encryptSecret, getPlatformAdminOrganizationId, platformSettings, providerConnections, setupState, type Db } from "@openagentinbox/db";
 import {
   providerSettingsInputSchema,
-  providerDriverSchema,
-  SETUP_STEPS,
+  AI_SETUP_STEPS,
+  aiSetupStepSchema,
   setupStepSchema,
   ValidationError,
   type ActorContext,
   type ProviderSettingsInput,
   type SetupState,
   type SetupStep,
-  type SetupStepState,
+  type AISetupStep,
 } from "@openagentinbox/shared";
 import type { HostResolver } from "@openagentinbox/shared/ssrf";
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { AIProviderSettings, type SearchServiceOptions } from "./ai-search-provider";
 import type { AuthzService } from "./authz";
-import { ProviderService, setupMailConnectionId, testMailProvider } from "./provider-service";
 import {
-  resolveProviderSettings, setupStepView, verifyProviderTarget, type ConnectionVerifier,
+  resolveAIProviderSettings, setupStepView, verifyProviderTarget, type ConnectionVerifier,
 } from "./provider-settings";
 
-type Env = Record<string, string | undefined>;
 type SetupStatuses = Record<string, "completed" | "skipped">;
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type SetupReader = Pick<Db, "select">;
 const platformId = "platform";
-const settingsKeys = SETUP_STEPS.map(settingsKey);
+const settingsKeys = AI_SETUP_STEPS.map(settingsKey);
 const enhancedAvatarKey = "system.enhancedAvatar";
 const publicUrlKey = "system.publicUrl";
+export const allowSignUpKey = "system.allowSignUp";
 
 const publicUrlSchema = z.string().trim().max(2048).transform((value, context) => {
   if (!value) return null;
@@ -45,11 +44,12 @@ const publicUrlSchema = z.string().trim().max(2048).transform((value, context) =
 
 export const systemSettingsSchema = z.strictObject({
   enhancedAvatar: z.boolean().optional(),
+  allowSignUp: z.boolean().optional(),
   /** Public address providers use to deliver mail and events. Empty clears it. */
   publicUrl: publicUrlSchema.nullable().optional(),
 });
 
-function settingsKey(step: SetupStep): string {
+function settingsKey(step: AISetupStep): string {
   return `setup.${step}`;
 }
 
@@ -66,8 +66,8 @@ function parseConfig(input: unknown): ProviderSettingsInput {
 }
 
 export interface ConfigServiceOptions {
-  env?: Env;
-  verifiers?: Partial<Record<SetupStep, ConnectionVerifier>>;
+  encryptionKey?: string;
+  verifiers?: Partial<Record<AISetupStep, ConnectionVerifier>>;
   resolveHostname?: HostResolver;
   request?: SearchServiceOptions["request"];
   initialOrganizationId?: string | null;
@@ -76,11 +76,10 @@ export interface ConfigServiceOptions {
 export type ConnectionTestResult = { status: "unavailable" | "passed" | "failed" };
 
 export class ConfigService {
-  private readonly env: Env;
-  private readonly verifiers: Partial<Record<SetupStep, ConnectionVerifier>>;
+  private readonly encryptionKey?: string;
+  private readonly verifiers: Partial<Record<AISetupStep, ConnectionVerifier>>;
   private readonly resolveHostname?: HostResolver;
-  private readonly initialOrganizationId?: string | null;
-  private readonly providers: ProviderService;
+  private readonly initialOrganizationId: string | null;
   private readonly aiProviders: AIProviderSettings;
 
   constructor(
@@ -88,34 +87,32 @@ export class ConfigService {
     private readonly authz: AuthzService,
     options: ConfigServiceOptions = {},
   ) {
-    this.env = options.env ?? process.env;
+    this.encryptionKey = options.encryptionKey;
     this.verifiers = options.verifiers ?? {};
     this.resolveHostname = options.resolveHostname;
-    this.initialOrganizationId = options.initialOrganizationId;
-    this.providers = new ProviderService(db, authz, { env: this.env });
+    this.initialOrganizationId = options.initialOrganizationId ?? null;
     this.aiProviders = new AIProviderSettings(db, authz, {
-      env: this.env, resolveHostname: this.resolveHostname, request: options.request,
+      encryptionKey: this.encryptionKey, resolveHostname: this.resolveHostname, request: options.request,
     });
   }
 
   async getSetup(actor: ActorContext): Promise<SetupState> {
     await this.authz.requirePlatformAdmin(actor);
-    return this.readSetup(this.db, await this.setupOrganization(this.db, actor));
+    return this.readSetup(this.db);
   }
 
   async getSystemSettings() {
     const rows = await this.db.select({ key: platformSettings.key, value: platformSettings.value }).from(platformSettings)
-      .where(inArray(platformSettings.key, [enhancedAvatarKey, publicUrlKey]));
+      .where(inArray(platformSettings.key, [enhancedAvatarKey, publicUrlKey, allowSignUpKey]));
     const stored = Object.fromEntries(rows.map((row) => [row.key, row.value]));
-    const envPublicUrl = this.env.PUBLIC_URL?.trim() || null;
     return {
       enhancedAvatar: typeof stored[enhancedAvatarKey] === "boolean" ? stored[enhancedAvatarKey] : true,
-      publicUrl: envPublicUrl ?? (typeof stored[publicUrlKey] === "string" ? stored[publicUrlKey] : null),
-      publicUrlLocked: envPublicUrl !== null,
+      publicUrl: typeof stored[publicUrlKey] === "string" ? stored[publicUrlKey] : null,
+      allowSignUp: stored[allowSignUpKey] === true,
     };
   }
 
-  /** The origin vendors use to reach this server: PUBLIC_URL, then the saved setting, then the sign-in origin. */
+  /** The origin vendors use to reach this server. Defaults to the sign-in origin. */
   async publicOrigin(fallback: string): Promise<string> {
     const { publicUrl } = await this.getSystemSettings();
     try {
@@ -135,8 +132,12 @@ export class ConfigService {
       await this.db.insert(platformSettings).values({ key: enhancedAvatarKey, value, updatedAt })
         .onConflictDoUpdate({ target: platformSettings.key, set: { value, updatedAt } });
     }
+    if (parsed.data.allowSignUp !== undefined) {
+      const value = parsed.data.allowSignUp;
+      await this.db.insert(platformSettings).values({ key: allowSignUpKey, value, updatedAt })
+        .onConflictDoUpdate({ target: platformSettings.key, set: { value, updatedAt } });
+    }
     if (parsed.data.publicUrl !== undefined) {
-      if (this.env.PUBLIC_URL?.trim()) throw new ValidationError("The public address is set by the server environment");
       if (parsed.data.publicUrl === null) {
         await this.db.delete(platformSettings).where(eq(platformSettings.key, publicUrlKey));
       } else {
@@ -148,20 +149,18 @@ export class ConfigService {
     return this.getSystemSettings();
   }
 
-  /** Startup runs after migrations and administrator bootstrap in both runtime processes. */
+  /** Restore a missing AI runtime configuration from a completed setup step. */
   async initialize(): Promise<void> {
-    for (const step of SETUP_STEPS) {
+    for (const step of AI_SETUP_STEPS) {
       try {
         await this.db.transaction(async (tx) => {
           const statuses = await this.lockSetup(tx);
+          if (statuses[step] !== "completed") return;
           const stored = await this.readStoredStep(tx, step);
-          const resolved = resolveProviderSettings(step, this.env, stored);
-          if (!resolved.envComplete && statuses[step] !== "completed") return;
-          if (!resolved.driver || !resolved.effectiveComplete) return;
-          const organizationId = this.initialOrganizationId ?? null;
-          if (step === "mail" && !organizationId) return;
-          const fields = await this.saveRuntimeStep(tx, organizationId, step, resolved, true);
-          if (fields.dimensions !== resolved.manual.dimensions) await this.writeStoredStep(tx, step, resolved.driver, fields);
+          const resolved = resolveAIProviderSettings(step, stored);
+          if (!resolved.driver || !resolved.complete) return;
+          const fields = await this.saveRuntimeStep(tx, step, resolved, true);
+          if (fields.dimensions !== resolved.fields.dimensions) await this.writeStoredStep(tx, step, resolved.driver, fields);
         });
       } catch {
         console.warn(JSON.stringify({ event: "setup.runtime_initialization_failed", step }));
@@ -169,22 +168,21 @@ export class ConfigService {
     }
   }
 
-  async saveStep(actor: ActorContext, step: SetupStep, input: ProviderSettingsInput): Promise<SetupState> {
-    const key = parseStep(step);
+  async saveStep(actor: ActorContext, step: AISetupStep, input: ProviderSettingsInput): Promise<SetupState> {
+    const key = aiSetupStepSchema.parse(step);
     const settings = parseConfig(input);
     await this.authz.requirePlatformAdmin(actor);
     return this.db.transaction(async (tx) => {
       const statuses = await this.lockSetup(tx);
       await this.authz.requirePlatformAdmin(actor, tx);
       const stored = await this.readStoredStep(tx, key);
-      const resolved = resolveProviderSettings(key, this.env, stored, settings);
-      if (!resolved.driver || !resolved.effectiveComplete) throw new ValidationError("Provider settings are incomplete");
-      const organizationId = await this.setupOrganization(tx, actor);
-      const fields = await this.saveRuntimeStep(tx, organizationId, key, resolved, false);
+      const resolved = resolveAIProviderSettings(key, stored, settings);
+      if (!resolved.driver || !resolved.complete) throw new ValidationError("Provider settings are incomplete");
+      const fields = await this.saveRuntimeStep(tx, key, resolved, false);
       await this.writeStoredStep(tx, key, resolved.driver, fields);
       await tx.update(setupState).set({ steps: { ...statuses, [key]: "completed" }, updatedAt: new Date() })
         .where(eq(setupState.id, platformId));
-      return this.readSetup(tx, organizationId);
+      return this.readSetup(tx);
     });
   }
 
@@ -196,78 +194,49 @@ export class ConfigService {
       await this.authz.requirePlatformAdmin(actor, tx);
       await tx.update(setupState).set({ steps: { ...statuses, [key]: "skipped" }, updatedAt: new Date() })
         .where(eq(setupState.id, platformId));
-      return this.readSetup(tx, await this.setupOrganization(tx, actor));
+      return this.readSetup(tx);
     });
   }
 
-  async testConnection(actor: ActorContext, step: SetupStep, input: ProviderSettingsInput): Promise<ConnectionTestResult> {
-    const key = parseStep(step);
+  async testConnection(actor: ActorContext, step: AISetupStep, input: ProviderSettingsInput): Promise<ConnectionTestResult> {
+    const key = aiSetupStepSchema.parse(step);
     const settings = parseConfig(input);
     await this.authz.requirePlatformAdmin(actor);
     const stored = await this.readStoredStep(this.db, key);
-    const resolved = resolveProviderSettings(key, this.env, stored, settings);
-    const { driver, effective, effectiveComplete } = resolved;
-    if (!driver || !effectiveComplete) throw new ValidationError("Provider settings are incomplete");
+    const { driver, fields, complete } = resolveAIProviderSettings(key, stored, settings);
+    if (!driver || !complete) throw new ValidationError("Provider settings are incomplete");
     const verify = this.verifiers[key];
     try {
       if (!verify) {
-        if (key === "mail") return { status: await testMailProvider(providerDriverSchema.parse(driver), effective) };
-        const model = await this.aiProviders.setupModel(key, driver, this.aiConnectionFields(resolved));
-        if (key !== "embedding" || effective.dimensions) await this.aiProviders.testSetup(model);
+        const model = await this.aiProviders.setupModel(key, driver, fields);
+        if (key !== "embedding" || fields.dimensions) await this.aiProviders.testSetup(model);
         return { status: "passed" };
       }
-      const target = await verifyProviderTarget(effective, this.resolveHostname);
-      const outcome = await verify({ step: key, driver, fields: effective, ...(target ? { target } : {}) });
+      const target = await verifyProviderTarget(fields, this.resolveHostname);
+      const outcome = await verify({ step: key, driver, fields, ...(target ? { target } : {}) });
       return { status: outcome ?? "passed" };
     } catch {
       return { status: "failed" };
     }
   }
 
-  private async setupOrganization(db: SetupReader, actor: ActorContext): Promise<string | null> {
-    if (this.initialOrganizationId !== undefined) return this.initialOrganizationId;
-    if (!actor.userId) return null;
-    const [row] = await db.select({ id: member.organizationId }).from(member)
-      .where(and(eq(member.userId, actor.userId), eq(member.role, "owner")))
-      .orderBy(asc(member.createdAt), asc(member.id)).limit(1);
-    return row?.id ?? null;
-  }
-
-  private aiConnectionFields(settings: ReturnType<typeof resolveProviderSettings>) {
-    const fields = { ...settings.effective };
-    if (settings.manual.baseUrl !== fields.baseUrl && !settings.lockedFields.includes("apiKey")) delete fields.apiKey;
-    return fields;
-  }
-
   private async saveRuntimeStep(
-    tx: Transaction, organizationId: string | null, step: SetupStep,
-    settings: ReturnType<typeof resolveProviderSettings>, startup: boolean,
+    tx: Transaction, step: AISetupStep,
+    settings: ReturnType<typeof resolveAIProviderSettings>, startup: boolean,
   ): Promise<Record<string, string>> {
-    const { driver, manual, effective } = settings;
+    const { driver, fields } = settings;
     if (!driver) throw new ValidationError("Select a supported provider driver");
-    if (step === "mail") {
-      if (!organizationId) throw new ValidationError("Create a workspace before setting up a mail connection");
-      await this.providers.saveSetupConnection(tx, organizationId, providerDriverSchema.parse(driver), manual, effective, startup);
-      return manual;
-    }
     if (startup) {
       const [existing] = await tx.select({ id: aiProviderConfigs.id }).from(aiProviderConfigs).where(eq(aiProviderConfigs.kind, step)).limit(1);
-      if (existing) return manual;
+      if (existing) return fields;
     }
-    const fields = { ...manual };
-    if (step === "embedding" && !effective.dimensions) {
-      const model = await this.aiProviders.setupModel(step, driver, this.aiConnectionFields(settings));
-      if (model.kind === "embedding") fields.dimensions = String(model.dimensions);
-    }
-    const storedFields = { ...effective, ...fields };
-    if (!manual.apiKey) delete storedFields.apiKey;
-    const storedModel = await this.aiProviders.setupModel(step, driver, storedFields);
-    await this.aiProviders.saveSetup(tx, storedModel, startup);
-    return fields;
+    const model = await this.aiProviders.setupModel(step, driver, fields);
+    await this.aiProviders.saveSetup(tx, model, startup);
+    return model.kind === "embedding" && !fields.dimensions ? { ...fields, dimensions: String(model.dimensions) } : fields;
   }
 
-  private async writeStoredStep(tx: Transaction, step: SetupStep, driver: string, fields: Record<string, string>) {
-    const value = { encrypted: encryptSecret(JSON.stringify({ driver, fields }), this.env.APP_ENCRYPTION_KEY) };
+  private async writeStoredStep(tx: Transaction, step: AISetupStep, driver: string, fields: Record<string, string>) {
+    const value = { encrypted: encryptSecret(JSON.stringify({ driver, fields }), this.encryptionKey) };
     const updatedAt = new Date();
     await tx.insert(platformSettings).values({ key: settingsKey(step), value, updatedAt })
       .onConflictDoUpdate({ target: platformSettings.key, set: { value, updatedAt } });
@@ -282,40 +251,38 @@ export class ConfigService {
   }
 
   private decode(value: typeof platformSettings.$inferSelect.value): ProviderSettingsInput {
-    if (typeof value !== "object") throw new ValidationError("Invalid stored provider configuration");
-    return parseConfig(JSON.parse(decryptSecret(value.encrypted, this.env.APP_ENCRYPTION_KEY)));
+    if (typeof value !== "object" || !("encrypted" in value)) throw new ValidationError("Invalid stored provider configuration");
+    return parseConfig(JSON.parse(decryptSecret(value.encrypted, this.encryptionKey)));
   }
 
-  private async readStoredStep(db: SetupReader, step: SetupStep): Promise<ProviderSettingsInput> {
+  private async readStoredStep(db: SetupReader, step: AISetupStep): Promise<ProviderSettingsInput> {
     const [existing] = await db.select({ value: platformSettings.value }).from(platformSettings)
       .where(eq(platformSettings.key, settingsKey(step)));
     return existing ? this.decode(existing.value) : {};
   }
 
-  private async readSetup(db: SetupReader, organizationId: string | null): Promise<SetupState> {
-    const rows = await db.select({ steps: setupState.steps, key: platformSettings.key, value: platformSettings.value })
-      .from(setupState).leftJoin(platformSettings, inArray(platformSettings.key, settingsKeys))
-      .where(eq(setupState.id, platformId));
+  private async readSetup(db: SetupReader): Promise<SetupState> {
+    const organizationId = this.initialOrganizationId ?? await getPlatformAdminOrganizationId(db);
+    const [rows, providers] = await Promise.all([
+      db.select({ steps: setupState.steps, key: platformSettings.key, value: platformSettings.value })
+        .from(setupState).leftJoin(platformSettings, inArray(platformSettings.key, settingsKeys))
+        .where(eq(setupState.id, platformId)),
+      organizationId ? db.select({ id: providerConnections.id }).from(providerConnections).where(and(
+        eq(providerConnections.organizationId, organizationId), isNull(providerConnections.archivedAt),
+      )).limit(1) : [],
+    ]);
     const statuses = rows[0]?.steps ?? {};
-    const [mail] = organizationId ? await db.select({ driver: providerConnections.driver, enabled: providerConnections.enabled })
-      .from(providerConnections).where(and(
-        eq(providerConnections.organizationId, organizationId), eq(providerConnections.id, setupMailConnectionId(organizationId)),
-        isNull(providerConnections.archivedAt),
-      )) : [];
-    const steps = Object.fromEntries(await Promise.all(SETUP_STEPS.map(async (step) => {
+    const mail: SetupState["steps"]["mail"] = {
+      status: providers.length ? "completed" : statuses.mail === "skipped" ? "skipped" : "pending",
+    };
+    const readAI = async (step: AISetupStep) => {
       const stored = rows.find((row) => row.key === settingsKey(step))?.value;
-      const selected = resolveProviderSettings(step, this.env, stored == null ? {} : this.decode(stored));
-      const { driver } = selected;
-      let ready = false;
-      if (driver && selected.effectiveComplete) {
-        if (step === "mail") {
-          ready = !!mail?.enabled && mail.driver === driver;
-        } else {
-          ready = await this.aiProviders.isSetupActive(step, driver, selected.effective, db);
-        }
-      }
-      return [step, setupStepView(selected, ready, statuses[step])];
-    }))) as Record<SetupStep, SetupStepState>;
-    return { steps };
+      const selected = resolveAIProviderSettings(step, stored == null ? {} : this.decode(stored));
+      const { driver, fields, complete } = selected;
+      const ready = !!driver && complete && await this.aiProviders.isSetupActive(step, driver, fields, db);
+      return setupStepView(selected, ready, statuses[step]);
+    };
+    const [embedding, reranker] = await Promise.all([readAI("embedding"), readAI("reranker")]);
+    return { organizationId, steps: { mail, embedding, reranker } };
   }
 }

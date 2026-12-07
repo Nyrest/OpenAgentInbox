@@ -17,7 +17,7 @@ export * from "./resend-domains";
 
 export function createInboundProvider(driver: ProviderDriver, fields: ProviderFields, options?: SesOptions): InboundProvider {
   switch (driver) {
-    case "cloudflare": return createCloudflareInbound(fields);
+    case "cloudflare": return createCloudflareInbound(fields, options);
     case "resend": return createResendInbound(fields, options);
     case "ses": return createSesInbound(fields, options);
   }
@@ -63,8 +63,7 @@ export function getProviderCapabilities(driver: ProviderDriver, fields: Provider
       deliveryEvents = receive;
       break;
     case "ses":
-      send = Boolean(fields.region) && Boolean(fields.accessKeyId) === Boolean(fields.secretAccessKey)
-        && (!fields.sessionToken || Boolean(fields.accessKeyId));
+      send = Boolean(fields.region && fields.accessKeyId && fields.secretAccessKey);
       receive = send && Boolean(fields.inboundTopicArn);
       deliveryEvents = send && Boolean(fields.eventsTopicArn);
       break;

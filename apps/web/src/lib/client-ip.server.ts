@@ -12,21 +12,14 @@ function normalizeIP(value: string): string | undefined {
   return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`
 }
 
-export function createTrustedClientIP(config?: string) {
+export function createTrustedClientIP() {
   const rules = new BlockList()
-  for (const item of config?.split(',').map((entry) => entry.trim()).filter(Boolean) ?? []) {
-    const [host, prefix, extra] = item.split('/')
-    const address = normalizeIP(host ?? '')
-    if (!address || extra !== undefined || (prefix !== undefined && !/^\d{1,3}$/.test(prefix))) {
-      throw new Error('AUTH_TRUSTED_PROXY_CIDRS must contain IP addresses or CIDR ranges')
-    }
-    const family = isIP(address) === 4 ? 'ipv4' : 'ipv6'
-    const bits = family === 'ipv4' ? 32 : 128
-    // An IPv4-mapped IPv6 subnet translates directly into its IPv4 counterpart.
-    const length = prefix === undefined ? bits : Number(prefix) - (family === 'ipv4' && isIP(host!) === 6 ? 96 : 0)
-    if (length < 1 || length > bits) throw new Error('AUTH_TRUSTED_PROXY_CIDRS contains an invalid prefix')
-    rules.addSubnet(address, length, family)
-  }
+  rules.addSubnet('127.0.0.0', 8)
+  rules.addSubnet('10.0.0.0', 8)
+  rules.addSubnet('172.16.0.0', 12)
+  rules.addSubnet('192.168.0.0', 16)
+  rules.addSubnet('::1', 128, 'ipv6')
+  rules.addSubnet('fc00::', 7, 'ipv6')
 
   const isTrusted = (address: string) => rules.check(address, isIP(address) === 4 ? 'ipv4' : 'ipv6')
   return (peer: string | undefined, forwarded: string | null): string | undefined => {

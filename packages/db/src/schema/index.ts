@@ -4,5 +4,6 @@ export * from "./configuration";
 export * from "./inboxes";
 export * from "./inbox-filters";
 export * from "./mail";
+export * from "./notifications";
 export * from "./search";
 export * from "./workflow";

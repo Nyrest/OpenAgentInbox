@@ -35,6 +35,14 @@ export const maxMessageBytes = 40 * 1024 * 1024;
 export const webhookJsonLimit = 512 * 1024;
 export const timeoutMs = 15_000;
 
+export function normalizedDomain(value: string): string {
+  const domain = value.trim().toLowerCase().replace(/\.$/, "");
+  if (domain.length > 253 || !/^(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z]{2,63}$/.test(domain)) {
+    throw new ValidationError("Enter a domain like example.com");
+  }
+  return domain;
+}
+
 export function required(fields: ProviderFields, key: string): string {
   const value = fields[key];
   if (!value?.trim()) throw new ValidationError(`Provider setting ${key} is required`);

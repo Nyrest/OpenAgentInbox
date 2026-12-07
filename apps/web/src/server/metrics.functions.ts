@@ -1,7 +1,14 @@
 import { metricsQuerySchema } from '@openagentinbox/core'
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
+import { readWorkerStatus } from '../lib/worker-status.server'
 import { requireWebSession } from './session.server'
+
+export const getWorkerStatus = createServerFn().handler(async () => {
+  const { actor, authz, db } = await requireWebSession()
+  await authz.requirePlatformAdmin(actor)
+  return readWorkerStatus(db)
+})
 
 export const getMailMetrics = createServerFn()
   .validator(z.strictObject({

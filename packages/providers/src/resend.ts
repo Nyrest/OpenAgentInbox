@@ -169,8 +169,6 @@ export function createResendWebhook(fields: ProviderFields, options: ProviderOpt
 export function createResendInbound(fields: ProviderFields, options: ProviderOptions = {}): InboundProvider {
   const call = api(fields, options);
   return {
-    driver: "resend",
-    capabilities: resendInboundCapabilities,
     async testConnection() { await call("/emails/receiving?limit=1"); },
     ...createResendWebhook(fields, options),
   };
@@ -179,8 +177,6 @@ export function createResendInbound(fields: ProviderFields, options: ProviderOpt
 export function createResendOutbound(fields: ProviderFields, options: ProviderOptions = {}): OutboundProvider {
   const call = api(fields, options);
   return {
-    driver: "resend",
-    capabilities: resendOutboundCapabilities(fields),
     async testConnection() {
       // Resend requires a full-access key for read-only verification.
       await call("/domains?limit=1");
@@ -200,6 +196,5 @@ export function createResendOutbound(fields: ProviderFields, options: ProviderOp
       if (!messageId) throw new ProviderError("Resend returned no message ID", "temporary");
       return { messageId, accepted: recipients(message).map(address), rejected: [] };
     },
-    handleWebhook: fields.webhookSecret ? createResendWebhook(fields, options).handleWebhook : undefined,
   };
 }

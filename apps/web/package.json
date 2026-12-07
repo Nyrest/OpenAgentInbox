@@ -2,13 +2,10 @@
   "name": "@openagentinbox/web",
   "private": true,
   "type": "module",
-  "exports": {
-    "./auth": "./src/lib/auth.ts"
-  },
   "scripts": {
     "dev": "bun --bun vite dev --port 3000 --strictPort",
     "build": "vite build && bun scripts/compress-assets.ts",
-    "start": "bun src/serve.ts",
+    "start": "bun src/main.ts",
     "typecheck": "tsc --noEmit",
     "routes:generate": "tsr generate"
   },

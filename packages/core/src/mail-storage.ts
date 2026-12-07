@@ -4,9 +4,8 @@ import { nodeReadable } from "@openagentinbox/mail-engine";
 import type { AttachmentStorage } from "@openagentinbox/storage";
 import { inArray } from "drizzle-orm";
 import type { AuthzService } from "./authz";
-import type { ProviderService } from "./provider-service";
 
-export type MailContext = { db: Db; authz: AuthzService; storage: AttachmentStorage; providers: ProviderService };
+export type MailContext = { db: Db; authz: AuthzService; storage: AttachmentStorage };
 export type MailTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 export type StoredAttachment = typeof attachments.$inferSelect;
 

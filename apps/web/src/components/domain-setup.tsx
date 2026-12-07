@@ -21,7 +21,6 @@ import { useTranslation } from 'react-i18next'
 import { ProviderBrandIcon } from '@/components/brand-icons'
 import { CopyButton } from '@/components/copy-button'
 import {
-  CloudflareSetupDialog,
   errorText,
   NumberedStep,
   Stepper,
@@ -62,6 +61,7 @@ type ServiceLink = NonNullable<DomainSetupView['services']['receiving']>
 type Connection = DomainSetupView['connections'][number]
 type AutoResult = Awaited<ReturnType<typeof autoConfigureDomain>>
 type Review = Extract<AutoResult, { status: 'needsConfirmation' }>
+type RoutingChoice = 'addresses' | 'all'
 type DriverKey = Connection['driver']
 
 function useDriverName() {
@@ -86,7 +86,8 @@ export function DomainSetupDialog({
   const [checkedAt, setCheckedAt] = useState<Date | null>(null)
 
   const check = useMutation({
-    mutationFn: (id: string) => checkDomainSetup({ data: { organizationId: organizationId!, domainId: id } }),
+    mutationFn: ({ id, routing }: { id: string; routing?: RoutingChoice }) =>
+      checkDomainSetup({ data: { organizationId: organizationId!, domainId: id, routing } }),
     onSuccess: (data) => {
       setView(data)
       setCheckedAt(new Date())
@@ -104,7 +105,7 @@ export function DomainSetupDialog({
     check.reset()
     if (domainId) {
       setStep(2)
-      check.mutate(domainId, {
+      check.mutate({ id: domainId }, {
         onSuccess: (data) => setStep(data.services.receiving || data.services.sending ? 2 : 1),
       })
     } else {
@@ -118,7 +119,7 @@ export function DomainSetupDialog({
     onSuccess: (created) => {
       setCurrentId(created.id)
       onChanged()
-      check.mutate(created.id, { onSuccess: () => setStep(1) })
+      check.mutate({ id: created.id }, { onSuccess: () => setStep(1) })
     },
   })
 
@@ -168,7 +169,7 @@ export function DomainSetupDialog({
           <ServicesStep
             view={view}
             onSaved={(next) => { setView(next); setCheckedAt(new Date()); onChanged(); setStep(2) }}
-            onRefresh={() => currentId && check.mutate(currentId)}
+            onRefresh={(routing) => currentId && check.mutate({ id: currentId, routing })}
             onBack={domainId ? undefined : () => setStep(0)}
           />
         )}
@@ -179,7 +180,7 @@ export function DomainSetupDialog({
             onView={(next) => { setView(next); setCheckedAt(new Date()); onChanged() }}
             checking={check.isPending}
             checkedAt={checkedAt}
-            onCheck={() => check.mutate(currentId)}
+            onCheck={(routing) => check.mutate({ id: currentId, routing })}
             onChangeServices={() => setStep(1)}
             onClose={() => onOpenChange(false)}
           />
@@ -247,7 +248,7 @@ function NameStep({
 
 function ServicesStep({
   view, onSaved, onRefresh, onBack,
-}: { view: DomainSetupView; onSaved: (view: DomainSetupView) => void; onRefresh: () => void; onBack?: () => void }) {
+}: { view: DomainSetupView; onSaved: (view: DomainSetupView) => void; onRefresh: (routing?: RoutingChoice) => void; onBack?: () => void }) {
   const { t } = useTranslation()
   const { organizationId } = useWorkspace()
   const [receiving, setReceiving] = useState(view.domain.receiveProviderId)
@@ -334,7 +335,7 @@ export function ServiceChoice({
   selected: string | null
   onSelect: (id: string | null) => void
   service: ServiceLink | null
-  onCheck: () => void
+  onCheck: (routing?: RoutingChoice) => void
 }) {
   const { t } = useTranslation()
   const label = t(role === 'receive' ? 'domains.services.receive' : 'domains.services.send')
@@ -398,7 +399,7 @@ function RecordsStep({
   onView: (view: DomainSetupView) => void
   checking: boolean
   checkedAt: Date | null
-  onCheck: () => void
+  onCheck: (routing?: RoutingChoice) => void
   onChangeServices: () => void
   onClose: () => void
 }) {
@@ -448,7 +449,7 @@ function RecordsStep({
 
         <ServicesStatus view={view} onCheck={onCheck} />
 
-        {pending.length > 0 && <Automation view={view} onView={onView} />}
+        {(pending.length > 0 || view.services.receiving?.reason === 'cloudflareRoutingOff') && <Automation view={view} onView={onView} />}
 
         {pending.length > 0 && (
           <section className="space-y-3">
@@ -516,7 +517,7 @@ function RecordsStep({
           )}
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={onCheck} disabled={checking}>
+          <Button variant="outline" size="sm" onClick={() => onCheck()} disabled={checking}>
             <RefreshCw className={cn('size-3.5', checking && 'animate-spin')} />
             <span>{checking ? t('domains.records.checking') : t('domains.records.check')}</span>
           </Button>
@@ -527,7 +528,7 @@ function RecordsStep({
   )
 }
 
-function ServicesStatus({ view, onCheck }: { view: DomainSetupView; onCheck: () => void }) {
+function ServicesStatus({ view, onCheck }: { view: DomainSetupView; onCheck: (routing?: RoutingChoice) => void }) {
   const services = [view.services.receiving, view.services.sending].filter((service): service is ServiceLink => Boolean(service))
   if (!services.length) return null
   return (
@@ -539,13 +540,14 @@ function ServicesStatus({ view, onCheck }: { view: DomainSetupView; onCheck: () 
   )
 }
 
-function ServiceRow({ service, domain, onCheck }: { service: ServiceLink; domain: string; onCheck: () => void }) {
+function ServiceRow({ service, domain, onCheck }: { service: ServiceLink; domain: string; onCheck: (routing?: RoutingChoice) => void }) {
   const { t } = useTranslation()
   const driverName = useDriverName()
-  const [repairOpen, setRepairOpen] = useState(false)
   const provider = driverName(service.driver)
   const message = service.status === 'error'
     ? t('domains.service.vendorError', { provider, message: service.message ?? '' })
+    : service.reason === 'cloudflareCatchAllConflict' ? t('providerSetup.cloudflare.catchAllTitle')
+    : service.reason === 'cloudflareRoutingChoice' ? t('providerSetup.cloudflare.routingTitle')
     : service.reason && service.reason !== 'vendorError'
       ? t(`domains.service.${service.reason}`)
       : service.status === 'pending'
@@ -564,22 +566,18 @@ function ServiceRow({ service, domain, onCheck }: { service: ServiceLink; domain
           <span className="truncate text-sm font-medium">{service.name}</span>
         </div>
         {message && <p className="text-xs text-muted-foreground leading-relaxed break-words">{message}</p>}
-        {service.reason === 'cloudflareRoutingOff' && (
-          <Button size="sm" variant="outline" className="h-7" onClick={() => setRepairOpen(true)}>
-            <Wand2 className="size-3" />
-            <span>{t('domains.service.fixRouting')}</span>
-          </Button>
+        {(service.reason === 'cloudflareCatchAllConflict' || service.reason === 'cloudflareRoutingChoice') && (
+          <div className="space-y-2">
+            <p className="text-xs">{service.reason === 'cloudflareCatchAllConflict' && service.message
+              ? t('providerSetup.cloudflare.catchAllBody', { target: service.message })
+              : t('providerSetup.cloudflare.reviewRule', { domain })}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={() => onCheck('addresses')}>{t('providerSetup.cloudflare.routingAddresses')}</Button>
+              <Button size="sm" onClick={() => onCheck('all')}>{t(service.reason === 'cloudflareCatchAllConflict' ? 'providerSetup.cloudflare.confirmReplace' : 'providerSetup.cloudflare.routingAll')}</Button>
+            </div>
+          </div>
         )}
-        {repairOpen && (
-          <CloudflareSetupDialog
-            open={repairOpen}
-            onOpenChange={setRepairOpen}
-            connectionId={service.id}
-            domain={domain}
-            onFinished={onCheck}
-          />
-        )}
-        {service.reason === 'cloudflareManagesSending' && (
+        {(service.reason === 'cloudflareManagesSending' || service.reason === 'cloudflareRoutingOff') && (
           <Button asChild size="sm" variant="outline" className="h-7">
             <a href="https://dash.cloudflare.com/" target="_blank" rel="noreferrer">
               <span>{t('domains.service.openCloudflare')}</span>
@@ -633,9 +631,6 @@ function Automation({ view, onView }: { view: DomainSetupView; onView: (view: Do
         case 'changed':
           setNotice({ tone: 'warning', text: t('domains.automatic.changed') })
           break
-        case 'needsOwnership':
-          setNotice({ tone: 'warning', text: t('domains.automatic.needsOwnership') })
-          break
       }
       onView(result.view)
     },
@@ -648,16 +643,6 @@ function Automation({ view, onView }: { view: DomainSetupView; onView: (view: Do
 
   if (!view.automation) return null
   if (view.automation.state === 'needsToken') return <ConnectCloudflare view={view} onView={onView} />
-
-  if (view.automation.state === 'needsOwnership') {
-    return (
-      <Alert>
-        <Wand2 />
-        <AlertTitle>{t('domains.automatic.title')}</AlertTitle>
-        <AlertDescription>{t('domains.automatic.needsOwnership')}</AlertDescription>
-      </Alert>
-    )
-  }
 
   if (review) {
     return (

@@ -10,9 +10,9 @@ import { admin, lastLoginMethod, organization as organizationPlugin, twoFactor }
 import { eq, getTableColumns, isTable, sql } from "drizzle-orm";
 import journal from "../migrations/meta/_journal.json";
 import {
-  account, attachments, backgroundJobs, bootstrapInitialAdmin, claimBackgroundJob,
-  completeBackgroundJob, createDbClient, domains, failBackgroundJob, inboxes, inboundDedup, member,
-  messages, messageSearchDocuments, organization, platformSettings, runMigrations, schema, threads, user,
+  account, attachments, backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, createInitialAdmin, domains,
+  encryptSecret, failBackgroundJob, hasPlatformAdmin, inboxes, inboundDedup, issueInitialSetupToken, member, messages,
+  messageSearchDocuments, organization, platformSettings, runMigrations, schema, threads, user, verifyEncryptionKey, verifyInitialSetupToken,
 } from "./index";
 
 const client = createDbClient({ pglite: new PGlite() });
@@ -39,6 +39,19 @@ beforeAll(async () => {
 }, 20_000);
 
 afterAll(() => client.close());
+
+test("initializes an encryption canary once and rejects a changed secret or plaintext", async () => {
+  const secret = "original-database-encryption-secret";
+  const key = "system.encryptionCanary";
+  await Promise.all([verifyEncryptionKey(db, secret), verifyEncryptionKey(db, secret)]);
+  const selectCanary = () => db.select().from(platformSettings).where(eq(platformSettings.key, key));
+  const canary = await selectCanary();
+  expect(canary).toHaveLength(1);
+  await expect(verifyEncryptionKey(db, "different-database-encryption-secret")).rejects.toThrow("Restore the previous BETTER_AUTH_SECRET");
+  expect(await selectCanary()).toEqual(canary);
+  await db.update(platformSettings).set({ value: { encrypted: encryptSecret("unexpected", secret) } }).where(eq(platformSettings.key, key));
+  await expect(verifyEncryptionKey(db, secret)).rejects.toThrow("Restore the previous BETTER_AUTH_SECRET");
+});
 
 describe("PostgreSQL schema", () => {
   test("matches the installed Better Auth model fields", () => {
@@ -100,35 +113,45 @@ describe("initial administrator", () => {
   test("protects an existing email, creates an owner once, and signs in through Better Auth", async () => {
     await db.delete(organization);
     await db.insert(user).values({ id: "existing-user", name: "Existing user", email: "taken@example.test" });
-    await expect(bootstrapInitialAdmin(db, auth, {
-      ADMIN_EMAIL: "taken@example.test", ADMIN_PASSWORD: "properly long original password",
-    })).rejects.toThrow("already assigned");
-    const env = { ADMIN_EMAIL: "Admin@Example.test", ADMIN_PASSWORD: "properly long original password", ADMIN_NAME: "Platform Admin" };
-    const concurrent = await Promise.all([
-      bootstrapInitialAdmin(db, auth, env),
-      bootstrapInitialAdmin(db, auth, env),
-    ]);
-    const initial = concurrent.find((result) => result.created);
-    if (!initial) throw new Error("Initial administrator was not created");
-    expect(concurrent.filter((result) => result.created)).toHaveLength(1);
-    expect(initial.organizationId).toBeString();
-    expect(concurrent.map((result) => result.userId)).toEqual([initial.userId, initial.userId]);
+    expect(await hasPlatformAdmin(db)).toBe(false);
+    const evicted = await issueInitialSetupToken(db);
+    for (let i = 0; i < 8; i++) await issueInitialSetupToken(db);
+    const [first, second] = await Promise.all([issueInitialSetupToken(db), issueInitialSetupToken(db)]);
+    if (!first || !second || !evicted) throw new Error("Expected setup tokens from each startup");
+    expect(first).not.toBe(second);
+    expect(await verifyInitialSetupToken(db, evicted)).toBe(false);
+    expect(await verifyInitialSetupToken(db, first)).toBe(true);
+    expect(await verifyInitialSetupToken(db, second)).toBe(true);
 
-    const next = await bootstrapInitialAdmin(db, auth, {
-      ADMIN_EMAIL: "different@example.test", ADMIN_PASSWORD: "changed password", ADMIN_NAME: "Other",
-    });
-    expect(next).toEqual({ ...initial, created: false });
+    const input = { email: "Admin@Example.test", password: "properly long original password", name: "Platform Admin" };
+    await expect(createInitialAdmin(db, auth, { ...input, email: "taken@example.test" })).rejects.toMatchObject({ code: "email_taken" });
+    await expect(createInitialAdmin(db, auth, { ...input, password: "short" })).rejects.toMatchObject({ code: "invalid_input" });
+    const [created, duplicate] = await Promise.allSettled([
+      createInitialAdmin(db, auth, input),
+      createInitialAdmin(db, auth, input),
+    ]);
+    if (created.status !== "fulfilled") throw created.reason;
+    const initial = created.value;
+    expect(initial.organizationId).toBeString();
+    expect(duplicate).toMatchObject({ status: "rejected", reason: { code: "already_initialized" } });
+    expect(await hasPlatformAdmin(db)).toBe(true);
+    const [administrator] = await db.select().from(user).where(eq(user.id, initial.userId));
+    expect(administrator?.emailVerified).toBe(true);
+    expect(await issueInitialSetupToken(db)).toBeNull();
+    expect(await verifyInitialSetupToken(db, first)).toBe(false);
+    expect(await verifyInitialSetupToken(db, second)).toBe(false);
+    expect(await db.select().from(platformSettings).where(eq(platformSettings.key, "system.setupTokens"))).toEqual([]);
     const [owner] = await db.select().from(member);
     expect(owner).toMatchObject({
       userId: initial.userId, organizationId: initial.organizationId, role: "owner",
     });
     const [credential] = await db.select().from(account);
     expect(credential?.password).toBeString();
-    expect(credential?.password).not.toBe(env.ADMIN_PASSWORD);
+    expect(credential?.password).not.toBe(input.password);
     const session = await auth.api.signInEmail({
-      body: { email: "admin@example.test", password: env.ADMIN_PASSWORD },
+      body: { email: "admin@example.test", password: input.password },
     });
-    expect(session.user).toMatchObject({ id: initial.userId, name: env.ADMIN_NAME, role: "admin" });
+    expect(session.user).toMatchObject({ id: initial.userId, name: input.name, role: "admin" });
     expect((await db.select().from(user).where(eq(user.id, "existing-user")))[0]?.role).toBe("user");
   });
 });

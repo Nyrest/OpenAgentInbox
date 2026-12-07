@@ -7,7 +7,7 @@ import {
 } from "@openagentinbox/core";
 import {
   apiIdempotency, backgroundJobs, createDbClient, domains, eventSubscriptions, inboxes, member, messages as messageTable,
-  organization, providerConnections, runMigrations, threads, user,
+  organization, rateLimitWindows, runMigrations, threads, user,
 } from "@openagentinbox/db";
 import { type Scope } from "@openagentinbox/shared";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
@@ -43,12 +43,15 @@ const dns = {
   resolveNs: async () => [], resolveTxt: async () => [], resolveMx: async () => [], resolveCname: async () => [],
 };
 const domainService = new DomainService(db, authz, { dns });
-const providers = new ProviderService(db, authz, { env: { APP_ENCRYPTION_KEY: "ac".repeat(32) } });
+const providers = new ProviderService(db, authz, { encryptionKey: "ac".repeat(32) });
 const services: TransportServices = {
   db, authz, messages,
   attachments: new AttachmentService(db, authz, storage),
   domains: domainService,
-  domainSetup: new DomainSetupService(db, authz, providers, domainService, { dns, confirmationSecret: "rest-fixture" }),
+  domainSetup: new DomainSetupService(db, authz, providers, domainService, {
+    dns, confirmationSecret: "rest-fixture",
+    fetch: async () => Response.json({ success: true, result: [] }),
+  }),
   drafts: new DraftService(db, authz, messages),
   events: new EventService(db, authz, {
     encryptionKey: "89".repeat(32),
@@ -129,20 +132,23 @@ test("lists inbox pages without returning other tenants' inboxes or changing the
 });
 
 test("auth rate limits credentials independently and hash fallback ignores Bearer casing", async () => {
-  let clock = 10_000;
-  const limited = createRestHandler(services, { resourceUrl, rateLimiter: new MachineRateLimiter({
-    limit: 1, windowMs: 2_000, now: () => clock,
+  await db.delete(rateLimitWindows);
+  const replica = () => createRestHandler(services, { resourceUrl, rateLimiter: new MachineRateLimiter(db, {
+    limit: 1, windowMs: 60_000,
   }) });
-  const make = (header: string) => limited(new Request(resourceUrl + "/inboxes", { headers: { authorization: header } }));
-  expect((await make("Bearer oauth-api")).status).toBe(200);
-  const tooMany = await make("bearer oauth-api");
+  const limited = replica();
+  const requestWith = (header: string) => new Request(resourceUrl + "/inboxes", { headers: { authorization: header } });
+  const results = await Promise.all([limited(requestWith("Bearer oauth-api")), replica()(requestWith("bearer oauth-api"))]);
+  expect(results.map(({ status }) => status).sort()).toEqual([200, 429]);
+  const tooMany = results.find(({ status }) => status === 429)!;
   expect(tooMany.status).toBe(429);
-  expect(tooMany.headers.get("retry-after")).toBe("2");
+  expect(Number(tooMany.headers.get("retry-after"))).toBeGreaterThan(0);
+  expect(Number(tooMany.headers.get("retry-after"))).toBeLessThanOrEqual(60);
   expect(await tooMany.json()).toMatchObject({ error: { code: "rate_limited" } });
   const different = await limited(new Request(resourceUrl + "/inboxes", { headers: { "x-api-key": "valid" } }));
   expect(different.status).toBe(200);
-  clock += 2000;
-  expect((await make("Bearer oauth-api")).status).toBe(200);
+  await db.update(rateLimitWindows).set({ windowStart: new Date(0) });
+  expect((await limited(requestWith("Bearer oauth-api"))).status).toBe(200);
 });
 
 test("durably replays a keyed draft creation across handlers and rejects a conflicting request", async () => {
@@ -197,7 +203,7 @@ test("manages inbox aliases, access rules, automation rules, labels, members and
   expect((await request(`/organizations/org-b/domains/${detail.id}`)).status).toBe(403);
 });
 
-test("publishes provider capabilities and domain roles and archives unlinked connections", async () => {
+test("publishes provider capabilities and domain roles and rejects provider mutations", async () => {
   const path = "/organizations/org-a/providers";
   const list = await request(path);
   const [linked] = await list.json() as { id: string }[];
@@ -206,26 +212,21 @@ test("publishes provider capabilities and domain roles and archives unlinked con
     capabilities: { receive: false, send: true, deliveryEvents: false },
     domains: [{ id: "domain-a", name: "example.com", role: "send" }],
   });
-  expect((await request(`${path}/${linked!.id}`, { method: "DELETE" })).status).toBe(409);
+  const providerPath = `${path}/${linked!.id}`;
+  expect(await (await request(providerPath)).json()).toEqual(linked);
   expect((await request(path, {}, "limited")).status).toBe(403);
-  const created = await request(path, json("POST", {
-    driver: "resend", name: "Unlinked", fields: { apiKey: "re_unlinked_fixture" },
-  }));
-  expect(created.status).toBe(201);
-  const provider = await created.json() as { id: string };
-  expect(provider).toMatchObject({ fields: {}, configuredSecretFields: ["apiKey"], domains: [] });
-  const providerPath = `${path}/${provider.id}`;
-  expect((await request(providerPath, { method: "DELETE" })).status).toBe(204);
-  expect((await request(providerPath)).status).toBe(404);
+  for (const [route, method] of [
+    [path, "POST"], [providerPath, "PATCH"], [providerPath, "DELETE"], [`${providerPath}/test`, "POST"],
+  ] as const) {
+    expect([404, 405]).toContain((await request(route, { method })).status);
+  }
   expect(await (await request(path)).json()).toEqual([linked]);
-  const [stored] = await db.select().from(providerConnections).where(eq(providerConnections.id, provider.id));
-  expect(stored).toMatchObject({ enabled: false, archivedAt: expect.any(Date) });
 });
 
 test("assigns domain providers with the domain scope and rejects local parts that cannot receive outbound mail", async () => {
   const provider = await providers.create({ credential: "session", userId: "user-a", scopes: [] }, "org-a", {
     driver: "cloudflare", name: "Domain link fixture", fields: {
-      accountId: "fixture-account", apiToken: "fixture-token", webhookSecret: "cloudflare-domain-link-fixture-secret",
+      accountId: "fixture-account", apiToken: "cloudflare-api-test-token", webhookSecret: "cloudflare-domain-link-fixture-secret",
     },
   });
   await db.insert(domains).values({ id: "domain-link", organizationId: "org-a", name: "api-link.example" });
@@ -247,6 +248,62 @@ test("assigns domain providers with the domain scope and rejects local parts tha
   expect((await request("/organizations/org-a/inboxes", json("POST", invalid))).status).toBe(400);
   expect((await request("/inboxes/box-a", json("PATCH", { localPart: invalid.localPart }))).status).toBe(400);
   expect((await request("/inboxes/box-a/aliases", json("POST", invalid))).status).toBe(400);
+});
+
+test("REST applies pending ownership TXT with a scoped Cloudflare token and rejects a foreign verified claim", async () => {
+  const owner = { credential: "session" as const, userId: "user-a", scopes: [] };
+  const apiToken = "cloudflare-pending-dns-test-token";
+  const provider = await providers.create(owner, "org-a", {
+    driver: "cloudflare", name: "Pending DNS fixture", fields: { accountId: "fixture-account", apiToken },
+  });
+  const name = "pending-dns.example";
+  const pending = await domainService.create(owner, "org-a", { name });
+  const record = pending.dnsRecords.find(({ type }) => type === "TXT")!;
+  const calls: string[] = [];
+  const restDomains = new DomainService(db, authz, { dns, cloudflare: (domain) => setup.cloudflareDns(domain) });
+  const setup: DomainSetupService = new DomainSetupService(db, authz, providers, restDomains, {
+    dns, confirmationSecret: "rest-pending-dns",
+    async fetch(input, init) {
+      const path = new URL(input).pathname;
+      calls.push(path);
+      expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${apiToken}`);
+      if (path.endsWith("/zones")) {
+        return Response.json({ success: true, result: [{ id: "pending-zone", name, account: { id: "fixture-account" } }] });
+      }
+      if (path.endsWith("/dns_records/batch")) {
+        expect(JSON.parse(String(init?.body)).posts).toEqual([
+          expect.objectContaining({ type: "TXT", name: record.name, content: record.value }),
+        ]);
+        return Response.json({ success: true, result: {} });
+      }
+      expect(path).toBe("/client/v4/zones/pending-zone/dns_records");
+      return Response.json({ success: true, result: [] });
+    },
+  });
+  const rest = createRestHandler({ ...services, domains: restDomains, domainSetup: setup }, { resourceUrl });
+  function requestJson(path: string, method: string, body: unknown) {
+    const options = json(method, body);
+    const headers = new Headers(options.headers);
+    headers.set("x-api-key", "valid");
+    return rest(new Request(resourceUrl + path, { ...options, headers }));
+  }
+  const path = `/organizations/org-a/domains/${pending.id}/cloudflare`;
+  const body = { records: [{ type: "TXT", name: record.name, content: record.value }] };
+  const preview = await requestJson(path + "/preview", "POST", body);
+  expect(preview.status).toBe(200);
+  expect(await preview.json()).toMatchObject({ requiresConfirmation: false, changes: [expect.objectContaining({ action: "create" })] });
+  const applied = await requestJson(path + "/apply", "POST", body);
+  expect(applied.status).toBe(200);
+  expect(await applied.json()).toEqual({ applied: 1 });
+  expect(calls.filter((call) => call.endsWith("/dns_records/batch"))).toHaveLength(1);
+
+  await db.insert(domains).values({ organizationId: "org-b", name, status: "verified" });
+  calls.length = 0;
+  expect((await requestJson(path + "/preview", "POST", body)).status).toBe(409);
+  expect((await requestJson(path + "/apply", "POST", body)).status).toBe(409);
+  expect((await requestJson(`/domains/${pending.id}/providers`, "PUT", { sendProviderId: provider.id })).status).toBe(409);
+  expect(calls).toEqual([]);
+  await providers.remove(owner, "org-a", provider.id);
 });
 
 test("queues a send exactly once for an idempotency key and validates media types and method", async () => {
@@ -385,7 +442,10 @@ test("generates only the public routes in OpenAPI 3.1 and serves the pinned Scal
   expect(spec.openapi).toBe("3.1.0");
   expect(spec.servers).toEqual([{ url: "/api/v1" }]);
   expect(spec.paths?.["/inboxes/{inboxId}/messages"]?.post?.security).toEqual([{ ApiKey: [] }, { OAuthBearer: [] }]);
-  expect(spec.paths?.["/organizations/{organizationId}/providers/{providerId}"]?.delete?.summary).toBe("Archive a provider connection");
+  const providersPath = "/organizations/{organizationId}/providers";
+  expect(Object.keys(spec.paths?.[providersPath] ?? {})).toEqual(["get"]);
+  expect(Object.keys(spec.paths?.[`${providersPath}/{providerId}`] ?? {})).toEqual(["get"]);
+  expect(spec.paths?.[`${providersPath}/{providerId}/test`]).toBeUndefined();
   expect(spec.paths?.["/search"]?.get).toBeDefined();
   expect(spec.paths?.["/api/auth"]).toBeUndefined();
   expect(spec.paths?.["/mcp"]).toBeUndefined();

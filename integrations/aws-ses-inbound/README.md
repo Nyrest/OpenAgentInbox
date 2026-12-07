@@ -42,7 +42,7 @@ aws cloudformation deploy \
 | `TopicArn` | SES inbound SNS topic ARN field |
 | `ReadPolicyArn` | Attach to the IAM principal for the connection's AWS credentials |
 
-Set the provider's AWS Region to the stack Region. Organization-created providers require explicit AWS credentials. If you set `CreateIamUser=true`, create an access key for the user identified by `ReaderUserName` and configure it on the provider. Otherwise attach `ReadPolicyArn` to the IAM principal for the credentials you supply. [AWS access key management](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html)
+Set the provider's AWS Region to the stack Region. Enter explicit AWS credentials on the provider. If you set `CreateIamUser=true`, create an access key for the user identified by `ReaderUserName` and configure it on the provider. Otherwise attach `ReadPolicyArn` to the IAM principal for the credentials you supply. [AWS access key management](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html)
 
 The policy can read raw MIME only under the configured bucket prefix and confirm subscriptions to the inbound SNS topic. The app's optional bucket probe uses `HeadBucket`, which also requires `s3:ListBucket` on the bucket ARN. Test with an actual inbound email to verify the prefix-scoped policy. [S3 operation permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html)
 

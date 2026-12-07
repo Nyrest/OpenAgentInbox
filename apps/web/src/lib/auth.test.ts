@@ -1,13 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createHash, randomBytes } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
-import { authenticateMachine, transportErrorResponse } from '@openagentinbox/api-mcp/auth'
-import { AuthzService, OrganizationService, organizationInvitationToken, type SystemMail } from '@openagentinbox/core'
-import { apikey, createDbClient, domains, inboxes, invitation, oauthAccessToken, oauthClient, oauthConsent, oauthRefreshToken, runMigrations, user, verification } from '@openagentinbox/db'
-import { ForbiddenError, NotFoundError, UnauthorizedError } from '@openagentinbox/shared'
+import { authenticateMachine, MachineRateLimiter, transportErrorResponse } from '@openagentinbox/api-mcp/auth'
+import { allowSignUpKey, AuthzService, NotificationService, OrganizationService, organizationInvitationToken } from '@openagentinbox/core'
+import { apikey, createDbClient, domains, inboxes, invitation, oauthAccessToken, oauthClient, oauthConsent, oauthRefreshToken, platformSettings, runMigrations, user, verification } from '@openagentinbox/db'
+import { ForbiddenError, NotFoundError, UnauthorizedError, type ActorContext } from '@openagentinbox/shared'
 import { eq } from 'drizzle-orm'
 import { issueOrganizationApiKey } from './api-keys.server'
-import { createAuth, type Auth } from './auth'
+import { createAuth, issuePasswordResetLink, type Auth } from './auth'
 import { API_KEY_CONFIG_ID, API_KEY_PERMISSIONS_NAMESPACE } from './auth-constants'
 import { createCredentialVerifier } from './credentials.server'
 import { revokeAccountOAuthGrant } from './oauth-grants.server'
@@ -16,7 +16,6 @@ const origin = 'http://localhost:3000'
 const environment = {
   BETTER_AUTH_URL: origin,
   BETTER_AUTH_SECRET: 'auth-test-secret-d185a5aa-cotton-tangerine',
-  AUTH_ALLOW_SIGNUP: 'true',
 }
 const password = 'auth-test-signed-in-password'
 let connection: ReturnType<typeof createDbClient>
@@ -25,6 +24,7 @@ let auth: Auth
 beforeAll(async () => {
   connection = createDbClient({ pglite: new PGlite() })
   await runMigrations(connection.db)
+  await connection.db.insert(platformSettings).values({ key: allowSignUpKey, value: true })
   auth = createAuth(connection.db, environment)
 })
 
@@ -78,23 +78,51 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
       name: 'Bypass', email: 'bypass@example.test', password,
     }, identity.headers)).status).toBe(404)
 
-    const mail: SystemMail[] = []
-    const senderAuth = createAuth(connection.db, environment, async (message) => { mail.push(message) })
-    const email = 'first-owner@example.test'
-    expect((await authPost(senderAuth, 'request-password-reset', { email })).status).toBe(200)
-    expect((await authPost(senderAuth, 'send-verification-email', { email }, identity.headers)).status).toBe(200)
-    expect(mail).toMatchObject([
-      { to: email, text: expect.stringContaining('/api/auth/reset-password/'), idempotencyKey: expect.stringMatching(/^password-reset:[a-f0-9]{64}$/) },
-      { to: email, text: expect.stringContaining('/api/auth/verify-email?'), idempotencyKey: expect.stringMatching(/^email-verification:[a-f0-9]{64}$/) },
-    ])
+  })
+
+  test('only a platform admin can issue a one-hour, single-use password reset link', async () => {
+    const operator = await createIdentity('reset-operator')
+    const target = await createIdentity('reset-target')
+    const email = 'reset-target@example.test'
+    const db = connection.db
+    const authz = new AuthzService(db, createCredentialVerifier(auth))
+    const services = { auth, authz, db }
+    const targetActor = await authz.requireSession(target.headers)
+    await expect(issuePasswordResetLink(services, targetActor, target.userId)).rejects.toBeInstanceOf(ForbiddenError)
+    expect((await authPost(auth, 'request-password-reset', { email, redirectTo: '/reset-password' })).status).toBe(404)
+
+    await db.update(user).set({ role: 'admin' }).where(eq(user.id, operator.userId))
+    const operatorActor = await authz.requireSession(operator.headers)
+    const before = Date.now()
+    const link = await issuePasswordResetLink(services, operatorActor, target.userId)
+    const redirect = await auth.handler(new Request(link))
+    expect(redirect.status).toBe(302)
+    const destination = new URL(redirect.headers.get('location')!)
+    expect(destination.origin).toBe(origin)
+    expect(destination.pathname).toBe('/reset-password')
+    const token = destination.searchParams.get('token')!
+    const [entry] = await db.select().from(verification).where(eq(verification.identifier, `reset-password:${token}`))
+    expect(entry?.expiresAt.getTime()).toBeGreaterThanOrEqual(before + 3599_000)
+    expect(entry?.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 3600_000)
+
+    const newPassword = 'changed-by-platform-admin'
+    expect((await authPost(auth, 'reset-password', { token, newPassword })).status).toBe(200)
+    expect((await authPost(auth, 'reset-password', { token, newPassword: password })).status).toBe(400)
+    expect((await authPost(auth, 'sign-in/email', { email, password })).status).toBe(401)
+    expect((await authPost(auth, 'sign-in/email', { email, password: newPassword })).status).toBe(200)
   })
 
   test('disables public enrollment unless it is explicitly enabled', async () => {
-    const closedAuth = createAuth(connection.db, { ...environment, AUTH_ALLOW_SIGNUP: 'false' })
-    const response = await authPost(closedAuth, 'sign-up/email', {
-      name: 'Blocked', email: 'blocked@example.test', password,
-    })
-    expect(response.status).toBeGreaterThanOrEqual(400)
+    await connection.db.delete(platformSettings).where(eq(platformSettings.key, allowSignUpKey))
+    try {
+      const response = await authPost(auth, 'sign-up/email', {
+        name: 'Blocked', email: 'blocked@example.test', password,
+      })
+      expect(response.status).toBe(403)
+      expect(await response.json()).toMatchObject({ message: 'Sign up is disabled' })
+    } finally {
+      await connection.db.insert(platformSettings).values({ key: allowSignUpKey, value: true })
+    }
   })
 
   test('lets invited users register or verify their matching account with a one-use recipient link', async () => {
@@ -107,10 +135,16 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     const workspace = await service.create(ownerActor, { name: 'Invitations', slug: 'invitation-test' })
     const secret = environment.BETTER_AUTH_SECRET
     const existing = await service.createInvitation(ownerActor, workspace.id, { email: 'invite-existing@example.test', role: 'viewer' })
-    const existingToken = organizationInvitationToken(existing.id, secret)
+    const managedInvitation = await service.invitationForManager(ownerActor, workspace.id, existing.id)
+    const existingToken = organizationInvitationToken(managedInvitation.id, secret)
     await expect(service.invitationPreview(existing.id, secret)).rejects.toBeInstanceOf(NotFoundError)
+    const notifications = new NotificationService(connection.db, authz)
+    expect((await authz.requireSessionActor(existingActor)).emailVerified).toBe(false)
+    expect((await notifications.list(existingActor, { limit: 10 })).items).toEqual([])
+    expect(await notifications.unreadCount(existingActor)).toBe(0)
+    await expect(service.invitationForRecipient(existingActor, existing.id)).rejects.toBeInstanceOf(NotFoundError)
     await expect(service.acceptSignedInvitation(ownerActor, existingToken, secret)).rejects.toBeInstanceOf(NotFoundError)
-    await expect(service.acceptInvitation(existingActor, existing.id)).rejects.toBeInstanceOf(ForbiddenError)
+    await expect(service.acceptSignedInvitation(existingActor, existing.id, secret)).rejects.toBeInstanceOf(NotFoundError)
     await expect(service.acceptSignedInvitation(existingActor, existingToken, secret)).resolves.toMatchObject({ role: 'viewer' })
     const [verified] = await connection.db.select().from(user).where(eq(user.id, invitee.userId))
     expect(verified?.emailVerified).toBe(true)
@@ -119,11 +153,18 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     const newEmail = 'invite-new@example.test'
     const newInvite = await service.createInvitation(ownerActor, workspace.id, { email: newEmail, role: 'member' })
     const newToken = organizationInvitationToken(newInvite.id, secret)
-    const closedAuth = createAuth(connection.db, { ...environment, AUTH_ALLOW_SIGNUP: 'false' })
-    const { password: passwords } = await closedAuth.$context
+    const { password: passwords } = await auth.$context
     const credentials = { name: 'Newly invited', passwordHash: await passwords.hash(password) }
-    await expect(service.registerInvitedUser(newToken, secret, credentials)).resolves.toMatchObject({ role: 'member' })
-    expect((await authPost(closedAuth, 'sign-in/email', { email: newEmail, password })).status).toBe(200)
+    await connection.db.update(platformSettings).set({ value: false }).where(eq(platformSettings.key, allowSignUpKey))
+    try {
+      expect((await authPost(auth, 'sign-up/email', { name: credentials.name, email: newEmail, password })).status).toBe(403)
+      await expect(service.registerInvitedUser(newToken, secret, credentials)).resolves.toMatchObject({ role: 'member' })
+      const [registered] = await connection.db.select().from(user).where(eq(user.email, newEmail))
+      expect(registered?.emailVerified).toBe(true)
+      expect((await authPost(auth, 'sign-in/email', { email: newEmail, password })).status).toBe(200)
+    } finally {
+      await connection.db.update(platformSettings).set({ value: true }).where(eq(platformSettings.key, allowSignUpKey))
+    }
     await expect(service.registerInvitedUser(newToken, secret, credentials)).rejects.toBeInstanceOf(NotFoundError)
 
     const revoked = await service.createInvitation(ownerActor, workspace.id, { email: 'invite-revoked@example.test', role: 'member' })
@@ -134,6 +175,33 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     await connection.db.update(invitation).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(invitation.id, expired.id))
     await expect(service.registerInvitedUser(organizationInvitationToken(expired.id, secret), secret, credentials))
       .rejects.toBeInstanceOf(NotFoundError)
+  })
+
+  test('notifies a verified recipient and lets only that recipient retrieve the invitation', async () => {
+    const owner = await createIdentity('verified-invite-owner')
+    const db = connection.db
+    await db.update(user).set({ role: 'admin', emailVerified: true }).where(eq(user.id, owner.userId))
+    const email = 'verified-invitee@example.test'
+    const { user: invitee } = await auth.api.createUser({
+      headers: owner.headers, body: { name: 'Verified invitee', email, password },
+    })
+    expect(invitee.emailVerified).toBe(true)
+    const recipient: ActorContext = { credential: 'session', userId: invitee.id, scopes: [] }
+    const authz = new AuthzService(db, createCredentialVerifier(auth))
+    const service = new OrganizationService(db, authz)
+    const ownerActor = await authz.requireSession(owner.headers)
+    const workspace = await service.create(ownerActor, { name: 'Verified Invitations', slug: 'verified-invitations' })
+    const invitation = await service.createInvitation(ownerActor, workspace.id, { email, role: 'viewer' })
+
+    await expect(service.invitationForRecipient(recipient, invitation.id)).resolves.toEqual({ id: invitation.id })
+    const notifications = new NotificationService(db, authz)
+    expect((await notifications.list(recipient, { limit: 10 })).items).toMatchObject([{
+      kind: 'organization.invitation', organizationId: workspace.id, readAt: null,
+      data: { invitationId: invitation.id, organizationId: workspace.id, organizationName: workspace.name,
+        inviterName: 'verified-invite-owner', role: 'viewer' },
+    }])
+    expect(await notifications.unreadCount(ownerActor)).toBe(0)
+    await expect(service.invitationForRecipient(ownerActor, invitation.id)).rejects.toBeInstanceOf(NotFoundError)
   })
 
   test('hashes organization keys, enforces ownership, verifies scopes and tracks usage', async () => {
@@ -206,7 +274,7 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     const resourceUrl = `${origin}/api/v1`
     const authenticateKey = () => authenticateMachine(new Request(`${resourceUrl}/inboxes`, {
       headers: { Authorization: `Bearer ${issued.key}` },
-    }), authz, undefined, { resourceUrl })
+    }), authz, new MachineRateLimiter(connection.db), { resourceUrl })
     expect(await authenticateKey()).toMatchObject({ credential: 'apiKey', credentialId: issued.id })
     await connection.db.update(apikey).set({ rateLimitMax: 2 }).where(eq(apikey.id, issued.id))
     const throttled = await authenticateKey().then(() => null, transportErrorResponse)
@@ -288,10 +356,10 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     expect(await credentials.verifyOAuthToken(`${token}tampered`)).toBeNull()
     const authz = new AuthzService(connection.db, credentials)
     const request = new Request(resource, { headers: { Authorization: `Bearer ${token}` } })
-    expect(await authenticateMachine(request, authz, undefined, { resourceUrl: resource })).toMatchObject({
+    expect(await authenticateMachine(request, authz, new MachineRateLimiter(connection.db), { resourceUrl: resource })).toMatchObject({
       credential: 'oauth', scopes: ['messages:read'], userId: identity.userId,
     })
-    await expect(authenticateMachine(request, authz, undefined, { resourceUrl: `${origin}/api/v1` }))
+    await expect(authenticateMachine(request, authz, new MachineRateLimiter(connection.db), { resourceUrl: `${origin}/api/v1` }))
       .rejects.toBeInstanceOf(UnauthorizedError)
     const [grant] = await connection.db.select().from(oauthConsent).where(eq(oauthConsent.clientId, clientId))
     if (!grant) throw new Error('OAuth consent was not persisted')
@@ -311,7 +379,7 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     const rejected = await exchange(pendingCode)
     expect(rejected.status).toBe(400)
     expect(await rejected.json()).toMatchObject({ error: 'invalid_grant' })
-    await expect(authenticateMachine(request, authz, undefined, { resourceUrl: resource })).rejects.toBeInstanceOf(UnauthorizedError)
+    await expect(authenticateMachine(request, authz, new MachineRateLimiter(connection.db), { resourceUrl: resource })).rejects.toBeInstanceOf(UnauthorizedError)
 
     const next = await authorize()
     const nextConsent = new URL(next.headers.get('location') ?? '', origin)

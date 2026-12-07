@@ -3,7 +3,7 @@ import {
   errorCodeSchema, NotFoundError, ValidationError, type ActorContext, type InboxPermission, type OrgRole, type Scope,
 } from "@openagentinbox/shared";
 import { z } from "zod";
-import { authenticateMachine, credentialFingerprint, TransportError, transportErrorCodes, transportErrorResponse, type AuthenticatedRateLimiter } from "./auth";
+import { authenticateMachine, credentialFingerprint, MachineRateLimiter, TransportError, transportErrorCodes, transportErrorResponse, type AuthenticatedRateLimiter } from "./auth";
 import { contentDigest, IdempotencyStore, idempotencyKeySchema, mutationHash, verifyDigest } from "./idempotency";
 import type { TransportServices } from "./services";
 
@@ -317,6 +317,7 @@ function writeReply(status: number, data: unknown, replayed?: true) {
 
 export function createRouter(routes: readonly Route[], services: TransportServices, options: RestOptions = {}) {
   const store = new IdempotencyStore(services.db);
+  const rateLimiter = options.rateLimiter ?? new MachineRateLimiter(services.db);
   return async (request: Request) => {
     try {
       const url = new URL(request.url);
@@ -331,7 +332,7 @@ export function createRouter(routes: readonly Route[], services: TransportServic
         throw new TransportError("method_not_allowed", "Method not allowed", 405,
           { allow: matched.map(({ route }) => route.method.toUpperCase()).join(", ") });
       }
-      const actor = await authenticateMachine(request, services.authz, options.rateLimiter, options);
+      const actor = await authenticateMachine(request, services.authz, rateLimiter, options);
       return await selected.route.run({ request, url, services, actor, params: selected.params, store });
     } catch (error) {
       return transportErrorResponse(error, options);

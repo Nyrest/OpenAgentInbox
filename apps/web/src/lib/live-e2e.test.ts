@@ -9,6 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { inboxFilterCriteriaSchema } from '@openagentinbox/core'
 import { LOCALE_COOKIE_NAME, resources, SUPPORTED_LOCALES, type Locale } from '@openagentinbox/i18n'
+import { setupStateSchema, storageEnvSchema } from '@openagentinbox/shared'
 import { createAttachmentStorage, STORAGE_CACHE_PREFIX } from '@openagentinbox/storage'
 import { fromCrossJSON, toJSON } from 'seroval'
 import { Webhook } from 'standardwebhooks'
@@ -18,6 +19,8 @@ import { startMailFixture, startS3Fixture, startWebhookFixture, storageBucket } 
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url))
 const launch = fileURLToPath(new URL('./live-e2e-fixtures/launch.ts', import.meta.url))
+const workerPreload = fileURLToPath(new URL('./live-e2e-fixtures/worker-only-preload.ts', import.meta.url))
+const main = fileURLToPath(new URL('../main.ts', import.meta.url))
 const email = 'admin@example.com'
 const password = 'live-e2e-fixture-password'
 const sender = 'sender@example.net'
@@ -53,8 +56,8 @@ async function eventually<T>(label: string, read: () => T | undefined | Promise<
 }
 
 async function buildServer() {
-  const build = Bun.spawn([process.execPath, '--no-env-file', 'run', 'build'], {
-    cwd: repo, env: { ...process.env, NODE_ENV: 'production' }, stdout: 'pipe', stderr: 'pipe',
+  const build = Bun.spawn([process.execPath, '--no-env-file', 'exec', 'NODE_ENV=production bun --no-env-file run build'], {
+    cwd: repo, stdout: 'pipe', stderr: 'pipe',
   })
   const logs = Promise.all([new Response(build.stdout).text(), new Response(build.stderr).text()])
   try {
@@ -74,9 +77,16 @@ function launchApplication(env: Record<string, string | undefined>, webhookPort:
     cwd: repo, env, stdout: 'pipe', stderr: 'pipe',
     ipc(message) { if (message === 'web.ready') onReady?.() },
   })
-  const outputs = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
+  let stdout = ''
+  const output = child.stdout.pipeThrough(new TextDecoderStream())
+    .pipeTo(new WritableStream({ write(chunk) { stdout += chunk } })).then(() => stdout)
+  const outputs = Promise.all([output, new Response(child.stderr).text()])
   return {
     outputs,
+    setupLink: () => eventually('setup link', () => {
+      const match = /"event":"setup\.admin_required","url":"([^"]+)"/.exec(stdout)
+      return match && stdout.includes(`Open this link to create the administrator account: ${match[1]}`) ? match[1] : undefined
+    }),
     waitUntilListening: () => within(Promise.race([ready, child.exited.then(async (code) => {
       throw new Error(`Live app exited with code ${code}\n${(await outputs).join('\n')}`)
     })]), 15_000, 'live web server'),
@@ -96,10 +106,13 @@ function launchApplication(env: Record<string, string | undefined>, webhookPort:
   }
 }
 
-async function serverFunctionClient(origin: string, cookie: string) {
+async function serverFunctionClient(origin: string, cookie: string, extraHeaders?: Record<string, string>) {
   const directory = join(repo, 'apps/web/dist/server/assets')
   const files = await readdir(directory)
-  return async function call<T>(module: string, name: string, data: unknown, schema: z.ZodType<T>, method: 'GET' | 'POST' = 'POST'): Promise<T> {
+  return async function call<T>(
+    module: string, name: string, data: unknown, schema: z.ZodType<T>, method: 'GET' | 'POST' = 'POST',
+    { status = 200, onResponse }: { status?: number; onResponse?: (response: Response) => void } = {},
+  ): Promise<T> {
     const filename = files.find((file) => file.startsWith(`${module}.functions-`))
     if (!filename) throw new Error(`Missing compiled Server Function module ${module}`)
     const source = await Bun.file(join(directory, filename)).text()
@@ -108,12 +121,13 @@ async function serverFunctionClient(origin: string, cookie: string) {
     if (!action) throw new Error(`Missing compiled Server Function ${name}`)
     const url = new URL(`/_serverFn/${action[1]}`, origin)
     const payload = JSON.stringify(toJSON({ data }))
-    const headers = { cookie, origin, 'x-tsr-serverfn': 'true' }
+    const headers = { cookie, origin, 'x-tsr-serverfn': 'true', ...extraHeaders }
     if (method === 'GET') url.searchParams.set('payload', payload)
     const response = await realFetch(url, method === 'GET' ? { headers } : {
       method, headers: { ...headers, 'content-type': 'application/json' }, body: payload,
     })
-    expect(response.status).toBe(200)
+    expect(response.status).toBe(status)
+    onResponse?.(response)
     const envelope = z.object({ result: schema }).parse(fromCrossJSON(await response.json(), {}))
     return envelope.result
   }
@@ -135,7 +149,52 @@ async function assertLoginLocale(origin: string, acceptLanguage: Locale, expecte
   expect(title).toBe(resources[expected].translation.auth.signInTitle)
 }
 
-test('live production web and durable worker deliver Cloudflare mail and signed MCP webhooks', async () => {
+test('worker-only entry point runs without loading Better Auth or the built web server', async () => {
+  const authModule = fileURLToPath(new URL('./auth.ts', import.meta.url))
+  const rejected = Bun.spawnSync([process.execPath, '--no-env-file', '--preload', workerPreload, authModule], { cwd: repo })
+  expect(rejected.stderr.toString()).toContain('error: Worker-only mode tried to import')
+
+  const db = await PGlite.create()
+  const pg = new PGLiteSocketServer({ db, host: '127.0.0.1', port: 0, maxConnections: 10 })
+  const storage = startS3Fixture()
+  try {
+    await pg.start()
+    const worker = Bun.spawn([process.execPath, '--no-env-file', '--preload', workerPreload, main, 'worker'], {
+      cwd: repo, stdout: 'pipe', stderr: 'pipe', ipc() {},
+      env: {
+        DATABASE_URL: `postgresql://postgres:postgres@${pg.getServerConn()}/postgres?sslmode=disable`,
+        BETTER_AUTH_SECRET: randomBytes(32).toString('hex'),
+        S3_ENDPOINT: storage.server.url.origin, S3_BUCKET: storageBucket,
+        S3_ACCESS_KEY_ID: 'fixture-access-key', S3_SECRET_ACCESS_KEY: 'fixture-secret-key',
+      },
+    })
+    let stdout = ''
+    const output = worker.stdout.pipeThrough(new TextDecoderStream())
+      .pipeTo(new WritableStream({ write(chunk) { stdout += chunk } }))
+    const stderr = new Response(worker.stderr).text()
+    try {
+      await Promise.race([
+        eventually('worker startup', () => stdout.includes('"worker.ready"') ? true : undefined),
+        worker.exited.then(async (code) => { throw new Error(`Worker exited with code ${code}\n${await stderr}`) }),
+      ])
+      worker.send('stop')
+      expect(await within(worker.exited, 8_000, 'worker shutdown')).toBe(0)
+    } finally {
+      if (worker.exitCode === null) worker.kill()
+      await Promise.all([worker.exited, output, stderr])
+    }
+    expect(stdout).toContain('"worker.stopped"')
+    expect(stdout).not.toContain('setup.admin_required')
+    expect((await db.query("select key from platform_settings where key = 'system.setupTokens'")).rows).toEqual([])
+    expect((await db.query('select id from "user"')).rows).toEqual([])
+    expect((await db.query('select worker_id from worker_heartbeats')).rows).toEqual([])
+  } finally {
+    await Promise.all([pg.stop(), storage.server.stop(true)])
+    await db.close()
+  }
+}, 25_000)
+
+test('live production web sets up the administrator and delivers Cloudflare mail and signed MCP webhooks', async () => {
   await buildServer()
   const cleanup: (() => void | Promise<unknown>)[] = []
   let appOutputs: Promise<string[]> | undefined
@@ -160,15 +219,34 @@ test('live production web and durable worker deliver Cloudflare mail and signed 
     const { port, url: { origin } } = slot
     await slot.stop(true)
     const app = launchApplication({
-      SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TEMP: process.env.TEMP, TMP: process.env.TMP,
       NODE_ENV: 'production', PORT: String(port),
       DATABASE_URL: `postgresql://postgres:postgres@${pg.getServerConn()}/postgres?sslmode=disable`,
-      BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: randomBytes(32).toString('hex'), APP_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
-      ADMIN_EMAIL: email, ADMIN_PASSWORD: password, PUBLIC_URL: publicOrigin, ...storageEnv,
+      BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: randomBytes(32).toString('hex'),
+      ...storageEnv,
     }, webhook.server.port!, mail.server.port!)
     appOutputs = app.outputs
-    cleanup.push(() => app.stop())
+    cleanup.push(async () => {
+      await app.stop()
+      if (!failure) expect((await db.query('select id from rate_limit limit 1')).rows).toHaveLength(1)
+    })
     await app.waitUntilListening()
+    const link = new URL(await app.setupLink())
+    expect(link.origin).toBe(origin)
+    expect(link.pathname).toBe('/welcome')
+    const token = new URLSearchParams(link.hash.slice(1)).get('token')
+    if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error('Missing setup token in startup log')
+    for (const path of ['/', '/login', '/setup', '/invite', '/oauth/consent']) {
+      const response = await realFetch(origin + path, { redirect: 'manual' })
+      expect(response.status).toBe(307)
+      expect(new URL(response.headers.get('location')!, origin).pathname).toBe('/welcome')
+      await response.body?.cancel()
+    }
+    const welcome = await realFetch(link, { redirect: 'manual' })
+    expect(welcome.status).toBe(200)
+    const welcomeHtml = await welcome.text()
+    expect(welcomeHtml).toContain('docker compose logs app | grep welcome')
+    expect(welcomeHtml).not.toContain('autocomplete="new-password"')
+    expect(welcomeHtml).not.toContain(token)
 
     const clientAssets = await readdir(join(repo, 'apps/web/dist/client/assets'))
     const sesTemplateFile = clientAssets.find((file) => /^template-.+\.yaml$/.test(file))
@@ -197,7 +275,10 @@ test('live production web and durable worker deliver Cloudflare mail and signed 
       expect(response.status).toBe(status)
       return schema.parse(await response.json())
     }
-    await json('/api/health', z.object({ status: z.literal('ok') }))
+    await eventually('worker heartbeat', async () => {
+      const health = await json('/api/health', z.object({ status: z.literal('ok'), worker: z.enum(['ok', 'missing']) }))
+      return health.worker === 'ok' ? health : undefined
+    })
     const api = await json('/api/openapi.json', z.object({
       openapi: z.literal('3.1.0'), info: z.object({ title: z.string(), version: z.string() }),
       paths: z.record(z.string(), z.unknown()),
@@ -217,6 +298,37 @@ test('live production web and durable worker deliver Cloudflare mail and signed 
       issuer: z.literal(origin + '/api/auth'), code_challenge_methods_supported: z.array(z.string()),
     }))
     expect(issuer.code_challenge_methods_supported).toContain('S256')
+
+    const publicAction = await serverFunctionClient(origin, '')
+    const setupStatus = () => publicAction('initial-setup', 'getInitialSetupStatus', undefined, z.object({ needsAdmin: z.boolean() }), 'GET')
+    expect(await setupStatus()).toEqual({ needsAdmin: true })
+    const setupInput = { token, name: '  Platform Admin  ', email, password }
+    const limitedAction = await serverFunctionClient(origin, '', { 'x-forwarded-for': '198.51.100.10' })
+    const codeResult = z.object({ ok: z.literal(false), code: z.string() })
+    expect(await limitedAction('initial-setup', 'createInitialAdministrator', { ...setupInput, password: 'too short' }, codeResult))
+      .toEqual({ ok: false, code: 'invalid_input' })
+    for (let i = 0; i < 9; i++) {
+      expect(await limitedAction('initial-setup', 'createInitialAdministrator', { ...setupInput, token: 'wrong' }, codeResult))
+        .toEqual({ ok: false, code: 'invalid_token' })
+    }
+    await limitedAction('initial-setup', 'createInitialAdministrator', setupInput, codeResult, 'POST', {
+      status: 429,
+      onResponse(response) { expect(Number(response.headers.get('retry-after'))).toBeGreaterThan(0) },
+    })
+
+    let cookie = ''
+    expect(await publicAction('initial-setup', 'createInitialAdministrator', setupInput, z.object({ ok: z.literal(true) }), 'POST', {
+      onResponse(response) { cookie = response.headers.getSetCookie().map((value) => value.split(';', 1)[0]).join('; ') },
+    })).toEqual({ ok: true })
+    expect(cookie).toContain('session_token=')
+    expect(await setupStatus()).toEqual({ needsAdmin: false })
+    expect(await publicAction('initial-setup', 'createInitialAdministrator', setupInput, codeResult))
+      .toEqual({ ok: false, code: 'already_initialized' })
+    const initialized = await realFetch(origin + '/welcome', { redirect: 'manual' })
+    expect(initialized.status).toBe(307)
+    expect(new URL(initialized.headers.get('location')!, origin).pathname).toBe('/login')
+    await initialized.body?.cancel()
+
     for (const locale of SUPPORTED_LOCALES) await assertLoginLocale(origin, locale, locale)
     await assertLoginLocale(origin, 'ja', 'es', `${LOCALE_COOKIE_NAME}=es`)
 
@@ -225,17 +337,36 @@ test('live production web and durable worker deliver Cloudflare mail and signed 
     })
     expect(login.status).toBe(200)
     await login.body?.cancel()
-    const cookie = login.headers.getSetCookie().map((value) => value.split(';', 1)[0]).join('; ')
-    expect(cookie).toContain('session_token=')
-    await json('/api/auth/get-session', z.object({ user: z.object({ email: z.literal(email), role: z.literal('admin') }) }), 200, { headers: { cookie } })
+    const session = await json('/api/auth/get-session', z.object({
+      user: identified.extend({ email: z.literal(email), name: z.literal('Platform Admin'), role: z.literal('admin') }),
+    }), 200, { headers: { cookie } })
     const organizations = await json('/api/auth/organization/list', z.array(identified.extend({ slug: z.string() })), 200, { headers: { cookie } })
     const organizationId = id.parse(organizations.find(({ slug }) => slug === 'default')?.id)
     const action = await serverFunctionClient(origin, cookie)
+    const invitationResult = z.discriminatedUnion('ok', [
+      z.strictObject({ ok: z.literal(true), url: z.url() }),
+      z.strictObject({ ok: z.literal(false), code: z.string() }),
+    ])
+    const invite = (email: string) => action('org', 'createOrganizationInvitation', {
+      organizationId, invitation: { email, role: 'viewer' },
+    }, invitationResult)
+    expect(await invite('invalid')).toEqual({ ok: false, code: 'invalid_email' })
+    expect(await invite(email)).toEqual({ ok: false, code: 'already_member' })
+    expect(await invite('invitee@example.com')).toMatchObject({ ok: true })
+    expect(await invite('invitee@example.com')).toEqual({ ok: false, code: 'invitation_exists' })
+
     const setup = await realFetch(`${origin}/setup`, { headers: { cookie } })
     expect(setup.status).toBe(200)
     await setup.body?.cancel()
-    const setupState = await action('setup', 'getSetupState', undefined, z.object({ publicOrigin: z.string() }), 'GET')
+    const readSetup = () => action('setup', 'getSetupState', undefined,
+      z.object({ publicOrigin: z.string(), state: setupStateSchema }), 'GET')
+    expect((await readSetup()).publicOrigin).toBe(origin)
+    const systemSettings = z.object({ enhancedAvatar: z.boolean(), allowSignUp: z.boolean(), publicUrl: z.string().nullable() })
+    const changedSettings = await action('system-settings', 'updateSystemSettings', { publicUrl: publicOrigin }, systemSettings)
+    expect(changedSettings).toMatchObject({ publicUrl: publicOrigin, allowSignUp: false })
+    const setupState = await readSetup()
     expect(setupState.publicOrigin).toBe(publicOrigin)
+    expect(setupState.state).toMatchObject({ organizationId, steps: { mail: { status: 'pending' } } })
     const aiSettings = await realFetch(`${origin}/settings?tab=ai`, { headers: { cookie } })
     expect(aiSettings.status).toBe(200)
     const aiSettingsHtml = await aiSettings.text()
@@ -243,11 +374,10 @@ test('live production web and durable worker deliver Cloudflare mail and signed 
     expect(aiSettingsHtml).toContain('value="text-embedding-3-small"')
     expect(aiSettingsHtml).toContain('value="cohere/rerank-v3.5"')
     expect(await action('search', 'listAIProviders', undefined, z.array(z.unknown()), 'GET')).toEqual([])
-    const systemSettings = z.object({ enhancedAvatar: z.boolean() })
     const readSystemSettings = () => action('system-settings', 'getSystemSettings', undefined, systemSettings, 'GET')
     const updateSystemSettings = (enabled: boolean) =>
       action('system-settings', 'updateSystemSettings', { enhancedAvatar: enabled }, systemSettings)
-    const avatarCache = createAttachmentStorage(storageEnv)
+    const avatarCache = createAttachmentStorage(storageEnvSchema.parse(storageEnv))
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jp9sAAAAASUVORK5CYII='
     for (const address of [sender, inboxAddress]) {
       const hash = createHash('sha256').update(address).digest('hex')
@@ -255,27 +385,34 @@ test('live production web and durable worker deliver Cloudflare mail and signed 
     }
     const readAvatar = (address: string) =>
       action('avatars', 'getEnhancedAvatar', { email: address }, z.object({ src: z.string().nullable(), expiresAt: z.number() }))
-    expect(await readSystemSettings()).toEqual({ enhancedAvatar: true })
+    expect(await readSystemSettings()).toEqual({ ...changedSettings, enhancedAvatar: true })
     const avatar = await readAvatar(sender)
     expect(avatar.src).toBe(`data:image/png;base64,${png}`)
     expect(avatar.expiresAt).toBeGreaterThan(Date.now())
-    expect(await updateSystemSettings(false)).toEqual({ enhancedAvatar: false })
-    expect(await readSystemSettings()).toEqual({ enhancedAvatar: false })
+    expect(await updateSystemSettings(false)).toEqual({ ...changedSettings, enhancedAvatar: false })
+    expect(await readSystemSettings()).toEqual({ ...changedSettings, enhancedAvatar: false })
     expect(await readAvatar(inboxAddress)).toEqual({ src: null, expiresAt: 0 })
-    expect(await updateSystemSettings(true)).toEqual({ enhancedAvatar: true })
-    expect(await readSystemSettings()).toEqual({ enhancedAvatar: true })
+    expect(await updateSystemSettings(true)).toEqual({ ...changedSettings, enhancedAvatar: true })
+    expect(await readSystemSettings()).toEqual({ ...changedSettings, enhancedAvatar: true })
     expect((await readAvatar(inboxAddress)).src).toBe(avatar.src)
 
     const secret = randomBytes(32).toString('hex')
     const provider = await action('providers', 'createProviderConnection', {
       organizationId, connection: {
         name: 'Live Cloudflare', driver: 'cloudflare',
-        fields: { webhookSecret: secret, accountId: 'live-account', apiToken: 'fixture-token' },
+        fields: { webhookSecret: secret, accountId: 'live-account', apiToken: 'live-cloudflare-fixture-token' },
       },
     }, identified)
-    const connections = await action('providers', 'listProviderConnections', { organizationId },
-      z.array(identified.extend({ webhookUrl: z.string() })), 'GET')
-    expect(connections.find(({ id }) => id === provider.id)?.webhookUrl).toBe(`${publicOrigin}/webhooks/providers/${provider.id}`)
+    expect((await readSetup()).state.steps.mail.status).toBe('completed')
+    const provision = () => action('providers', 'runCloudflareSetup', { organizationId, input: { connectionId: provider.id } },
+      z.object({ connectionId: id, status: z.string() }))
+    expect(await provision()).toEqual({ connectionId: provider.id, status: 'partial' })
+    expect(await provision()).toEqual({ connectionId: provider.id, status: 'completed' })
+    expect(await action('providers', 'listProviderConnections', { organizationId },
+      z.array(identified.extend({ name: z.string(), webhookUrl: z.string() })), 'GET')).toEqual([
+      { id: provider.id, name: 'Live Cloudflare', webhookUrl: `${publicOrigin}/webhooks/providers/${provider.id}` },
+    ])
+    expect(await action('domains', 'listDomains', { organizationId }, z.array(identified), 'GET')).toEqual([])
     const domainId = 'live-domain'
     // Provision the test domain locally instead of performing real DNS verification.
     await db.query(`
@@ -419,6 +556,25 @@ test('live production web and durable worker deliver Cloudflare mail and signed 
     })
     expect(webhook.deliveries).toHaveLength(1)
     expect(mail.messages).toHaveLength(1)
+
+    const resetLink = await action('auth', 'createPasswordResetLink', { userId: session.user.id }, z.url())
+    const resetRedirect = await realFetch(resetLink, { redirect: 'manual' })
+    expect(resetRedirect.status).toBe(302)
+    const resetPage = new URL(resetRedirect.headers.get('location')!)
+    expect(resetPage.pathname).toBe('/reset-password')
+    const resetHtml = await realFetch(resetPage, { headers: { 'accept-language': 'en' } })
+    expect(resetHtml.status).toBe(200)
+    expect(await resetHtml.text()).toContain(resources.en.translation.resetPassword.title)
+    const newPassword = 'live-e2e-changed-password'
+    expect(await publicAction('auth', 'redeemPasswordResetLink', {
+      token: resetPage.searchParams.get('token'), newPassword,
+    }, z.boolean())).toBe(true)
+    const resetLogin = await realFetch(`${origin}/api/auth/sign-in/email`, {
+      method: 'POST', headers: { 'content-type': 'application/json', origin },
+      body: JSON.stringify({ email, password: newPassword }),
+    })
+    expect(resetLogin.status).toBe(200)
+    await resetLogin.body?.cancel()
   } catch (error) {
     failure = error
   } finally {

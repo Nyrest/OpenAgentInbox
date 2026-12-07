@@ -1,6 +1,8 @@
 import { createDbClient } from '@openagentinbox/db'
-import { runWorker } from '../../../../worker/src/index'
-import { startProductionServer } from '../../serve'
+import { loadServerEnv } from '@openagentinbox/shared'
+import { startInfrastructure } from '../infrastructure.server'
+import { startProductionServer } from '../../main'
+import { runWorker } from '../../worker'
 import { webhookHost } from './services'
 
 const webhookPort = Number(process.argv[2])
@@ -22,14 +24,31 @@ const stop = (message: unknown) => {
 process.on('message', stop)
 // PGlite has one backend session. Sharing a one-connection PostgreSQL pool keeps
 // each Parse/Bind/Sync cycle on that session, including while the worker claims jobs.
-const dbClient = createDbClient({ maxConnections: 1 })
+const env = loadServerEnv()
+const infrastructure = await startInfrastructure(env, createDbClient({ databaseUrl: env.DATABASE_URL, maxConnections: 1 }))
 try {
+  let workerScript: string | undefined
   const web = await startProductionServer({
-    hostname: '127.0.0.1', port: Number(process.env.PORT), runtime: { eventResolver, dbClient },
+    hostname: '127.0.0.1',
+    runtime: {
+      env, eventResolver, infrastructure,
+      async cloudflareFetch(url, init) {
+        const script = String(url)
+        if (init?.method !== 'PUT' || !script.startsWith('https://api.cloudflare.com/client/v4/accounts/live-account/workers/scripts/')) {
+          throw new Error('Unexpected Cloudflare setup request')
+        }
+        if (!workerScript) {
+          workerScript = script
+          return Response.json({ success: false }, { status: 503 })
+        }
+        if (script !== workerScript) throw new Error('Repair must update the same Worker')
+        return Response.json({ success: true })
+      },
+    },
   })
   try {
     const worker = runWorker({
-      signal: shutdown.signal, dbClient,
+      ...infrastructure, encryptionKey: env.BETTER_AUTH_SECRET, signal: shutdown.signal,
       async outboundFetch(url, init) {
         if (String(url) !== 'https://api.cloudflare.com/client/v4/accounts/live-account/email/sending/send') {
           throw new Error('Unexpected fixture mail endpoint')
@@ -53,7 +72,7 @@ try {
 } finally {
   process.off('message', stop)
   try {
-    await dbClient.close()
+    await infrastructure.close()
   } finally {
     process.disconnect?.()
   }

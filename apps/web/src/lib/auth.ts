@@ -1,20 +1,38 @@
-import { createHash } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { apiKey } from '@better-auth/api-key'
 import { i18n } from '@better-auth/i18n'
 import { getOAuthProviderApi, oauthProvider, type OAuthOptions } from '@better-auth/oauth-provider'
 import { passkey } from '@better-auth/passkey'
-import type { SystemMail } from '@openagentinbox/core'
-import { oauthClient, oauthConsent, schema, type Db } from '@openagentinbox/db'
+import { allowSignUpKey, type AuthzService } from '@openagentinbox/core'
+import { oauthClient, oauthConsent, platformSettings, schema, user, type Db } from '@openagentinbox/db'
 import { LOCALE_COOKIE_NAME } from '@openagentinbox/i18n'
-import { API_KEY_PREFIX, scopeSchema } from '@openagentinbox/shared'
+import { API_KEY_PREFIX, NotFoundError, scopeSchema, type ActorContext, type ServerEnv } from '@openagentinbox/shared'
 import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
-import { APIError, createAuthEndpoint, isAPIError } from 'better-auth/api'
+import { APIError, createAuthEndpoint, createAuthMiddleware, isAPIError } from 'better-auth/api'
 import { admin, lastLoginMethod, organization, twoFactor } from 'better-auth/plugins'
 import { and, eq, isNull } from 'drizzle-orm'
 import { z } from 'zod'
 import { API_KEY_CONFIG_ID, CLIENT_IP_HEADER } from './auth-constants'
 import { useOAuthGrantTransaction, withOAuthGrantLock } from './oauth-grant-transaction.server'
+
+const passwordResetContext = new AsyncLocalStorage<{ url?: string }>()
+
+export async function issuePasswordResetLink(
+  { db, auth, authz }: { db: Db; auth: Auth; authz: AuthzService },
+  actor: ActorContext,
+  userId: string,
+) {
+  await authz.requirePlatformAdmin(actor)
+  const [target] = await db.select({ email: user.email }).from(user).where(eq(user.id, userId))
+  if (!target) throw new NotFoundError()
+  const link: { url?: string } = {}
+  await passwordResetContext.run(link, () =>
+    auth.api.requestPasswordReset({ body: { email: target.email, redirectTo: '/reset-password' } }),
+  )
+  if (!link.url) throw new NotFoundError()
+  return link.url
+}
 
 function isOAuthOperator(user?: Record<string, unknown>) {
   if (!user) return false
@@ -40,16 +58,8 @@ function serializeOAuthGrantEndpoint<Endpoint extends (...args: never[]) => unkn
   })
 }
 
-export function createAuth(db: Db, env = process.env, sendMail?: (mail: SystemMail) => Promise<unknown>) {
-  if (!env.BETTER_AUTH_SECRET || Buffer.byteLength(env.BETTER_AUTH_SECRET) < 32) {
-    throw new Error('BETTER_AUTH_SECRET must contain at least 32 bytes')
-  }
-  const baseURL = new URL(env.BETTER_AUTH_URL || 'http://localhost:3000')
-  if (!['http:', 'https:'].includes(baseURL.protocol) || baseURL.username || baseURL.password ||
-      baseURL.pathname !== '/' || baseURL.search || baseURL.hash) {
-    throw new Error('BETTER_AUTH_URL must be an HTTP(S) origin')
-  }
-  const resource = baseURL.origin
+export function createAuth(db: Db, env: Pick<ServerEnv, 'BETTER_AUTH_URL' | 'BETTER_AUTH_SECRET'>) {
+  const resource = env.BETTER_AUTH_URL
   const authDb = useOAuthGrantTransaction(db)
   const oauthOptions = {
     loginPage: '/login',
@@ -110,7 +120,7 @@ export function createAuth(db: Db, env = process.env, sendMail?: (mail: SystemMa
 
   return betterAuth({
     appName: 'Open Agent Inbox',
-    baseURL: baseURL.origin,
+    baseURL: resource,
     basePath: '/api/auth',
     secret: env.BETTER_AUTH_SECRET,
     advanced: { ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] } },
@@ -124,26 +134,35 @@ export function createAuth(db: Db, env = process.env, sendMail?: (mail: SystemMa
       },
     },
     database: drizzleAdapter(authDb, { provider: 'pg', schema, transaction: true }),
-    disabledPaths: [...organizationWritePaths, ...adminPaths, oauthPlugin.endpoints.deleteOAuthConsent.path],
+    rateLimit: { storage: 'database' },
+    disabledPaths: [...organizationWritePaths, ...adminPaths, oauthPlugin.endpoints.deleteOAuthConsent.path, '/request-password-reset'],
+    databaseHooks: {
+      user: {
+        create: {
+          async before(_user, context) {
+            if (context?.path === adminPlugin.endpoints.createUser.path) return { data: { emailVerified: true } }
+          },
+        },
+      },
+    },
+    hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path !== '/sign-up/email') return
+        const [setting] = await db.select({ value: platformSettings.value }).from(platformSettings)
+          .where(eq(platformSettings.key, allowSignUpKey))
+        if (setting?.value !== true) throw new APIError('FORBIDDEN', { message: 'Sign up is disabled' })
+      }),
+    },
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 12,
-      disableSignUp: env.AUTH_ALLOW_SIGNUP !== 'true',
-      sendResetPassword: sendMail && (async ({ user, url, token }) => {
-        await sendMail({
-          to: user.email, subject: 'Reset your password', text: url,
-          idempotencyKey: 'password-reset:' + createHash('sha256').update(token).digest('hex'),
-        })
-      }),
-    },
-    emailVerification: sendMail ? {
-      async sendVerificationEmail({ user, url, token }) {
-        await sendMail({
-          to: user.email, subject: 'Verify your email address', text: url,
-          idempotencyKey: 'email-verification:' + createHash('sha256').update(token).digest('hex'),
-        })
+      disableSignUp: false,
+      resetPasswordTokenExpiresIn: 3600,
+      async sendResetPassword({ url }) {
+        const capture = passwordResetContext.getStore()
+        if (capture) capture.url = url
       },
-    } : undefined,
+    },
     user: {
       additionalFields: {
         locale: { type: 'string', required: false, input: false },
@@ -195,7 +214,7 @@ export function createAuth(db: Db, env = process.env, sendMail?: (mail: SystemMa
         localeCookie: LOCALE_COOKIE_NAME,
       }),
       twoFactor({ issuer: 'Open Agent Inbox' }),
-      passkey({ rpID: baseURL.hostname, rpName: 'Open Agent Inbox', origin: baseURL.origin }),
+      passkey({ rpID: new URL(resource).hostname, rpName: 'Open Agent Inbox', origin: resource }),
     ],
   })
 }

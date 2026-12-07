@@ -1,10 +1,10 @@
-import { providerSettingsInputSchema, setupStepSchema } from '@openagentinbox/shared'
+import { aiSetupStepSchema, providerSettingsInputSchema, setupStepSchema } from '@openagentinbox/shared'
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
 import { requireWebSession } from './session.server'
 
 const setupStepInput = z.strictObject({ step: setupStepSchema })
-const configInput = setupStepInput.extend({ settings: providerSettingsInputSchema })
+const configInput = z.strictObject({ step: aiSetupStepSchema, settings: providerSettingsInputSchema })
 
 export const getSetupState = createServerFn().handler(async () => {
   const { actor, auth, config } = await requireWebSession()

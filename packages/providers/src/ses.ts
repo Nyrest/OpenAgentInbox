@@ -36,11 +36,12 @@ export function sesOutboundCapabilities(fields: ProviderFields): OutboundProvide
 function awsConfig(fields: ProviderFields) {
   const region = required(fields, "region");
   if (!/^[a-z]{2}(?:-gov)?-[a-z]+-\d$/.test(region)) throw new ValidationError("Invalid AWS region");
-  const { accessKeyId, secretAccessKey, sessionToken } = fields;
-  if (Boolean(accessKeyId) !== Boolean(secretAccessKey)) throw new ValidationError("AWS requires both access key fields");
   return {
     region,
-    credentials: accessKeyId && secretAccessKey ? { accessKeyId, secretAccessKey, sessionToken } : undefined,
+    credentials: {
+      accessKeyId: required(fields, "accessKeyId"), secretAccessKey: required(fields, "secretAccessKey"),
+      sessionToken: fields.sessionToken,
+    },
     // The workload must decide whether retrying a send could cause duplicate delivery.
     maxAttempts: 1,
   };
@@ -199,7 +200,7 @@ async function readEnvelope(request: Request) {
 export function createSesInbound(fields: ProviderFields, options: SesOptions = {}): InboundProvider {
   const receipt = createSesReceiptHandler(fields, options);
   return {
-    driver: "ses", capabilities: sesInboundCapabilities, testConnection: receipt.testConnection,
+    testConnection: receipt.testConnection,
     async handleWebhook(request) { return receipt.receive(await readEnvelope(request)); },
   };
 }
@@ -245,10 +246,7 @@ export function createSesOutbound(fields: ProviderFields, options: SesOptions = 
     const requestOptions = { abortSignal: AbortSignal.timeout(timeoutMs) };
     return command instanceof SendEmailCommand ? client.send(command, requestOptions) : client.send(command, requestOptions);
   });
-  const receive = fields.eventsTopicArn ? createSesEventHandler(fields.eventsTopicArn, fields, options) : undefined;
   return {
-    driver: "ses",
-    capabilities: sesOutboundCapabilities(fields),
     async testConnection() {
       const account = await send(new GetAccountCommand({})).catch(() => {
         throw new ProviderError("Amazon SES account verification failed", "temporary");
@@ -277,7 +275,6 @@ export function createSesOutbound(fields: ProviderFields, options: SesOptions = 
       if (!result.MessageId) throw new ProviderError("Amazon SES returned no message ID", "unknown");
       return { messageId: result.MessageId, accepted: recipients(message).map(address), rejected: [] };
     },
-    handleWebhook: receive ? async (request) => receive(await readEnvelope(request)) : undefined,
   };
 }
 

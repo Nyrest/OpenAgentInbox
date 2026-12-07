@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-import { MachineRateLimiter } from '@openagentinbox/api-mcp/auth'
 import { STORAGE_CACHE_MAX_BYTES, STORAGE_CACHE_TTL_MS, type S3AttachmentStorage } from '@openagentinbox/storage'
 
 const avatarProviders = [
@@ -8,7 +7,6 @@ const avatarProviders = [
 ]
 const avatarTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'])
 const fallback = () => ({ src: null, expiresAt: Date.now() + 60_000 })
-const lookupLimit = new MachineRateLimiter({ limit: 120 })
 
 type Avatar = { src: string | null; expiresAt: number }
 type AvatarCache = Pick<S3AttachmentStorage, 'readCache' | 'writeCache'>
@@ -44,7 +42,7 @@ async function readImage(response: Response) {
 export function createAvatarResolver(request: AvatarRequest = fetch) {
   const pending = new Map<string, Promise<Avatar>>()
 
-  async function lookup(cache: AvatarCache, hash: string, userId: string): Promise<Avatar> {
+  async function lookup(cache: AvatarCache, hash: string, consumeLookup: () => Promise<void>): Promise<Avatar> {
     const read = (type: 'avatars' | 'avatar-misses') =>
       cache.readCache(type, hash, AbortSignal.timeout(2_000)).catch(() => null)
     const [avatar, miss] = await Promise.all([read('avatars'), read('avatar-misses')])
@@ -53,7 +51,7 @@ export function createAvatarResolver(request: AvatarRequest = fetch) {
     }
     if (miss) return { src: null, expiresAt: miss.expiresAt }
 
-    lookupLimit.consume(userId)
+    await consumeLookup()
     const write = async (type: 'avatars' | 'avatar-misses', bytes: Uint8Array, contentType: string) => {
       const expiresAt = Date.now() + STORAGE_CACHE_TTL_MS[type]
       await cache.writeCache(type, hash, bytes, contentType, AbortSignal.timeout(2_000)).catch(() => {})
@@ -84,11 +82,11 @@ export function createAvatarResolver(request: AvatarRequest = fetch) {
     return { src: null, expiresAt }
   }
 
-  return (cache: AvatarCache, email: string, userId: string) => {
+  return (cache: AvatarCache, email: string, consumeLookup: () => Promise<void>) => {
     const hash = createHash('sha256').update(email.trim().toLowerCase()).digest('hex')
     const existing = pending.get(hash)
     if (existing) return existing
-    const result = lookup(cache, hash, userId).catch(fallback).finally(() => pending.delete(hash))
+    const result = lookup(cache, hash, consumeLookup).catch(fallback).finally(() => pending.delete(hash))
     pending.set(hash, result)
     return result
   }

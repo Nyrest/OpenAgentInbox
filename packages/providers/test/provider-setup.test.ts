@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import {
-  AwsSetupClient, CloudflareSetupClient, cloudflareTokenTemplateUrl, cloudflareWorkerName, getProviderCapabilities, mergeSpf, sesInboundMxRecord,
+  AwsSetupClient, CloudflareSetupClient, cloudflareTokenTemplateUrl, cloudflareWorkerName, getProviderCapabilities,
   type AwsSetupClients, type ProviderFetch,
 } from "../src";
 
@@ -63,12 +63,6 @@ test("token template link pre-fills only documented Cloudflare permission keys",
   expect(url.searchParams.get("zoneId")).toBe("all");
 });
 
-test("SPF merge keeps existing senders and adds Cloudflare before the all mechanism", () => {
-  expect(mergeSpf("v=spf1 include:amazonses.com ~all")).toBe("v=spf1 include:amazonses.com include:_spf.mx.cloudflare.net ~all");
-  expect(mergeSpf("\"v=spf1 include:_spf.mx.cloudflare.net ~all\"")).toBe("v=spf1 include:_spf.mx.cloudflare.net ~all");
-  expect(mergeSpf("v=spf1 mx")).toBe("v=spf1 mx include:_spf.mx.cloudflare.net");
-});
-
 test("Cloudflare plan flags MX that would be replaced, SPF changes, a foreign catch-all, and missing permissions", async () => {
   const { fetcher } = cloudflareFake({
     "GET /zones/zone1/email/routing": () => ok({ enabled: false, status: "unconfigured" }),
@@ -76,7 +70,7 @@ test("Cloudflare plan flags MX that would be replaced, SPF changes, a foreign ca
       { type: "MX", name: "example.com", content: "route1.mx.cloudflare.net", priority: 12 },
       { type: "TXT", name: "example.com", content: "v=spf1 include:_spf.mx.cloudflare.net ~all" },
     ]),
-    "GET /zones/zone1/dns_records?name.exact=example.com&per_page=100": () => ok([
+    "GET /zones/zone1/dns_records": () => ok([
       { id: "mx1", type: "MX", name: "example.com", content: "mx.oldhost.net", priority: 10 },
       { id: "spf1", type: "TXT", name: "example.com", content: "\"v=spf1 include:amazonses.com ~all\"" },
       { id: "a1", type: "A", name: "example.com", content: "192.0.2.1" },
@@ -84,15 +78,29 @@ test("Cloudflare plan flags MX that would be replaced, SPF changes, a foreign ca
     "GET /zones/zone1/email/routing/rules/catch_all": () => ok({
       enabled: true, actions: [{ type: "forward", value: ["owner@elsewhere.net"] }], matchers: [{ type: "all" }],
     }),
-    "GET /accounts/acct1/workers/scripts": () => ({ status: 403, body: { success: false, errors: [{ code: 10000, message: "Authentication error" }] } }),
+    "GET /zones/zone1/email/routing/rules": () => ({ status: 403, body: { success: false, errors: [{ code: 10000, message: "Authentication error" }] } }),
   });
-  const plan = await new CloudflareSetupClient(token, fetcher).plan(zone);
-  expect(plan.missingPermissions).toEqual(["workersScripts"]);
+  const plan = await new CloudflareSetupClient(token, fetcher).plan(zone, "worker");
+  expect(plan.missingPermissions).toEqual(["emailRoutingRules"]);
   expect(plan.routingEnabled).toBe(false);
-  expect(plan.conflictingMx.map((record) => record.content)).toEqual(["mx.oldhost.net"]);
-  expect(plan.spfUpdate?.after).toBe("v=spf1 include:amazonses.com include:_spf.mx.cloudflare.net ~all");
+  expect(plan.requiredRecords.map((record) => record.type)).toEqual(["MX", "TXT"]);
   expect(plan.catchAllConflict).toBe(true);
   expect(plan.requiresDnsConfirmation).toBe(true);
+  await expect(new CloudflareSetupClient(token, fetcher).enableRouting(plan)).rejects.toThrow("Review");
+});
+
+test("Cloudflare routes with a changed MX priority or duplicate SPF records require DNS review", async () => {
+  const mx = { type: "MX", name: zone.name, content: "route1.mx.cloudflare.net", priority: 10 };
+  const spf = { type: "TXT", name: zone.name, content: "v=spf1 include:_spf.mx.cloudflare.net ~all" };
+  for (const existing of [[{ ...mx, priority: 5 }], [mx, spf, spf], [mx, spf]]) {
+    const { fetcher } = cloudflareFake({
+      "GET /zones/zone1/email/routing": () => ok({ enabled: false }),
+      "GET /zones/zone1/email/routing/dns": () => ok([mx, spf]),
+      "GET /zones/zone1/dns_records": () => ok(existing),
+      "GET /zones/zone1/email/routing/rules/catch_all": () => ok({ enabled: false }),
+    });
+    expect((await new CloudflareSetupClient(token, fetcher).plan(zone)).requiresDnsConfirmation).toBe(existing.length !== 2);
+  }
 });
 
 test("Cloudflare setup uploads the Worker with a secret binding, enables routing, and points the catch-all at it", async () => {
@@ -104,10 +112,7 @@ test("Cloudflare setup uploads the Worker with a secret binding, enables routing
       uploaded = call.body as FormData;
       return ok({ id: workerName });
     },
-    "DELETE /zones/zone1/dns_records/mx1": () => ok({ id: "mx1" }),
-    "PATCH /zones/zone1/dns_records/spf1": () => ok({ id: "spf1" }),
     "POST /zones/zone1/email/routing/dns": () => ok({ enabled: true, status: "ready" }),
-    "GET /zones/zone1/email/routing": () => ok({ enabled: true, status: "ready" }),
     "PUT /zones/zone1/email/routing/rules/catch_all": () => ok({ enabled: true }),
   });
   const client = new CloudflareSetupClient(token, fetcher);
@@ -117,25 +122,42 @@ test("Cloudflare setup uploads the Worker with a secret binding, enables routing
   const module = uploaded!.get("worker.js") as Blob;
   expect(module.type).toBe("application/javascript+module");
 
-  const status = await client.enableRouting({
-    zone, missingPermissions: [], routingEnabled: false, routingStatus: null, requiredRecords: [],
-    conflictingMx: [{ id: "mx1", type: "MX", name: "example.com", content: "mx.oldhost.net" }],
-    spfUpdate: { before: { id: "spf1", type: "TXT", name: "example.com", content: "v=spf1 ~all" }, after: "v=spf1 include:_spf.mx.cloudflare.net ~all" },
-    catchAll: null, catchAllConflict: false, requiresDnsConfirmation: true,
+  await client.enableRouting({
+    zone, missingPermissions: [], routingEnabled: false, requiredRecords: [],
+    catchAll: null, routesAddresses: false, catchAllConflict: false, requiresDnsConfirmation: false,
   });
-  expect(status).toEqual({ status: "ready", enabled: true });
   await client.routeCatchAll("zone1", workerName);
   expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
     `PUT /accounts/acct1/workers/scripts/${workerName}`,
-    "DELETE /zones/zone1/dns_records/mx1",
-    "PATCH /zones/zone1/dns_records/spf1",
     "POST /zones/zone1/email/routing/dns",
-    "GET /zones/zone1/email/routing",
     "PUT /zones/zone1/email/routing/rules/catch_all",
   ]);
   expect(calls.at(-1)!.body).toEqual({
     name: "OpenAgentInbox", enabled: true, matchers: [{ type: "all" }], actions: [{ type: "worker", value: [workerName] }],
   });
+});
+
+test("address routing respects foreign rules and finds this Worker beyond the first page", async () => {
+  const workerName = "my-worker";
+  const literal = (value: string) => [{ type: "literal", field: "to", value }];
+  const { calls, fetcher } = cloudflareFake({
+    "GET /zones/zone1/email/routing": () => ok({ enabled: true }),
+    "GET /zones/zone1/email/routing/dns": () => ok([]),
+    "GET /zones/zone1/dns_records": () => ok([]),
+    "GET /zones/zone1/email/routing/rules/catch_all": () => ok({ enabled: true, actions: [{ type: "drop" }] }),
+    "GET /zones/zone1/email/routing/rules": ({ path }) => ok(path.endsWith("page=1")
+      ? [{ id: "external", enabled: true, matchers: literal("owner@example.com"), actions: [{ type: "forward" }] }]
+      : [{ id: "ours", enabled: true, matchers: literal("mail@example.com"), actions: [{ type: "worker", value: [workerName] }] }],
+    { result_info: { total_pages: 2 } }),
+    "POST /zones/zone1/email/routing/rules": () => ok({}),
+  });
+  const client = new CloudflareSetupClient(token, fetcher);
+  expect((await client.plan(zone, workerName)).routesAddresses).toBe(true);
+  await client.routeAddresses(zone.id, workerName, ["mail@example.com", "new@example.com"]);
+  await expect(client.routeAddresses(zone.id, workerName, ["owner@example.com"])).rejects.toThrow("already handles");
+  const writes = calls.filter((call) => call.method !== "GET");
+  expect(writes.map((call) => call.method)).toEqual(["POST"]);
+  expect(writes[0]!.body).toMatchObject({ matchers: literal("new@example.com") });
 });
 
 test("Cloudflare API errors keep the vendor message so the user knows what to fix", async () => {
@@ -162,53 +184,80 @@ function awsFake(handlers: Record<string, (input: Record<string, unknown>) => un
 
 const credentials = { region: "us-west-2", accessKeyId: "AKIAEXAMPLEKEY123456", secretAccessKey: "secret/example/key/abcdefghij" };
 
-test("SES receiving setup creates private storage and adds a rule to the existing active rule set", async () => {
+test("SES account setup prepares policies and activates a receipt rule set only when none exists", async () => {
   const topicArn = "arn:aws:sns:us-west-2:123456789012:openagentinbox-inbound-abcdef123456";
-  const { clients, calls } = awsFake({
-    CreateTopicCommand: () => ({ TopicArn: topicArn }),
-    CreateBucketCommand: () => ({}),
-    PutPublicAccessBlockCommand: () => ({}),
-    PutBucketLifecycleConfigurationCommand: () => ({}),
-    SubscribeCommand: () => ({ SubscriptionArn: "pending confirmation" }),
-    DescribeActiveReceiptRuleSetCommand: () => ({ Metadata: { Name: "existing-set" } }),
-    PutBucketPolicyCommand: () => ({}),
-    CreateReceiptRuleCommand: () => ({}),
-  });
-  const client = new AwsSetupClient(credentials, clients);
-  const target = await client.prepareReceiving("abcdef123456");
-  expect(target).toEqual({ topicArn, bucket: "openagentinbox-inbound-123456789012-abcdef123456", objectPrefix: "inbound/" });
-  await client.subscribe(topicArn, "https://mail.example.com/webhooks/providers/conn1");
-  const result = await client.activateReceiving("abcdef123456", "Example.com", target);
-  expect(result.ruleSetName).toBe("existing-set");
-  expect(result.mx).toEqual(sesInboundMxRecord("us-west-2", "example.com"));
-  expect(result.mx.value).toBe("inbound-smtp.us-west-2.amazonaws.com");
-  const names = calls.map((call) => call.name);
-  // An existing active rule set is extended, never replaced or re-activated.
-  expect(names).not.toContain("CreateReceiptRuleSetCommand");
-  expect(names).not.toContain("SetActiveReceiptRuleSetCommand");
-  const policy = JSON.parse(String(calls.find((call) => call.name === "PutBucketPolicyCommand")!.input.Policy));
-  expect(policy.Statement[0].Condition.StringEquals["AWS:SourceArn"])
-    .toBe("arn:aws:ses:us-west-2:123456789012:receipt-rule-set/existing-set:receipt-rule/openagentinbox-abcdef123456");
-  expect(calls.find((call) => call.name === "CreateBucketCommand")!.input.CreateBucketConfiguration).toEqual({ LocationConstraint: "us-west-2" });
-  const rule = calls.find((call) => call.name === "CreateReceiptRuleCommand")!.input.Rule as Record<string, unknown>;
-  expect(rule).toMatchObject({ Enabled: true, ScanEnabled: true, Recipients: ["example.com"] });
+  for (const activeName of [undefined, "existing-set"]) {
+    const { clients, calls } = awsFake({
+      CreateTopicCommand: () => ({ TopicArn: topicArn }),
+      CreateBucketCommand: () => ({}), PutPublicAccessBlockCommand: () => ({}), PutBucketLifecycleConfigurationCommand: () => ({}),
+      DescribeActiveReceiptRuleSetCommand: () => ({ Metadata: { Name: activeName } }),
+      CreateReceiptRuleSetCommand: () => ({}), SetActiveReceiptRuleSetCommand: () => ({}),
+      PutBucketPolicyCommand: () => ({}), SetTopicAttributesCommand: () => ({}), SubscribeCommand: () => ({}),
+    });
+    const client = new AwsSetupClient(credentials, clients);
+    const inboundBucket = "openagentinbox-inbound-123456789012-abcdef123456";
+    const target = activeName ? await client.prepareReceiving("new-provider-id", { inboundTopicArn: topicArn, inboundBucket, inboundObjectPrefix: "inbound/" })
+      : await client.prepareReceiving("abcdef123456");
+    expect(calls.find((call) => call.name === "CreateTopicCommand")!.input.Name).toBe("openagentinbox-inbound-abcdef123456");
+    expect(target).toEqual({ topicArn, bucket: "openagentinbox-inbound-123456789012-abcdef123456", objectPrefix: "inbound/" });
+    await client.subscribe(topicArn, "https://mail.example.com/webhooks/providers/conn1");
+    const names = calls.map((call) => call.name);
+    expect(names.includes("CreateReceiptRuleSetCommand")).toBe(!activeName);
+    expect(names.includes("SetActiveReceiptRuleSetCommand")).toBe(!activeName);
+    expect(names).not.toContain("CreateReceiptRuleCommand");
+    const s3 = JSON.parse(String(calls.find((call) => call.name === "PutBucketPolicyCommand")!.input.Policy));
+    const sns = JSON.parse(String(calls.find((call) => call.name === "SetTopicAttributesCommand")!.input.AttributeValue));
+    expect(s3.Statement[0].Condition).toEqual(sns.Statement[0].Condition);
+    const oldRule = `arn:aws:ses:us-west-2:123456789012:receipt-rule-set/${activeName ?? "openagentinbox"}:receipt-rule/openagentinbox-abcdef123456`;
+    expect(s3.Statement[0].Condition.ArnLike["AWS:SourceArn"]).toEqual([oldRule, `${oldRule}-*`]);
+  }
 });
 
-test("SES receiving setup creates and activates a rule set only when none is active", async () => {
+test("SES account repair reuses operator-supplied topics, storage and configuration sets", async () => {
   const { clients, calls } = awsFake({
-    DescribeActiveReceiptRuleSetCommand: () => ({}),
-    PutBucketPolicyCommand: () => ({}),
-    CreateReceiptRuleSetCommand: () => ({}),
-    CreateReceiptRuleCommand: () => ({}),
-    SetActiveReceiptRuleSetCommand: () => ({}),
+    DescribeActiveReceiptRuleSetCommand: () => ({ Metadata: { Name: "operator-set" } }),
+    CreateConfigurationSetCommand: () => ({}), CreateConfigurationSetEventDestinationCommand: () => ({}),
   });
-  await new AwsSetupClient(credentials, clients).activateReceiving("abcdef123456", "example.com", {
-    topicArn: "arn:aws:sns:us-west-2:123456789012:t", bucket: "b", objectPrefix: "inbound/",
+  const client = new AwsSetupClient(credentials, clients);
+  const topicArn = "arn:aws:sns:us-west-2:123456789012:manual";
+  expect(await client.prepareReceiving("123456", { inboundTopicArn: topicArn })).toEqual({
+    topicArn, bucket: undefined, objectPrefix: undefined,
   });
-  expect(calls.map((call) => call.name)).toEqual([
-    "DescribeActiveReceiptRuleSetCommand", "PutBucketPolicyCommand", "CreateReceiptRuleSetCommand",
-    "CreateReceiptRuleCommand", "SetActiveReceiptRuleSetCommand",
+  expect(await client.prepareReceiving("123456", {
+    inboundTopicArn: topicArn, inboundBucket: "customer-mail", inboundObjectPrefix: "mail/",
+  })).toEqual({ topicArn, bucket: "customer-mail", objectPrefix: "mail/" });
+  expect(await client.prepareSending("123456", { eventsTopicArn: topicArn, configurationSet: "custom" })).toEqual({
+    topicArn, configurationSet: "custom",
+  });
+  expect(await client.prepareSending("123456", { eventsTopicArn: topicArn })).toEqual({
+    topicArn, configurationSet: "openagentinbox-123456",
+  });
+  expect(calls.map(({ name }) => name)).toEqual([
+    "DescribeActiveReceiptRuleSetCommand", "DescribeActiveReceiptRuleSetCommand",
+    "CreateConfigurationSetCommand", "CreateConfigurationSetEventDestinationCommand",
   ]);
+});
+
+test("SES domain setup creates independent rules and repeated checks reuse a matching recipient", async () => {
+  const rules: Record<string, unknown>[] = [];
+  const { clients, calls } = awsFake({
+    DescribeActiveReceiptRuleSetCommand: () => ({ Metadata: { Name: "existing-set" }, Rules: rules }),
+    CreateReceiptRuleCommand: ({ Rule }) => rules.push(Rule as Record<string, unknown>),
+  });
+  const client = new AwsSetupClient(credentials, clients);
+  const target = { topicArn: "arn:aws:sns:us-west-2:123456789012:openagentinbox-inbound-eeeeeeeeeeee", bucket: "inbound-bucket", objectPrefix: "inbound/" };
+  await client.activateReceiving("abcdef123456", "Example.com", target);
+  await client.activateReceiving("abcdef123456", "example.net", target);
+  await client.activateReceiving("abcdef123456", "example.com", target);
+  expect(rules.map((rule) => rule.Recipients)).toEqual([["example.com"], ["example.net"]]);
+  expect(new Set(rules.map((rule) => rule.Name)).size).toBe(2);
+  expect(String(rules[0]!.Name)).toStartWith("openagentinbox-eeeeeeeeeeee-");
+  expect(rules[0]).toMatchObject({ Enabled: true, ScanEnabled: true, Actions: [{ S3Action: {
+    BucketName: target.bucket, ObjectKeyPrefix: target.objectPrefix, TopicArn: target.topicArn,
+  } }] });
+  await client.activateReceiving("abcdef123456", "sns.example.com", { topicArn: target.topicArn });
+  expect(rules[2]).toMatchObject({ Actions: [{ SNSAction: { TopicArn: target.topicArn, Encoding: "Base64" } }] });
+  expect(calls.every((call) => ["DescribeActiveReceiptRuleSetCommand", "CreateReceiptRuleCommand"].includes(call.name))).toBe(true);
 });
 
 test("SES sending setup publishes delivery events through a topic SES is allowed to use", async () => {

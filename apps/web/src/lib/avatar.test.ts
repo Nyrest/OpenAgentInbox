@@ -24,12 +24,12 @@ test('avatar resolution sends only a hash, deduplicates concurrent lookups, and 
     return new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/png' } })
   })
   const [first, shared] = await Promise.all([
-    resolve(cache, 'SENDER@example.com', 'test-user'),
-    resolve(cache, ' sender@example.com ', 'test-user'),
+    resolve(cache, 'SENDER@example.com', async () => {}),
+    resolve(cache, ' sender@example.com ', async () => {}),
   ])
   expect(first.src).toBe('data:image/png;base64,AQID')
   expect(shared).toEqual(first)
-  expect((await resolve(cache, 'sender@example.com', 'test-user')).src).toBe(first.src)
+  expect((await resolve(cache, 'sender@example.com', async () => {})).src).toBe(first.src)
   expect(calls).toHaveLength(1)
   expect(calls[0]!.origin).toBe('https://gravatar.com')
   expect(calls[0]!.pathname).toMatch(/^\/avatar\/[a-f0-9]{64}$/)
@@ -45,8 +45,8 @@ test('avatar resolution caches confirmed misses and retries temporary or invalid
     calls.push(url)
     return new Response(null, { status: 404 })
   })
-  expect((await missing(cache, 'missing@example.com', 'test-user')).src).toBeNull()
-  expect((await missing(cache, 'missing@example.com', 'test-user')).src).toBeNull()
+  expect((await missing(cache, 'missing@example.com', async () => {})).src).toBeNull()
+  expect((await missing(cache, 'missing@example.com', async () => {})).src).toBeNull()
   expect(calls).toHaveLength(2)
   expect(calls[1]!.origin).toBe('https://seccdn.libravatar.org')
   expect(calls[1]!.pathname).toBe(calls[0]!.pathname)
@@ -56,6 +56,6 @@ test('avatar resolution caches confirmed misses and retries temporary or invalid
   const unavailable = createAvatarResolver(async (url) => url.hostname === 'gravatar.com'
     ? new Response(null, { status: 503 })
     : new Response(new Uint8Array(STORAGE_CACHE_MAX_BYTES + 1), { headers: { 'Content-Type': 'image/png' } }))
-  expect((await unavailable(cache, 'unavailable@example.com', 'test-user')).src).toBeNull()
+  expect((await unavailable(cache, 'unavailable@example.com', async () => {})).src).toBeNull()
   expect(entries.size).toBe(1)
 })

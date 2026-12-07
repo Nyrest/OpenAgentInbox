@@ -1,5 +1,5 @@
 import { ValidationError } from "@openagentinbox/shared";
-import { parseObject, ProviderError, requestJson, textField, type ProviderFetch } from "./common";
+import { normalizedDomain, parseObject, ProviderError, requestJson, textField, type ProviderFetch } from "./common";
 
 const baseUrl = "https://api.resend.com";
 
@@ -12,14 +12,6 @@ export type ResendDomain = {
   receiving: boolean;
   records: ResendDomainRecord[];
 };
-
-function normalizedDomain(value: string): string {
-  const domain = value.trim().toLowerCase().replace(/\.$/, "");
-  if (domain.length > 253 || !/^(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z]{2,63}$/.test(domain)) {
-    throw new ValidationError("Enter a domain like example.com");
-  }
-  return domain;
-}
 
 /** Resend returns record names relative to the domain ("send") or fully qualified; this always returns the full name. */
 function fullName(name: string, domain: string): string {
@@ -71,12 +63,24 @@ export class ResendDomainsClient {
   /** Finds the domain in the account, or returns null when it hasn't been added to Resend yet. */
   async find(domainInput: string): Promise<ResendDomain | null> {
     const domain = normalizedDomain(domainInput);
-    const list = await this.call("/domains");
-    const entry = (Array.isArray(list.data) ? list.data : []).map((item) => parseObject(item))
-      .find((item) => textField(item.name)?.toLowerCase() === domain);
-    const id = entry && textField(entry.id);
-    if (!id) return null;
-    return parseDomain(await this.call(`/domains/${encodeURIComponent(id)}`), domain);
+    const query = new URLSearchParams({ limit: "100" });
+    const cursors = new Set<string>();
+    for (;;) {
+      const list = await this.call(`/domains?${query}`);
+      if (!Array.isArray(list.data)) throw new ProviderError("Resend returned an invalid domain list", "temporary");
+      const entries = list.data.map(parseObject);
+      const entry = entries.find((item) => textField(item.name)?.toLowerCase() === domain);
+      if (entry) {
+        const id = textField(entry.id);
+        if (!id) throw new ProviderError("Resend returned a domain without an ID", "temporary");
+        return parseDomain(await this.call(`/domains/${encodeURIComponent(id)}`), domain);
+      }
+      if (list.has_more !== true) return null;
+      const cursor = textField(entries.at(-1)?.id);
+      if (!cursor || cursors.has(cursor)) throw new ProviderError("Resend returned an invalid domain cursor", "temporary");
+      cursors.add(cursor);
+      query.set("after", cursor);
+    }
   }
 
   async create(domainInput: string, capabilities: { sending: boolean; receiving: boolean }): Promise<ResendDomain> {

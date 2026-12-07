@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { isJSONRPCRequest } from "@modelcontextprotocol/sdk/types.js";
 import { ForbiddenError, NotFoundError } from "@openagentinbox/shared";
-import { authenticateMachine, TransportError, transportErrorResponse, type AuthenticatedRateLimiter } from "./auth";
+import { authenticateMachine, MachineRateLimiter, TransportError, transportErrorResponse, type AuthenticatedRateLimiter } from "./auth";
 import { McpExtensionRegistry } from "./mcp-registry";
 import { registerCoreResources } from "./mcp-resources";
 import { registerCoreTools } from "./mcp-tools";
@@ -45,6 +45,7 @@ export function createMcpHandler(services: TransportServices, options: McpHandle
   registerCoreTools(core);
   registerCoreResources(core);
   const configuredUrl = options.resourceUrl ? new URL(options.resourceUrl) : undefined;
+  const rateLimiter = options.rateLimiter ?? new MachineRateLimiter(services.db);
 
   return async (request: Request): Promise<Response> => {
     let server: McpServer | undefined;
@@ -57,7 +58,7 @@ export function createMcpHandler(services: TransportServices, options: McpHandle
         || (requestOrigin !== null && requestOrigin !== origin && !options.allowedOrigins?.includes(requestOrigin))) {
         throw new ForbiddenError("MCP request origin is not allowed");
       }
-      const actor = await authenticateMachine(request, services.authz, options.rateLimiter, { resourceUrl: options.resourceUrl });
+      const actor = await authenticateMachine(request, services.authz, rateLimiter, { resourceUrl: options.resourceUrl });
       if (request.method !== "POST") {
         throw new TransportError("method_not_allowed", "This MCP endpoint accepts POST", 405, { allow: "POST" });
       }

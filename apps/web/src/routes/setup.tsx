@@ -1,11 +1,12 @@
 import type { SetupState } from '@openagentinbox/shared'
 import { createFileRoute, Link, redirect, useNavigate } from '@tanstack/react-router'
-import { ArrowLeft, ArrowRight, CheckCircle2, Lock, Sparkles } from 'lucide-react'
+import { ArrowLeft, ArrowRight, CheckCircle2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { BrandLogo, ProviderBrandIcon } from '@/components/brand-icons'
 import { LanguageSwitcher, ThemeSwitcher } from '@/components/preference-controls'
-import { ProviderFields } from '@/components/provider-fields'
+import { ProviderCreateForm } from '@/components/provider-create-form'
+import { ProviderChooserGrid } from '@/components/provider-setup'
 import { ProviderGuidePanel } from '@/components/provider-guide-panel'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -15,7 +16,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useToast } from '@/components/ui/toast'
 import { cn } from '@/lib/utils'
-import { MAIL_PROVIDER_DRIVERS, type GuideKey, type MailProviderDriver } from '@/lib/vendor-guides'
+import { type GuideKey, type MailProviderDriver } from '@/lib/vendor-guides'
 import { getCurrentSession } from '@/server/auth.functions'
 import { getSetupState, saveSetupStep, skipSetupStep, testSetupConnection } from '@/server/setup.functions'
 
@@ -56,10 +57,10 @@ const AI_STEP_FIELDS: Record<'embedding' | 'reranker', {
   ],
 }
 
-function cleanFieldRecord(values: Record<string, string>, lockedFields: readonly string[]) {
+function cleanFieldRecord(values: Record<string, string>) {
   const out: Record<string, string> = {}
   for (const [k, v] of Object.entries(values)) {
-    if (v.trim() !== '' && !lockedFields.includes(k)) out[k] = v.trim()
+    if (v.trim() !== '') out[k] = v.trim()
   }
   return out
 }
@@ -79,12 +80,8 @@ function SetupWizardPage() {
   })
 
   const tab = WIZARD_TABS[activeIndex]!
-  const mailStepState = setupState?.steps.mail
-  const savedDriver = MAIL_PROVIDER_DRIVERS.find((item) => item === mailStepState?.driver)
-  const [driver, setDriver] = useState<MailProviderDriver>(savedDriver ?? 'cloudflare')
-  const [fields, setFields] = useState<Record<string, string>>(() => ({ ...(mailStepState?.fields ?? {}) }))
+  const [driver, setDriver] = useState<MailProviderDriver | null>(null)
   const [busy, setBusy] = useState(false)
-  const [testOutcome, setTestOutcome] = useState<'passed' | 'failed' | 'unavailable' | null>(null)
 
   // Combined AI tab state (Embedding + Reranker side-by-side / stacked)
   const [embFields, setEmbFields] = useState<Record<string, string>>(() => ({
@@ -103,54 +100,16 @@ function SetupWizardPage() {
     setRerankFields({ ...(setupState.steps.reranker.fields ?? {}) })
   }, [setupState])
 
-  const guideKey: GuideKey = tab === 'mail' ? driver : aiGuideFocus === 'embedding' ? 'aiEmbedding' : 'aiReranker'
-  const driverLocked = mailStepState?.lockedFields.includes('driver') ?? false
-  const lockedFields = driver === savedDriver ? mailStepState?.lockedFields ?? [] : []
-  const configuredSecretFields = driver === savedDriver ? mailStepState?.configuredSecretFields ?? [] : []
+  const guideKey: GuideKey = tab === 'mail' ? driver ?? 'cloudflare' : aiGuideFocus === 'embedding' ? 'aiEmbedding' : 'aiReranker'
 
-  function tabSummaryStatus(item: WizardTab): { status: 'completed' | 'skipped' | 'pending'; envDetected: boolean } {
-    if (!setupState) return { status: 'pending', envDetected: false }
-    if (item === 'mail') {
-      const s = setupState.steps[item]
-      return { status: s.status, envDetected: s.envDetected }
-    }
+  function tabSummaryStatus(item: WizardTab): 'completed' | 'skipped' | 'pending' {
+    if (!setupState) return 'pending'
+    if (item === 'mail') return setupState.steps.mail.status
     const emb = setupState.steps.embedding
     const rer = setupState.steps.reranker
-    const envDetected = emb.envDetected || rer.envDetected
-    if (emb.status === 'completed' || rer.status === 'completed') return { status: 'completed', envDetected }
-    if (emb.status === 'skipped' && rer.status === 'skipped') return { status: 'skipped', envDetected }
-    return { status: 'pending', envDetected }
-  }
-
-  async function handleMailTest() {
-    setBusy(true)
-    setTestOutcome(null)
-    try {
-      const res = await testSetupConnection({
-        data: { step: 'mail', settings: { driver, fields: cleanFieldRecord(fields, lockedFields) } },
-      })
-      setTestOutcome(res.status)
-    } catch {
-      setTestOutcome('failed')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function handleMailSave() {
-    setBusy(true)
-    try {
-      const nextState = await saveSetupStep({
-        data: { step: 'mail', settings: { driver, fields: cleanFieldRecord(fields, lockedFields) } },
-      })
-      setSetupState(nextState)
-      notify(t('common.savedSuccessfully'), 'success')
-      if (activeIndex < WIZARD_TABS.length - 1) setActiveIndex(activeIndex + 1)
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
-    } finally {
-      setBusy(false)
-    }
+    if (emb.status === 'completed' || rer.status === 'completed') return 'completed'
+    if (emb.status === 'skipped' && rer.status === 'skipped') return 'skipped'
+    return 'pending'
   }
 
   async function handleMailSkip() {
@@ -158,7 +117,8 @@ function SetupWizardPage() {
     try {
       const nextState = await skipSetupStep({ data: { step: 'mail' } })
       setSetupState(nextState)
-      if (activeIndex < WIZARD_TABS.length - 1) setActiveIndex(activeIndex + 1)
+      setDriver(null)
+      setActiveIndex(1)
     } catch {
       notify(t('common.unexpectedError'), 'error')
     } finally {
@@ -174,7 +134,7 @@ function SetupWizardPage() {
     else setRerankTestOutcome(null)
     try {
       const res = await testSetupConnection({
-        data: { step: aiStep, settings: { driver: aiDriver, fields: cleanFieldRecord(currentFields, setupState?.steps[aiStep].lockedFields ?? []) } },
+        data: { step: aiStep, settings: { driver: aiDriver, fields: cleanFieldRecord(currentFields) } },
       })
       if (aiStep === 'embedding') setEmbTestOutcome(res.status)
       else setRerankTestOutcome(res.status)
@@ -192,7 +152,7 @@ function SetupWizardPage() {
     const currentFields = aiStep === 'embedding' ? embFields : rerankFields
     try {
       const nextState = await saveSetupStep({
-        data: { step: aiStep, settings: { driver: aiDriver, fields: cleanFieldRecord(currentFields, setupState?.steps[aiStep].lockedFields ?? []) } },
+        data: { step: aiStep, settings: { driver: aiDriver, fields: cleanFieldRecord(currentFields) } },
       })
       setSetupState(nextState)
       notify(t('common.savedSuccessfully'), 'success')
@@ -224,7 +184,6 @@ function SetupWizardPage() {
 
   function renderAiSectionCard(aiStep: 'embedding' | 'reranker') {
     const state = setupState?.steps[aiStep]
-    const locked = new Set(state?.lockedFields ?? [])
     const secrets = new Set(state?.configuredSecretFields ?? [])
     const values = aiStep === 'embedding' ? embFields : rerankFields
     const setValues = aiStep === 'embedding' ? setEmbFields : setRerankFields
@@ -247,12 +206,6 @@ function SetupWizardPage() {
               <CardTitle>{t(`setup.steps.${aiStep}.title`)}</CardTitle>
             </div>
             <div className="flex items-center gap-1.5">
-              {state?.envDetected && (
-                <Badge variant="success" className="gap-1">
-                  <Lock className="size-3" />
-                  <span>{t('setup.envAutoDetected')}</span>
-                </Badge>
-              )}
               {state?.status === 'completed' && (
                 <Badge variant="success" className="gap-1">
                   <CheckCircle2 className="size-3" />
@@ -265,15 +218,7 @@ function SetupWizardPage() {
         </CardHeader>
 
         <CardContent className="space-y-3.5">
-          {locked.size > 0 && (
-            <Alert>
-              <Lock className="size-4 text-primary" />
-              <AlertDescription>{t('setup.envLockedNotice')}</AlertDescription>
-            </Alert>
-          )}
-
           {AI_STEP_FIELDS[aiStep].map((spec) => {
-            const isLocked = locked.has(spec.key)
             const isSecretSet = secrets.has(spec.key)
             const fieldLabel = spec.key === 'baseUrl' ? t('settings.aiEndpoint')
               : spec.key === 'model' ? t('settings.aiModel')
@@ -286,16 +231,11 @@ function SetupWizardPage() {
                     {fieldLabel}
                     {spec.required && <span className="text-destructive ml-0.5">*</span>}
                   </Label>
-                  {isLocked ? (
-                    <Badge variant="secondary" className="gap-1">
-                      <Lock className="size-2.5" />
-                      {t('common.lockedByEnv')}
-                    </Badge>
-                  ) : isSecretSet ? (
+                  {isSecretSet && (
                     <Badge variant="success">
                       {t('common.configured')}
                     </Badge>
-                  ) : null}
+                  )}
                 </div>
                 <Input
                   id={`setup-${aiStep}-${spec.key}`}
@@ -304,7 +244,6 @@ function SetupWizardPage() {
                   onFocus={() => setAiGuideFocus(aiStep)}
                   onChange={(e) => setValues((prev) => ({ ...prev, [spec.key]: e.target.value }))}
                   placeholder={isSecretSet ? t('common.leaveBlankToKeep') : spec.placeholder}
-                  disabled={isLocked}
                 />
               </div>
             )
@@ -362,9 +301,9 @@ function SetupWizardPage() {
 
         <nav className="grid grid-cols-1 sm:grid-cols-2 gap-3" aria-label={t('setup.stepperLabel')}>
           {WIZARD_TABS.map((item, idx) => {
-            const summary = tabSummaryStatus(item)
+            const status = tabSummaryStatus(item)
             const active = idx === activeIndex
-            const completed = summary.status === 'completed'
+            const completed = status === 'completed'
             return (
               <button
                 key={item}
@@ -392,8 +331,7 @@ function SetupWizardPage() {
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-medium truncate">{t(`setup.steps.${item}.title`)}</div>
                   <div className="text-2xs text-muted-foreground mt-0.5 flex items-center gap-1">
-                    {summary.envDetected && <Sparkles className="size-3 text-success shrink-0" />}
-                    <span className="truncate">{t(`common.${summary.status}`)}</span>
+                    <span className="truncate">{t(`common.${status}`)}</span>
                   </div>
                 </div>
               </button>
@@ -406,105 +344,49 @@ function SetupWizardPage() {
           {tab === 'mail' ? (
             <Card className="lg:col-span-6">
               <CardHeader>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <ProviderBrandIcon driver={driver} size="sm" />
-                    <CardTitle>{t('setup.steps.mail.title')}</CardTitle>
-                  </div>
-                  {mailStepState?.envDetected && (
-                    <Badge variant="success" className="gap-1">
-                      <Lock className="size-3" />
-                      <span>{t('setup.envAutoDetected')}</span>
-                    </Badge>
-                  )}
+                <div className="flex items-center gap-2.5">
+                  {driver && <ProviderBrandIcon driver={driver} size="sm" />}
+                  <CardTitle>{t('setup.steps.mail.title')}</CardTitle>
                 </div>
                 <CardDescription>{t('setup.steps.mail.description')}</CardDescription>
               </CardHeader>
 
-              <CardContent className="space-y-4">
-                {(driverLocked || lockedFields.length > 0) && (
-                  <Alert>
-                    <Lock className="size-4 text-primary" />
-                    <AlertDescription>{t('setup.envLockedNotice')}</AlertDescription>
-                  </Alert>
-                )}
-
-                {/* Visual Provider Picker Grid */}
-                <div className="space-y-2">
-                  <Label>{t('providers.chooseProvider')}</Label>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                    {MAIL_PROVIDER_DRIVERS.map((d) => {
-                      const selected = driver === d
-                      const disabled = busy || (driverLocked && !selected)
-                      const label = t(`providers.drivers.${d}`)
-                      return (
-                        <button
-                          key={d}
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => {
-                            if (driverLocked || selected) return
-                            setDriver(d)
-                            setFields(d === savedDriver ? { ...mailStepState?.fields } : {})
-                            setTestOutcome(null)
-                          }}
-                          aria-pressed={selected}
-                          className={cn(
-                            'flex items-center gap-2.5 rounded-lg border p-2.5 text-left transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                            selected ? 'border-primary/50 bg-accent/60' : 'bg-card hover:bg-muted',
-                          )}
-                        >
-                          <ProviderBrandIcon driver={d} size="sm" />
-                          <span className="text-xs font-medium truncate">{label}</span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-
-                <ProviderFields
+              {setupState?.organizationId && driver && setupState.steps.mail.status !== 'completed' ? (
+                <ProviderCreateForm
                   key={driver}
+                  organizationId={setupState.organizationId}
                   driver={driver}
-                  values={fields}
-                  idPrefix="setup-mail"
-                  onChange={(key, value) => {
-                    setFields((previous) => ({ ...previous, [key]: value }))
-                    setTestOutcome(null)
-                  }}
-                  lockedFields={lockedFields}
-                  configuredSecretFields={configuredSecretFields}
+                  mode="card"
                   disabled={busy}
+                  onCancel={() => setDriver(null)}
+                  onSkip={() => void handleMailSkip()}
+                  onCreated={() => {
+                    setSetupState({ ...setupState, steps: { ...setupState.steps, mail: { status: 'completed' } } })
+                    setDriver(null)
+                    setActiveIndex(1)
+                  }}
                 />
-
-                {testOutcome && (
-                  <Alert variant={testOutcome === 'passed' ? 'success' : testOutcome === 'failed' ? 'destructive' : 'warning'}>
-                    <AlertDescription>
-                      {testOutcome === 'passed'
-                        ? t('providers.testPassed')
-                        : testOutcome === 'failed'
-                          ? t('providers.testFailed')
-                          : t('providers.testUnavailable')}
-                    </AlertDescription>
-                  </Alert>
-                )}
-              </CardContent>
-
-              <CardFooter className="flex-wrap justify-between gap-2 border-t pt-4">
-                <div className="flex items-center gap-1.5">
-                  <Button variant="ghost" size="sm" onClick={handleMailSkip} disabled={busy}>
-                    {t('common.skip')}
-                  </Button>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button variant="outline" size="sm" onClick={handleMailTest} disabled={busy}>
-                    {t('providers.testConnection')}
-                  </Button>
-                  <Button size="sm" onClick={handleMailSave} disabled={busy}>
-                    <span>{t('common.continue')}</span>
-                    <ArrowRight className="size-3.5" />
-                  </Button>
-                </div>
-              </CardFooter>
+              ) : (
+                <>
+                  {setupState?.organizationId && setupState.steps.mail.status !== 'completed' && (
+                    <CardContent>
+                      <ProviderChooserGrid onChoose={setDriver} disabled={busy} showAutomatic={false} />
+                    </CardContent>
+                  )}
+                  <CardFooter className="flex-wrap justify-between gap-2 border-t pt-4">
+                    {setupState?.steps.mail.status === 'completed' ? (
+                      <Button size="sm" className="ml-auto" onClick={() => setActiveIndex(1)}>
+                        <span>{t('common.continue')}</span>
+                        <ArrowRight className="size-3.5" />
+                      </Button>
+                    ) : (
+                      <Button variant="ghost" size="sm" onClick={() => void handleMailSkip()} disabled={busy}>
+                        {t('common.skip')}
+                      </Button>
+                    )}
+                  </CardFooter>
+                </>
+              )}
             </Card>
           ) : (
             <div className="lg:col-span-6 space-y-5">

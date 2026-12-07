@@ -1,4 +1,4 @@
-import { resolveMx } from "node:dns/promises";
+import { createHash } from "node:crypto";
 import {
   CreateBucketCommand, PutBucketLifecycleConfigurationCommand, PutBucketPolicyCommand, PutPublicAccessBlockCommand, S3Client,
   type BucketLocationConstraint,
@@ -9,11 +9,11 @@ import {
 } from "@aws-sdk/client-ses";
 import {
   CreateConfigurationSetCommand, CreateConfigurationSetEventDestinationCommand, CreateEmailIdentityCommand, GetAccountCommand,
-  GetEmailIdentityCommand, ListEmailIdentitiesCommand, SESv2Client, UpdateConfigurationSetEventDestinationCommand,
+  GetEmailIdentityCommand, SESv2Client, UpdateConfigurationSetEventDestinationCommand,
 } from "@aws-sdk/client-sesv2";
 import { CreateTopicCommand, SetTopicAttributesCommand, SNSClient, SubscribeCommand } from "@aws-sdk/client-sns";
 import { ValidationError } from "@openagentinbox/shared";
-import { ProviderError, timeoutMs } from "./common";
+import { normalizedDomain, ProviderError, timeoutMs } from "./common";
 
 /** Regions with SES email receiving endpoints (AWS General Reference, Amazon SES endpoints). */
 export const sesReceivingRegions = [
@@ -29,7 +29,7 @@ export const sesSetupPolicy = {
     Sid: "OpenAgentInbox",
     Effect: "Allow",
     Action: [
-      "ses:GetAccount", "ses:ListEmailIdentities", "ses:GetEmailIdentity", "ses:CreateEmailIdentity",
+      "ses:GetAccount", "ses:GetEmailIdentity", "ses:CreateEmailIdentity",
       "ses:SendEmail", "ses:SendRawEmail",
       "ses:CreateConfigurationSet", "ses:CreateConfigurationSetEventDestination", "ses:UpdateConfigurationSetEventDestination",
       "ses:DescribeActiveReceiptRuleSet", "ses:CreateReceiptRuleSet", "ses:SetActiveReceiptRuleSet",
@@ -42,12 +42,10 @@ export const sesSetupPolicy = {
   }],
 };
 
-export type AwsCredentials = { region: string; accessKeyId?: string; secretAccessKey?: string; sessionToken?: string };
-type ExplicitAwsCredentials = AwsCredentials & Required<Pick<AwsCredentials, "accessKeyId" | "secretAccessKey">>;
+export type AwsCredentials = { region: string; accessKeyId: string; secretAccessKey: string; sessionToken?: string };
 type Sender = { send(command: unknown, options?: { abortSignal?: AbortSignal }): Promise<unknown> };
 export type AwsSetupClients = { sesv2: Sender; ses: Sender; sns: Sender; s3: Sender; destroy?: () => void };
 export type DnsRecordHint = { type: "CNAME" | "MX"; name: string; value: string; priority?: number };
-export type SesDomain = { domain: string; verified: boolean; status: string | null };
 
 export class AwsSetupError extends ProviderError {
   constructor(message: string, readonly code: string | undefined, readonly status: number | undefined) {
@@ -61,12 +59,11 @@ export class AwsSetupError extends ProviderError {
   }
 }
 
-export function validateAwsCredentials(input: ExplicitAwsCredentials): ExplicitAwsCredentials;
-export function validateAwsCredentials(input: AwsCredentials): AwsCredentials;
-export function validateAwsCredentials(input: AwsCredentials): AwsCredentials {
+export function validateAwsCredentials(input: {
+  region: string; accessKeyId?: string; secretAccessKey?: string; sessionToken?: string;
+}): AwsCredentials {
   const region = input.region.trim();
   if (!/^[a-z]{2}(?:-gov)?-[a-z]+-\d$/.test(region)) throw new ValidationError("Choose an AWS region");
-  if (input.accessKeyId === undefined && input.secretAccessKey === undefined && input.sessionToken === undefined) return { region };
   const accessKeyId = input.accessKeyId?.trim();
   const secretAccessKey = input.secretAccessKey?.trim();
   if (!accessKeyId || !/^[A-Z0-9]{16,128}$/.test(accessKeyId)) throw new ValidationError("The access key ID doesn't look right");
@@ -76,20 +73,12 @@ export function validateAwsCredentials(input: AwsCredentials): AwsCredentials {
 
 export function createAwsSetupClients(credentials: AwsCredentials): AwsSetupClients {
   const { region, accessKeyId, secretAccessKey, sessionToken } = credentials;
-  const config = { region, credentials: accessKeyId && secretAccessKey ? { accessKeyId, secretAccessKey, sessionToken } : undefined, maxAttempts: 2 };
+  const config = { region, credentials: { accessKeyId, secretAccessKey, sessionToken }, maxAttempts: 2 };
   const clients = { sesv2: new SESv2Client(config), ses: new SESClient(config), sns: new SNSClient(config), s3: new S3Client(config) };
   return {
     ...(clients as unknown as Omit<AwsSetupClients, "destroy">),
     destroy: () => Object.values(clients).forEach((client) => client.destroy()),
   };
-}
-
-function normalizedDomain(value: string): string {
-  const domain = value.trim().toLowerCase().replace(/\.$/, "");
-  if (domain.length > 253 || !/^(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z]{2,63}$/.test(domain)) {
-    throw new ValidationError("Enter a domain like example.com");
-  }
-  return domain;
 }
 
 function suffixFrom(id: string): string {
@@ -100,15 +89,6 @@ function suffixFrom(id: string): string {
 
 export function sesInboundMxRecord(region: string, domain: string): DnsRecordHint {
   return { type: "MX", name: normalizedDomain(domain), value: `inbound-smtp.${region}.amazonaws.com`, priority: 10 };
-}
-
-/** Looks up public MX records. Used only to tell the user whether the record is live yet. */
-export async function lookupMx(domain: string): Promise<string[]> {
-  try {
-    return (await resolveMx(normalizedDomain(domain))).map((record) => record.exchange.toLowerCase().replace(/\.$/, ""));
-  } catch {
-    return [];
-  }
 }
 
 export class AwsSetupClient {
@@ -129,27 +109,6 @@ export class AwsSetupClient {
   async account() {
     const result = await this.send<{ SendingEnabled?: boolean; ProductionAccessEnabled?: boolean }>(this.clients.sesv2, new GetAccountCommand({}));
     return { sendingEnabled: result.SendingEnabled === true, productionAccess: result.ProductionAccessEnabled === true };
-  }
-
-  async listDomains(): Promise<SesDomain[]> {
-    const domains: SesDomain[] = [];
-    let token: string | undefined;
-    for (let page = 0; page < 10; page++) {
-      const result = await this.send<{ EmailIdentities?: { IdentityType?: string; IdentityName?: string; SendingEnabled?: boolean; VerificationStatus?: string }[]; NextToken?: string }>(
-        this.clients.sesv2, new ListEmailIdentitiesCommand({ PageSize: 100, NextToken: token }),
-      );
-      for (const identity of result.EmailIdentities ?? []) {
-        if (identity.IdentityType !== "DOMAIN" || !identity.IdentityName) continue;
-        domains.push({
-          domain: identity.IdentityName.toLowerCase(),
-          verified: identity.VerificationStatus === "SUCCESS",
-          status: identity.VerificationStatus ?? null,
-        });
-      }
-      token = result.NextToken;
-      if (!token) break;
-    }
-    return domains.sort((a, b) => a.domain.localeCompare(b.domain));
   }
 
   /** Adds the domain to SES if needed and returns its verification state and DKIM records. */
@@ -175,27 +134,46 @@ export class AwsSetupClient {
   }
 
   /** Creates the configuration set and SNS topic used for delivery, bounce, and complaint tracking. */
-  async prepareSending(connectionId: string): Promise<{ configurationSet: string; topicArn: string }> {
-    const suffix = suffixFrom(connectionId);
-    const configurationSet = `openagentinbox-${suffix}`;
-    const topicArn = await this.createTopic(`openagentinbox-events-${suffix}`);
-    const account = accountFromArn(topicArn);
-    const partition = topicArn.split(":")[1]!;
-    await this.send(this.clients.sns, new SetTopicAttributesCommand({
-      TopicArn: topicArn, AttributeName: "Policy",
-      AttributeValue: JSON.stringify({
-        Version: "2012-10-17",
-        Statement: [{
-          Sid: "AllowSesEventPublishing", Effect: "Allow", Principal: { Service: "ses.amazonaws.com" },
-          Action: "sns:Publish", Resource: topicArn,
-          Condition: { StringEquals: {
-            "AWS:SourceAccount": account,
-            "AWS:SourceArn": `arn:${partition}:ses:${this.region}:${account}:configuration-set/${configurationSet}`,
-          } },
-        }],
-      }),
-    }));
-    await this.ignoreExists(() => this.send(this.clients.sesv2, new CreateConfigurationSetCommand({ ConfigurationSetName: configurationSet })));
+  async prepareSending(connectionId: string, existing: { eventsTopicArn?: string; configurationSet?: string } = {}) {
+    const previousSuffix = existing.eventsTopicArn?.match(/:openagentinbox-events-([a-z\d]{6,12})$/)?.[1];
+    if (existing.configurationSet && existing.eventsTopicArn && (!previousSuffix || existing.configurationSet !== `openagentinbox-${previousSuffix}`)) {
+      return { configurationSet: existing.configurationSet, topicArn: existing.eventsTopicArn };
+    }
+    const suffix = previousSuffix ?? suffixFrom(connectionId);
+    const configurationSet = existing.configurationSet ?? `openagentinbox-${suffix}`;
+    const topicName = `openagentinbox-events-${suffix}`;
+    let topicArn = existing.eventsTopicArn ?? await this.createTopic(topicName);
+    const allowEventPublishing = async (topicArn: string) => {
+      const account = accountFromArn(topicArn);
+      const partition = topicArn.split(":")[1]!;
+      await this.send(this.clients.sns, new SetTopicAttributesCommand({
+        TopicArn: topicArn, AttributeName: "Policy",
+        AttributeValue: JSON.stringify({
+          Version: "2012-10-17",
+          Statement: [{
+            Sid: "AllowSesEventPublishing", Effect: "Allow", Principal: { Service: "ses.amazonaws.com" },
+            Action: "sns:Publish", Resource: topicArn,
+            Condition: { StringEquals: {
+              "AWS:SourceAccount": account,
+              "AWS:SourceArn": `arn:${partition}:ses:${this.region}:${account}:configuration-set/${configurationSet}`,
+            } },
+          }],
+        }),
+      }));
+    };
+    if (!existing.eventsTopicArn || previousSuffix) {
+      try {
+        await allowEventPublishing(topicArn);
+      } catch (error) {
+        if (!previousSuffix || !(error instanceof AwsSetupError)
+          || (error.code !== "NotFound" && error.code !== "NotFoundException")) throw error;
+        topicArn = await this.createTopic(topicName);
+        await allowEventPublishing(topicArn);
+      }
+    }
+    if (!existing.configurationSet || previousSuffix) {
+      await this.ignoreExists(() => this.send(this.clients.sesv2, new CreateConfigurationSetCommand({ ConfigurationSetName: configurationSet })));
+    }
     const destination = {
       Enabled: true,
       MatchingEventTypes: ["SEND", "REJECT", "BOUNCE", "COMPLAINT", "DELIVERY", "DELIVERY_DELAY", "RENDERING_FAILURE"] as const,
@@ -214,10 +192,24 @@ export class AwsSetupClient {
     return { configurationSet, topicArn };
   }
 
-  /** Creates the private S3 bucket and SNS topic that receive incoming mail. */
-  async prepareReceiving(connectionId: string): Promise<{ topicArn: string; bucket: string; objectPrefix: string }> {
+  /** Prepares the account resources shared by all domains receiving on this provider. */
+  async prepareReceiving(connectionId: string, existing: { inboundTopicArn?: string; inboundBucket?: string; inboundObjectPrefix?: string } = {}) {
     if (!this.receivingSupported) throw new ValidationError("Amazon SES can't receive email in this region");
-    const suffix = suffixFrom(connectionId);
+    const { inboundTopicArn, inboundBucket, inboundObjectPrefix } = existing;
+    if (!inboundTopicArn && (inboundBucket || inboundObjectPrefix)) throw new ValidationError("Enter the SNS topic for the existing SES storage settings");
+    const active = await this.send<{ Metadata?: { Name?: string } }>(this.clients.ses, new DescribeActiveReceiptRuleSetCommand({}));
+    const ruleSetName = active.Metadata?.Name ?? "openagentinbox";
+    if (!active.Metadata?.Name) {
+      await this.ignoreExists(() => this.send(this.clients.ses, new CreateReceiptRuleSetCommand({ RuleSetName: ruleSetName })));
+      await this.send(this.clients.ses, new SetActiveReceiptRuleSetCommand({ RuleSetName: ruleSetName }));
+    }
+    const previousSuffix = inboundTopicArn?.match(/:openagentinbox-inbound-([a-z\d]{6,12})$/)?.[1];
+    if (inboundTopicArn && (!previousSuffix || inboundObjectPrefix !== "inbound/"
+      || inboundBucket !== `openagentinbox-inbound-${accountFromArn(inboundTopicArn)}-${previousSuffix}`)) {
+      // An operator owns these resources, including their storage and access policies.
+      return { topicArn: inboundTopicArn, bucket: inboundBucket, objectPrefix: inboundObjectPrefix };
+    }
+    const suffix = previousSuffix ?? suffixFrom(connectionId);
     const topicArn = await this.createTopic(`openagentinbox-inbound-${suffix}`);
     const bucket = `openagentinbox-inbound-${accountFromArn(topicArn)}-${suffix}`.slice(0, 63);
     const objectPrefix = "inbound/";
@@ -233,6 +225,26 @@ export class AwsSetupClient {
       Bucket: bucket,
       LifecycleConfiguration: { Rules: [{ ID: "ExpireInboundMail", Status: "Enabled", Filter: { Prefix: objectPrefix }, Expiration: { Days: 30 } }] },
     }));
+    const account = accountFromArn(topicArn);
+    const partition = topicArn.split(":")[1]!;
+    const ruleArn = `arn:${partition}:ses:${this.region}:${account}:receipt-rule-set/${ruleSetName}:receipt-rule/openagentinbox-${suffix}`;
+    const condition = {
+      StringEquals: { "AWS:SourceAccount": account },
+      ArnLike: { "AWS:SourceArn": [ruleArn, `${ruleArn}-*`] },
+    };
+    const principal = { Service: "ses.amazonaws.com" };
+    await this.send(this.clients.s3, new PutBucketPolicyCommand({
+      Bucket: bucket,
+      Policy: JSON.stringify({ Version: "2012-10-17", Statement: [{
+        Effect: "Allow", Principal: principal, Action: "s3:PutObject", Resource: `arn:${partition}:s3:::${bucket}/${objectPrefix}*`, Condition: condition,
+      }] }),
+    }));
+    await this.send(this.clients.sns, new SetTopicAttributesCommand({
+      TopicArn: topicArn, AttributeName: "Policy",
+      AttributeValue: JSON.stringify({ Version: "2012-10-17", Statement: [{
+        Effect: "Allow", Principal: principal, Action: "sns:Publish", Resource: topicArn, Condition: condition,
+      }] }),
+    }));
     return { topicArn, bucket, objectPrefix };
   }
 
@@ -241,38 +253,24 @@ export class AwsSetupClient {
     await this.send(this.clients.sns, new SubscribeCommand({ TopicArn: topicArn, Protocol: "https", Endpoint: endpoint, ReturnSubscriptionArn: true }));
   }
 
-  /**
-   * Adds a receipt rule for the domain. An existing active rule set is extended rather than replaced,
-   * so other receiving rules in the account keep working.
-   */
-  async activateReceiving(connectionId: string, domainInput: string, target: { topicArn: string; bucket: string; objectPrefix: string }) {
+  /** A separate rule per domain lets concurrent setups share the provider's resources safely. */
+  async activateReceiving(connectionId: string, domainInput: string, target: { topicArn: string; bucket?: string; objectPrefix?: string }): Promise<void> {
     const domain = normalizedDomain(domainInput);
-    const suffix = suffixFrom(connectionId);
-    const active = await this.send<{ Metadata?: { Name?: string } }>(this.clients.ses, new DescribeActiveReceiptRuleSetCommand({}));
-    const ruleSetName = active.Metadata?.Name ?? "openagentinbox";
-    const ruleName = `openagentinbox-${suffix}`;
-    const account = accountFromArn(target.topicArn);
-    const partition = target.topicArn.split(":")[1]!;
-    await this.send(this.clients.s3, new PutBucketPolicyCommand({
-      Bucket: target.bucket,
-      Policy: JSON.stringify({
-        Version: "2012-10-17",
-        Statement: [{
-          Sid: "AllowSESPuts", Effect: "Allow", Principal: { Service: "ses.amazonaws.com" }, Action: "s3:PutObject",
-          Resource: `arn:${partition}:s3:::${target.bucket}/${target.objectPrefix}*`,
-          Condition: { StringEquals: {
-            "AWS:SourceAccount": account,
-            "AWS:SourceArn": `arn:${partition}:ses:${this.region}:${account}:receipt-rule-set/${ruleSetName}:receipt-rule/${ruleName}`,
-          } },
-        }],
-      }),
-    }));
-    if (!active.Metadata?.Name) {
-      await this.ignoreExists(() => this.send(this.clients.ses, new CreateReceiptRuleSetCommand({ RuleSetName: ruleSetName })));
-    }
+    const active = await this.send<{ Metadata?: { Name?: string }; Rules?: ReceiptRule[] }>(this.clients.ses, new DescribeActiveReceiptRuleSetCommand({}));
+    const ruleSetName = active.Metadata?.Name;
+    if (!ruleSetName) throw new ValidationError("Set up the provider's SES receipt rule set first");
+    // Reuse a matching rule, including ones created by an earlier setup or an operator.
+    if (active.Rules?.some((rule) => rule.Enabled && (!rule.Recipients?.length || rule.Recipients.some((r) => r.toLowerCase() === domain))
+      && rule.Actions?.some(({ S3Action, SNSAction }) =>
+      target.bucket ? S3Action?.BucketName === target.bucket && S3Action.TopicArn === target.topicArn
+        && (S3Action.ObjectKeyPrefix ?? "") === (target.objectPrefix ?? "") : SNSAction?.TopicArn === target.topicArn))) return;
+    const suffix = target.topicArn.match(/:openagentinbox-inbound-([a-z\d]{6,12})$/)?.[1] ?? suffixFrom(connectionId);
+    const domainSuffix = createHash("sha256").update(domain).digest("hex").slice(0, 20);
     const rule: ReceiptRule = {
-      Name: ruleName, Enabled: true, ScanEnabled: true, Recipients: [domain],
-      Actions: [{ S3Action: { BucketName: target.bucket, ObjectKeyPrefix: target.objectPrefix, TopicArn: target.topicArn } }],
+      Name: `openagentinbox-${suffix}-${domainSuffix}`, Enabled: true, ScanEnabled: true, Recipients: [domain],
+      Actions: [target.bucket
+        ? { S3Action: { BucketName: target.bucket, ObjectKeyPrefix: target.objectPrefix, TopicArn: target.topicArn } }
+        : { SNSAction: { TopicArn: target.topicArn, Encoding: "Base64" } }],
     };
     try {
       await this.send(this.clients.ses, new CreateReceiptRuleCommand({ RuleSetName: ruleSetName, Rule: rule }));
@@ -280,10 +278,6 @@ export class AwsSetupClient {
       if (!(error instanceof AwsSetupError) || error.code !== "AlreadyExists") throw error;
       await this.send(this.clients.ses, new UpdateReceiptRuleCommand({ RuleSetName: ruleSetName, Rule: rule }));
     }
-    if (!active.Metadata?.Name) {
-      await this.send(this.clients.ses, new SetActiveReceiptRuleSetCommand({ RuleSetName: ruleSetName }));
-    }
-    return { ruleSetName, ruleName, mx: sesInboundMxRecord(this.region, domain) };
   }
 
   private async createTopic(name: string): Promise<string> {

@@ -1,4 +1,5 @@
-﻿import { Lock, Wand2 } from 'lucide-react'
+﻿import { MAIL_PROVIDER_FIELD_GROUPS, type MailProviderDriver, type ProviderFieldGroup } from '@openagentinbox/shared'
+import { Wand2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CopyButton } from './copy-button'
@@ -8,11 +9,9 @@ import { Input } from './ui/input'
 import { Label } from './ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select'
 import { cn } from '@/lib/utils'
-import {
-  MAIL_PROVIDER_FIELD_GROUPS, type MailProviderDriver, type ProviderFieldGroup,
-} from '@/lib/vendor-guides'
+import { choiceLabels, fieldLabel, fieldPlaceholders } from '@/lib/vendor-guides'
 
-export function ProviderFieldSection({ driver, group, children }: {
+function ProviderFieldSection({ driver, group, children }: {
   driver: MailProviderDriver
   group: ProviderFieldGroup
   children: ReactNode
@@ -32,16 +31,16 @@ export function ProviderFieldSection({ driver, group, children }: {
 }
 
 export function ProviderFields({
-  driver, values, onChange, idPrefix, disabled, lockedFields = [], configuredSecretFields = [], twoColumns,
+  driver, values, onChange, idPrefix, disabled, configuredSecretFields = [], twoColumns, accountOnly,
 }: {
   driver: MailProviderDriver
   values: Record<string, string>
   onChange: (key: string, value: string) => void
   idPrefix: string
   disabled?: boolean
-  lockedFields?: readonly string[]
   configuredSecretFields?: readonly string[]
   twoColumns?: boolean
+  accountOnly?: boolean
 }) {
   const { t } = useTranslation()
   const [showGeneratedSecret, setShowGeneratedSecret] = useState(false)
@@ -55,27 +54,21 @@ export function ProviderFields({
 
   return (
     <div className="space-y-4">
-      {MAIL_PROVIDER_FIELD_GROUPS[driver].map((group) => (
+      {MAIL_PROVIDER_FIELD_GROUPS[driver].filter((group) => !accountOnly || group.key === 'account').map((group) => (
         <ProviderFieldSection key={group.key} driver={driver} group={group.key}>
           <div className={cn('grid gap-3.5', twoColumns && 'sm:grid-cols-2')}>
             {group.fields.map((spec) => {
               const id = `${idPrefix}-${spec.key}`
-              const locked = lockedFields.includes(spec.key)
               const hasSavedSecret = configuredSecretFields.includes(spec.key)
-              const canGenerate = driver === 'cloudflare' && spec.key === 'webhookSecret' && !locked
+              const canGenerate = driver === 'cloudflare' && spec.key === 'webhookSecret'
               const reveal = canGenerate && showGeneratedSecret
               const value = values[spec.key] ?? ''
               const wide = spec.secret || spec.key.endsWith('TopicArn')
               return (
                 <div key={spec.key} className={cn('min-w-0 space-y-1.5', twoColumns && wide && 'sm:col-span-2')}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label htmlFor={id}>{t(spec.labelKey)}</Label>
-                    {locked ? (
-                      <Badge variant="secondary" className="gap-1">
-                        <Lock className="size-2.5" />
-                        {t('common.lockedByEnv')}
-                      </Badge>
-                    ) : hasSavedSecret ? (
+                    <Label htmlFor={id}>{t(fieldLabel(spec.key))}</Label>
+                    {hasSavedSecret ? (
                       <Badge variant="success">{t('common.configured')}</Badge>
                     ) : null}
                     {canGenerate && (
@@ -92,16 +85,16 @@ export function ProviderFields({
                       </Button>
                     )}
                   </div>
-                  {spec.options ? (
+                  {spec.choices ? (
                     <Select
-                      value={value || spec.options[0]?.value}
+                      value={value || spec.choices[0]}
                       onValueChange={(next) => onChange(spec.key, next)}
-                      disabled={disabled || locked}
+                      disabled={disabled}
                     >
                       <SelectTrigger id={id}><SelectValue /></SelectTrigger>
                       <SelectContent>
-                        {spec.options.map((option) => (
-                          <SelectItem key={option.value} value={option.value}>{t(option.labelKey)}</SelectItem>
+                        {spec.choices.map((option) => (
+                          <SelectItem key={option} value={option}>{t(choiceLabels[option])}</SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
@@ -112,8 +105,8 @@ export function ProviderFields({
                         type={spec.secret && !reveal ? 'password' : 'text'}
                         value={value}
                         onChange={(event) => onChange(spec.key, event.target.value)}
-                        disabled={disabled || locked}
-                        placeholder={hasSavedSecret ? t('common.leaveBlankToKeep') : spec.placeholder}
+                        disabled={disabled}
+                        placeholder={hasSavedSecret ? t('common.leaveBlankToKeep') : fieldPlaceholders[spec.key]}
                         className={reveal ? 'font-mono text-xs' : undefined}
                       />
                       {canGenerate && value && <CopyButton value={value} size="icon-sm" />}

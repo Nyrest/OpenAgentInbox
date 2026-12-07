@@ -3,7 +3,7 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { GetAccountCommand, SendEmailCommand } from "@aws-sdk/client-sesv2";
 import { Webhook } from "standardwebhooks";
 import {
-  CloudflareDnsService, createInboundProvider, createOutboundProvider, createProviderWebhook, generateCloudflareEmailWorker,
+  CloudflareDnsService, createOutboundProvider, createProviderWebhook, generateCloudflareEmailWorker,
   getOutboundCapabilities, ProviderError, WebhookVerificationError,
   type CloudflareDnsRecord, type OutboundMessage, type ProviderFetch,
 } from "../src";
@@ -28,18 +28,18 @@ function signedResend(type: string, data: Record<string, unknown>, valid = true)
 }
 
 test("generated Cloudflare Worker transfers raw bytes and authenticates envelope and path", async () => {
-  const provider = createInboundProvider("cloudflare", { webhookSecret: secret });
+  const provider = createProviderWebhook("cloudflare", { webhookSecret: secret })!;
   const script = generateCloudflareEmailWorker({ endpoint });
   const factory = new Function("fetch", script.replace("export default {", "return {")) as
     (fetch: ProviderFetch) => { email(message: { from: string; to: string; raw: ReadableStream }, options: object): Promise<void> };
   let read = false;
   const worker = factory(async (url, init) => {
     const request = new Request(url, init);
-    const result = await provider.handleWebhook!(request.clone());
+    const result = await provider.handleWebhook(request.clone());
     expect(result.messages[0]).toMatchObject({ recipients: ["box@example.com"], sender: "sender@example.com", originalRaw: true });
     expect(Buffer.from(result.messages[0]!.raw as Uint8Array)).toEqual(original);
     const modified = new Request(request, { headers: { ...Object.fromEntries(request.headers), "x-oai-to": "other@example.com" } });
-    await expect(provider.handleWebhook!(modified)).rejects.toBeInstanceOf(WebhookVerificationError);
+    await expect(provider.handleWebhook(modified)).rejects.toBeInstanceOf(WebhookVerificationError);
     read = true;
     return new Response();
   });
@@ -81,26 +81,31 @@ describe("Resend", () => {
       },
     })!;
     const data = { email_id: "id-1", to: message.to };
-    await expect(provider.handleWebhook!(signedResend("email.received", data, false))).rejects.toBeInstanceOf(WebhookVerificationError);
+    await expect(provider.handleWebhook(signedResend("email.received", data, false))).rejects.toBeInstanceOf(WebhookVerificationError);
     expect(calls).toBe(0);
-    const result = await provider.handleWebhook!(signedResend("email.received", data));
+    const result = await provider.handleWebhook(signedResend("email.received", data));
     expect(result.messages[0]).toMatchObject({ key: "resend:id-1", recipients: message.to, originalRaw: true });
     expect(await readBytes(result.messages[0]!.raw)).toEqual(original);
-    const delivery = await provider.handleWebhook(signedResend("email.delivered", data));
-    expect(delivery).toMatchObject({ messages: [], events: [{ messageId: "id-1", status: "delivered" }] });
+    for (const [name, status] of [
+      ["email.delivered", "delivered"], ["email.bounced", "bounced"], ["email.complained", "complained"],
+      ["email.delivery_delayed", "deferred"],
+    ] as const) {
+      const delivery = await provider.handleWebhook(signedResend(name, data));
+      expect(delivery).toMatchObject({ messages: [], events: [{ id: "evt_test", messageId: "id-1", status, recipients: message.to }] });
+    }
     expect(calls).toBe(1);
   });
 
   test("reconstructs MIME with attachments when the original is unavailable", async () => {
-    const provider = createInboundProvider("resend", { apiKey: "fake", webhookSecret: resendSecret }, {
+    const provider = createProviderWebhook("resend", { apiKey: "fake", webhookSecret: resendSecret }, {
       fetch: async (url) => String(url).includes("/attachments?")
         ? Response.json({ data: [{ id: "a1", filename: "note.txt", content_type: "text/plain", download_url: "https://download.example.com/file" }], has_more: false })
         : Response.json({ from: message.from, to: message.to, bcc: ["hidden@example.com"], subject: "Reconstructed", text: "Body",
           headers: { "return-path": "<sender@example.com>", "x-test": "preserved", Date: "Tue, 1 Dec 2026 00:00:00 GMT" },
           raw: null, attachments: [{ id: "a1" }] }),
       download: async () => new Blob(["Test attachment"]).stream(),
-    });
-    const result = await provider.handleWebhook!(signedResend("email.received", { email_id: "id-2", to: message.to }));
+    })!;
+    const result = await provider.handleWebhook(signedResend("email.received", { email_id: "id-2", to: message.to }));
     const email = (await readBytes(result.messages[0]!.raw)).toString();
     expect(result.messages[0]!.originalRaw).toBe(false);
     expect(email).toContain("Subject: Reconstructed");
@@ -112,15 +117,15 @@ describe("Resend", () => {
   });
 
   test("rejects private raw download targets even after a valid signed event", async () => {
-    const provider = createInboundProvider("resend", { apiKey: "fake", webhookSecret: resendSecret }, {
+    const provider = createProviderWebhook("resend", { apiKey: "fake", webhookSecret: resendSecret }, {
       fetch: async () => Response.json({ from: message.from, raw: { download_url: "https://169.254.169.254/raw" } }),
-    });
-    await expect(provider.handleWebhook!(signedResend("email.received", { email_id: "id-1", to: message.to })))
+    })!;
+    await expect(provider.handleWebhook(signedResend("email.received", { email_id: "id-1", to: message.to })))
       .rejects.toHaveProperty("code", "ssrf_blocked");
   });
 
-  test("uses API idempotency and translates per-recipient webhook outcomes", async () => {
-    const provider = createOutboundProvider("resend", { apiKey: "fake", webhookSecret: resendSecret }, {
+  test("submits attachments with the API idempotency key", async () => {
+    const provider = createOutboundProvider("resend", { apiKey: "fake" }, {
       fetch: async (url, init) => {
         expect(String(url)).toEndWith("/emails");
         expect(new Headers(init?.headers).get("idempotency-key")).toBe(message.idempotencyKey);
@@ -133,13 +138,6 @@ describe("Resend", () => {
     expect(await provider.send({ ...message, attachments: [{
       filename: "inline.png", content: Uint8Array.of(1, 2, 3), contentType: "image/png", cid: "cid-1",
     }] })).toMatchObject({ messageId: "send-1", accepted: ["box@example.com", "cc@example.com", "bcc@example.com"] });
-    for (const [name, status] of [
-      ["email.delivered", "delivered"], ["email.bounced", "bounced"], ["email.complained", "complained"],
-      ["email.delivery_delayed", "deferred"],
-    ] as const) {
-      const result = await provider.handleWebhook!(signedResend(name, { email_id: "send-1", to: message.to }));
-      expect(result.events[0]).toMatchObject({ id: "evt_test", messageId: "send-1", status, recipients: message.to });
-    }
   });
 });
 
@@ -148,6 +146,7 @@ describe("Amazon SES", () => {
   const cert = publicKey.export({ type: "spki", format: "pem" }).toString();
   const region = "us-east-1";
   const topicArn = "arn:aws:sns:us-east-1:123456789012:inbound-events";
+  const credentials = { region, accessKeyId: "fixture-key-id", secretAccessKey: "fixture-secret-key" };
   const sns = "https://sns.us-east-1.amazonaws.com";
 
   function signedSns(payload: Record<string, unknown>, override: Record<string, string> = {}) {
@@ -164,7 +163,7 @@ describe("Amazon SES", () => {
 
   test("submits raw and formatted mail using SESv2 and classifies no-response failures as ambiguous", async () => {
     for (const format of ["raw", "formatted"]) {
-      const provider = createOutboundProvider("ses", { region, format }, {
+      const provider = createOutboundProvider("ses", { ...credentials, format }, {
         sendSes: async (command) => {
           if (command instanceof GetAccountCommand) return { SendingEnabled: true };
           expect(command).toBeInstanceOf(SendEmailCommand);
@@ -177,7 +176,7 @@ describe("Amazon SES", () => {
       await provider.testConnection();
       expect(await provider.send(message)).toMatchObject({ messageId: "ses-id" });
     }
-    const failed = createOutboundProvider("ses", { region }, { sendSes: async () => { throw new Error("socket closed"); } });
+    const failed = createOutboundProvider("ses", credentials, { sendSes: async () => { throw new Error("socket closed"); } });
     try {
       await failed.send(message);
       throw new Error("must reject");
@@ -191,7 +190,7 @@ describe("Amazon SES", () => {
     let fetches = 0;
     const eventsTopicArn = "arn:aws:sns:us-east-1:123456789012:delivery-events";
     const provider = createProviderWebhook("ses", {
-      region, inboundTopicArn: topicArn, eventsTopicArn, inboundBucket: "receipt-bucket", inboundObjectPrefix: "mail/",
+      ...credentials, inboundTopicArn: topicArn, eventsTopicArn, inboundBucket: "receipt-bucket", inboundObjectPrefix: "mail/",
     }, {
       fetch: async () => { fetches++; return new Response(cert); },
       getRawObject: async (bucket, key) => {
@@ -203,18 +202,18 @@ describe("Amazon SES", () => {
       notificationType: "Received", mail: { messageId: "sas", source: message.from, destination: message.to },
       receipt: { recipients: message.to, action: { type: "S3", bucketName: "receipt-bucket", objectKey: "mail/object" } },
     };
-    await expect(provider.handleWebhook!(signedSns(payload, { SigningCertURL: "https://sns.us-east-1.amazonaws.com.bad.test/cert.pem" })))
+    await expect(provider.handleWebhook(signedSns(payload, { SigningCertURL: "https://sns.us-east-1.amazonaws.com.bad.test/cert.pem" })))
       .rejects.toBeInstanceOf(WebhookVerificationError);
     await expect(provider.handleWebhook(signedSns(payload, { TopicArn: topicArn + "-unknown" })))
       .rejects.toBeInstanceOf(WebhookVerificationError);
     expect(fetches).toBe(0);
     const altered = await signedSns(payload).json() as Record<string, string>;
     altered.Message = JSON.stringify({ ...payload, receipt: { ...payload.receipt, recipients: ["altered@example.com"] } });
-    await expect(provider.handleWebhook!(new Request(endpoint, { method: "POST", body: JSON.stringify(altered) })))
+    await expect(provider.handleWebhook(new Request(endpoint, { method: "POST", body: JSON.stringify(altered) })))
       .rejects.toBeInstanceOf(WebhookVerificationError);
-    const result = await provider.handleWebhook!(signedSns(payload));
+    const result = await provider.handleWebhook(signedSns(payload));
     expect(await readBytes(result.messages[0]!.raw)).toEqual(original);
-    const inline = await provider.handleWebhook!(signedSns({
+    const inline = await provider.handleWebhook(signedSns({
       ...payload, receipt: { ...payload.receipt, action: { type: "SNS", encoding: "Base64" } }, content: original.toString("base64"),
     }));
     expect(await readBytes(inline.messages[0]!.raw)).toEqual(original);
@@ -227,20 +226,20 @@ describe("Amazon SES", () => {
 
   test("pins SNS subscription confirmation and uses per-recipient delivery data", async () => {
     let confirmations = 0;
-    const provider = createOutboundProvider("ses", { region, eventsTopicArn: topicArn }, {
+    const provider = createProviderWebhook("ses", { ...credentials, eventsTopicArn: topicArn }, {
       fetch: async () => new Response(cert),
       confirmSubscription: async (arn, token) => {
         expect([arn, token]).toEqual([topicArn, "token"]);
         confirmations++;
       },
-    });
+    })!;
     const SubscribeURL = sns + "/?" + new URLSearchParams({ Action: "ConfirmSubscription", TopicArn: topicArn, Token: "token" });
-    await expect(provider.handleWebhook!(signedSns({}, { Type: "SubscriptionConfirmation", Token: "token",
+    await expect(provider.handleWebhook(signedSns({}, { Type: "SubscriptionConfirmation", Token: "token",
       SubscribeURL: SubscribeURL.replace(sns, "https://attacker.example.com") }))).rejects.toBeInstanceOf(WebhookVerificationError);
     expect(confirmations).toBe(0);
-    await provider.handleWebhook!(signedSns({}, { Type: "SubscriptionConfirmation", Token: "token", SubscribeURL }));
+    await provider.handleWebhook(signedSns({}, { Type: "SubscriptionConfirmation", Token: "token", SubscribeURL }));
     expect(confirmations).toBe(1);
-    const result = await provider.handleWebhook!(signedSns({
+    const result = await provider.handleWebhook(signedSns({
       notificationType: "Bounce", mail: { messageId: "ses-id", destination: message.to },
       bounce: { bouncedRecipients: [{ emailAddress: "cc@example.com" }] },
     }));

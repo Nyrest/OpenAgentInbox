@@ -7,10 +7,10 @@ import { ProviderBrandIcon, StatusPulse } from '@/components/brand-icons'
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState, PageHeader } from '@/components/page-header'
 import { ProviderCapabilityBadges } from '@/components/provider-capability-badges'
+import { ProviderCreateForm, providerTestLabels, ProviderTestResult, TEST_STATUS } from '@/components/provider-create-form'
 import { ProviderFields } from '@/components/provider-fields'
 import { ProviderGuidePanel } from '@/components/provider-guide-panel'
-import { CloudflareSetupDialog, ProviderChooserDialog, ProviderChooserGrid, SesSetupDialog } from '@/components/provider-setup'
-import { Alert, AlertDescription } from '@/components/ui/alert'
+import { AccountSetupDialog, AccountSetupHelp, ProviderChooserDialog, ProviderChooserGrid } from '@/components/provider-setup'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardTitle } from '@/components/ui/card'
@@ -23,34 +23,18 @@ import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { cn } from '@/lib/utils'
-import { MAIL_PROVIDER_FIELD_GROUPS, VERIFIED_VENDOR_LINKS, type MailProviderDriver } from '@/lib/vendor-guides'
+import { MAIL_PROVIDER_FIELD_GROUPS } from '@openagentinbox/shared'
+import { fieldLabel, VERIFIED_VENDOR_LINKS, type MailProviderDriver } from '@/lib/vendor-guides'
 import { useWorkspace } from '@/lib/workspace'
-import { createProviderConnection, deleteProviderConnection, listProviderConnections, testProviderConnection, updateProviderConnection } from '@/server/providers.functions'
+import { deleteProviderConnection, listProviderConnections, testProviderConnection, updateProviderConnection } from '@/server/providers.functions'
 
 export const Route = createFileRoute('/_app/providers')({ component: ProvidersPage })
 
 type ProviderRow = Awaited<ReturnType<typeof listProviderConnections>>[number]
-type TestStatus = Awaited<ReturnType<typeof testProviderConnection>>['status']
-type ProviderForm = { driver: MailProviderDriver; name: string; fields: Record<string, string> }
+type TestResult = Awaited<ReturnType<typeof testProviderConnection>>
 
 function domainNames(provider: ProviderRow) {
   return [...new Map(provider.domains.map(({ id, name }) => [id, name])).values()]
-}
-
-const TEST_STATUS = {
-  passed: { label: 'providers.testPassed', alert: 'success', toast: 'success' },
-  failed: { label: 'providers.testFailed', alert: 'destructive', toast: 'error' },
-  unavailable: { label: 'providers.testUnavailable', alert: 'warning', toast: 'default' },
-} as const
-
-function TestResult({ status }: { status: TestStatus | null }) {
-  const { t } = useTranslation()
-  if (!status) return null
-  return (
-    <Alert variant={TEST_STATUS[status].alert} role="status">
-      <AlertDescription>{t(TEST_STATUS[status].label)}</AlertDescription>
-    </Alert>
-  )
 }
 
 function ProviderStatus({ provider }: { provider: ProviderRow }) {
@@ -59,7 +43,7 @@ function ProviderStatus({ provider }: { provider: ProviderRow }) {
     <div className="flex flex-wrap items-center gap-1.5">
       <StatusPulse
         tone={provider.health === 'healthy' ? 'healthy' : provider.health === 'unhealthy' ? 'error' : 'neutral'}
-        label={t(provider.needsSetup ? 'common.notConfigured' : `common.${provider.health}`)}
+        label={t(`common.${provider.health}`)}
       />
       {!provider.enabled && <Badge variant="secondary">{t('common.disabled')}</Badge>}
     </div>
@@ -90,20 +74,19 @@ function ProvidersPage() {
   const refreshProviders = () => queryClient.invalidateQueries({ queryKey })
 
   const [chooserOpen, setChooserOpen] = useState(false)
-  const [create, setCreate] = useState<ProviderForm | null>(null)
-  const [createTestStatus, setCreateTestStatus] = useState<TestStatus | null>(null)
+  const [create, setCreate] = useState<MailProviderDriver | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [createdId, setCreatedId] = useState<string | null>(null)
   const [detailTab, setDetailTab] = useState<'overview' | 'edit'>('overview')
   const [editName, setEditName] = useState('')
   const [editEnabled, setEditEnabled] = useState(true)
   const [editFields, setEditFields] = useState<Record<string, string>>({})
-  const [editTestStatus, setEditTestStatus] = useState<TestStatus | null>(null)
+  const [editTestResult, setEditTestResult] = useState<TestResult | null>(null)
   const [removeOpen, setRemoveOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [guide, setGuide] = useState<{ driver: MailProviderDriver; webhookUrl?: string } | null>(null)
-  const [cloudflareSetup, setCloudflareSetup] = useState<{ connectionId?: string } | null>(null)
-  const [sesSetupOpen, setSesSetupOpen] = useState(false)
+  const [automatic, setAutomatic] = useState(false)
+  const [setup, setSetup] = useState<{ id: string; driver: 'cloudflare' | 'ses'; region?: string } | null>(null)
 
   const providersQuery = useQuery({
     queryKey,
@@ -114,15 +97,18 @@ function ProvidersPage() {
   const selected = providers.find((provider) => provider.id === selectedId)
   const selectedNames = selected ? domainNames(selected) : []
   const selectedWebhook = selected?.webhookUrl
-  const setupManaged = selected?.id === `setup-mail-${organizationId}`
   const publicFields = selected ? MAIL_PROVIDER_FIELD_GROUPS[selected.driver]
     .flatMap((group) => group.fields)
     .filter((field) => !field.secret && selected.fields[field.key]) : []
 
   function chooseDriver(driver: MailProviderDriver) {
     setChooserOpen(false)
-    setCreateTestStatus(null)
-    setCreate({ driver, name: '', fields: {} })
+    setAutomatic(false)
+    setCreate(driver)
+  }
+
+  function startSetup(provider: Pick<ProviderRow, 'id' | 'driver' | 'fields'>) {
+    if (provider.driver !== 'resend') setSetup({ id: provider.id, driver: provider.driver, region: provider.fields.region })
   }
 
   function openDetail(provider: ProviderRow, tab: 'overview' | 'edit' = 'overview') {
@@ -133,7 +119,7 @@ function ProvidersPage() {
     setEditName(provider.name)
     setEditEnabled(provider.enabled)
     setEditFields({})
-    setEditTestStatus(null)
+    setEditTestResult(null)
   }
 
   function closeDetail() {
@@ -142,53 +128,10 @@ function ProvidersPage() {
     setRemoveOpen(false)
   }
 
-  function createFields(fields: Record<string, string>) {
-    return Object.fromEntries(Object.entries(fields)
-      .map(([key, value]) => [key, value.trim()] as const)
-      .filter(([, value]) => value))
-  }
-
   function changedFields(provider: ProviderRow) {
     return Object.fromEntries(Object.entries(editFields)
       .map(([key, value]) => [key, value.trim()] as const)
       .filter(([key, value]) => value !== (provider.fields[key] ?? '')))
-  }
-
-  async function testUnsaved() {
-    if (!organizationId || !create) return
-    setBusy(true)
-    setCreateTestStatus(null)
-    try {
-      const { status } = await testProviderConnection({
-        data: { organizationId, configuration: { driver: create.driver, fields: createFields(create.fields) } },
-      })
-      setCreateTestStatus(status)
-    } catch {
-      setCreateTestStatus('failed')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function saveNew(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!organizationId || !create || !create.name.trim() || busy) return
-    setBusy(true)
-    try {
-      const provider = await createProviderConnection({
-        data: { organizationId, connection: { driver: create.driver, name: create.name.trim(), fields: createFields(create.fields) } },
-      })
-      setCreate(null)
-      setDetailTab('overview')
-      setSelectedId(provider.id)
-      setCreatedId(provider.id)
-      await refreshProviders()
-      notify(t('common.savedSuccessfully'), 'success')
-    } catch (error) {
-      notify(error instanceof Error ? error.message : t('common.unexpectedError'), 'error')
-    } finally {
-      setBusy(false)
-    }
   }
 
   async function testExisting(provider: ProviderRow, editing = false) {
@@ -196,16 +139,18 @@ function ProvidersPage() {
     const fields = editing ? changedFields(provider) : {}
     const testingChanges = Object.keys(fields).length > 0
     setBusy(true)
-    if (editing) setEditTestStatus(null)
+    if (editing) setEditTestResult(null)
     try {
-      const { status } = await testProviderConnection({
+      const result = await testProviderConnection({
         data: { organizationId, connectionId: provider.id, configuration: testingChanges ? { fields } : {} },
       })
       if (!testingChanges) await refreshProviders()
-      if (editing) setEditTestStatus(status)
-      else notify(t(TEST_STATUS[status].label), TEST_STATUS[status].toast)
+      if (editing) setEditTestResult(result)
+      else {
+        for (const label of providerTestLabels(result)) notify(t(label), TEST_STATUS[result.status].toast)
+      }
     } catch {
-      if (editing) setEditTestStatus('failed')
+      if (editing) setEditTestResult({ status: 'failed', failed: [] })
       else notify(t('providers.testFailed'), 'error')
     } finally {
       setBusy(false)
@@ -235,7 +180,7 @@ function ProvidersPage() {
     const changes = {
       ...(name !== provider.name && { name }),
       ...(editEnabled !== provider.enabled && { enabled: editEnabled }),
-      ...(!setupManaged && Object.keys(fields).length > 0 && { fields }),
+      ...(Object.keys(fields).length > 0 && { fields }),
     }
     if (Object.keys(changes).length) void updateProvider(provider, changes)
     else setDetailTab('overview')
@@ -385,7 +330,7 @@ function ProvidersPage() {
         </div>
       )}
 
-      <Dialog open={Boolean(selected)} onOpenChange={(open) => !open && closeDetail()}>
+      <Dialog open={Boolean(selected) && !setup} onOpenChange={(open) => !open && closeDetail()}>
         <DialogContent padded={false} className="max-w-xl">
           {selected && (
             <>
@@ -455,12 +400,12 @@ function ProvidersPage() {
                         </>
                       )}
                       <div className="flex flex-wrap items-center gap-2">
-                        {selected.driver === 'cloudflare' && !setupManaged && (
+                        {selected.driver !== 'resend' && (
                           <Button
                             variant="outline"
                             size="sm"
                             disabled={busy}
-                            onClick={() => setCloudflareSetup({ connectionId: selected.id })}
+                            onClick={() => startSetup(selected)}
                           >
                             <Wand2 className="size-3.5" />
                             <span>{t(selected.capabilities.receive ? 'providers.repairSetup' : 'providers.automaticSetup')}</span>
@@ -481,7 +426,7 @@ function ProvidersPage() {
                       <div className="rounded-xl border border-border/80 divide-y divide-border/70">
                         {publicFields.map((field) => (
                           <div key={field.key} className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs">
-                            <span className="text-muted-foreground">{t(field.labelKey)}</span>
+                            <span className="text-muted-foreground">{t(fieldLabel(field.key))}</span>
                             <span className="font-mono font-medium text-foreground truncate">{selected.fields[field.key]}</span>
                           </div>
                         ))}
@@ -491,11 +436,7 @@ function ProvidersPage() {
 
                   <DialogFooter className="border-t border-border/70 bg-muted/35 px-6 py-3.5">
                     <div className="flex flex-wrap items-center justify-between w-full gap-2">
-                      {setupManaged ? (
-                        <Button variant="outline" size="sm" asChild>
-                          <Link to="/setup" onClick={closeDetail}>{t('settings.reopenSetup')}</Link>
-                        </Button>
-                      ) : removeButton()}
+                      {removeButton()}
                       <div className="flex flex-wrap items-center gap-2">
                         <Button variant="outline" size="sm" disabled={busy} onClick={() => void testExisting(selected)}>
                           <CheckCircle2 className="size-3.5" />
@@ -541,17 +482,6 @@ function ProvidersPage() {
                         disabled={busy}
                       />
                     </div>
-                    {setupManaged && (
-                      <Alert variant="info">
-                        <BookOpen className="size-4" />
-                        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-                          <span>{t('providers.setupManagedNotice')}</span>
-                          <Button variant="outline" size="sm" asChild>
-                            <Link to="/setup" onClick={closeDetail}>{t('settings.reopenSetup')}</Link>
-                          </Button>
-                        </AlertDescription>
-                      </Alert>
-                    )}
                     <div className="space-y-3.5 rounded-xl border border-border/80 bg-muted/30 p-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-semibold">{t('providers.configureCredentials')}</span>
@@ -562,14 +492,14 @@ function ProvidersPage() {
                         values={{ ...selected.fields, ...editFields }}
                         onChange={(key, value) => {
                           setEditFields((fields) => ({ ...fields, [key]: value }))
-                          setEditTestStatus(null)
+                          setEditTestResult(null)
                         }}
                         idPrefix="edit-provider"
                         configuredSecretFields={selected.configuredSecretFields}
-                        disabled={busy || setupManaged}
+                        disabled={busy}
                         twoColumns
                       />
-                      <TestResult status={editTestStatus} />
+                      <ProviderTestResult result={editTestResult} />
                     </div>
                   </DialogBody>
                   <DialogFooter className="border-t border-border/70 bg-muted/35 px-6 py-3.5">
@@ -595,7 +525,7 @@ function ProvidersPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={removeOpen && Boolean(selected) && !setupManaged} onOpenChange={setRemoveOpen}>
+      <Dialog open={removeOpen && Boolean(selected)} onOpenChange={setRemoveOpen}>
         <DialogContent>
           {selected && (
             <>
@@ -621,103 +551,53 @@ function ProvidersPage() {
       <ProviderChooserDialog open={chooserOpen} onOpenChange={setChooserOpen} onChoose={chooseDriver} />
       <Dialog open={Boolean(create)} onOpenChange={(open) => !open && setCreate(null)}>
         <DialogContent padded={false} className="max-w-2xl">
-          {create && (
+          {create && organizationId && (
             <>
               <DialogHeader
                 className="border-b border-border/70 px-6 py-4"
-                icon={<ProviderBrandIcon driver={create.driver} />}
+                icon={<ProviderBrandIcon driver={create} />}
               >
                 <DialogTitle>{t('providers.addProvider')}</DialogTitle>
-                <DialogDescription>{t(`providers.drivers.${create.driver}`)}</DialogDescription>
+                <DialogDescription>{t(`providers.drivers.${create}`)}</DialogDescription>
               </DialogHeader>
-              <form onSubmit={saveNew} className="flex flex-col min-h-0 flex-1">
-                <DialogBody className="space-y-5">
-                  <div className="space-y-3.5 rounded-xl border border-border/80 bg-muted/35 p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-semibold">{t('providers.configureCredentials')}</span>
-                      {guideButton(create.driver)}
+              <ProviderCreateForm
+                organizationId={organizationId}
+                driver={create}
+                onCancel={() => setCreate(null)}
+                onCreated={async (provider) => {
+                  setCreate(null)
+                  setDetailTab('overview')
+                  setSelectedId(provider.id)
+                  setCreatedId(provider.id)
+                  if (automatic) startSetup(provider)
+                  await refreshProviders()
+                }}
+                guide={guideButton(create)}
+                accountOnly={automatic}
+              >
+                {create !== 'resend' && (
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-2">
+                      <Switch id="automatic-setup" checked={automatic} onCheckedChange={setAutomatic} />
+                      <Label htmlFor="automatic-setup">{t('providers.automaticSetup')}</Label>
                     </div>
-                    {create.driver !== 'resend' && (
-                      <Alert variant="info">
-                        <Wand2 className="size-4" />
-                        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-                          <span>{t(`providerSetup.options.${create.driver}.description`)}</span>
-                          <Button
-                            size="sm"
-                            disabled={busy}
-                            onClick={() => {
-                              setCreate(null)
-                              if (create.driver === 'cloudflare') setCloudflareSetup({})
-                              else setSesSetupOpen(true)
-                            }}
-                          >
-                            {t('providers.automaticSetup')}
-                          </Button>
-                        </AlertDescription>
-                      </Alert>
-                    )}
-                    <div className="space-y-1.5">
-                      <Label htmlFor="new-provider-name">{t('providers.connectionName')}</Label>
-                      <Input
-                        id="new-provider-name"
-                        value={create.name}
-                        onChange={(event) => {
-                          const name = event.target.value
-                          setCreate((form) => form && { ...form, name })
-                        }}
-                        placeholder={t('providers.connectionNamePlaceholder')}
-                        disabled={busy}
-                        required
-                        maxLength={120}
-                      />
-                    </div>
-                    <ProviderFields
-                      driver={create.driver}
-                      values={create.fields}
-                      onChange={(key, value) => {
-                        setCreate((form) => form && { ...form, fields: { ...form.fields, [key]: value } })
-                        setCreateTestStatus(null)
-                      }}
-                      idPrefix="new-provider"
-                      disabled={busy}
-                      twoColumns
-                    />
-                    <TestResult status={createTestStatus} />
+                    {automatic && <AccountSetupHelp driver={create} />}
                   </div>
-                </DialogBody>
-                <DialogFooter className="border-t border-border/70 bg-muted/35 px-6 py-3.5">
-                  <div className="flex flex-wrap items-center justify-between w-full gap-2">
-                    <Button variant="outline" size="sm" onClick={() => void testUnsaved()} disabled={busy}>
-                      <Sparkles className="size-3.5 text-primary" />
-                      <span>{t('providers.testConnection')}</span>
-                    </Button>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button variant="ghost" size="sm" onClick={() => setCreate(null)} disabled={busy}>
-                        {t('common.cancel')}
-                      </Button>
-                      <Button type="submit" size="sm" disabled={busy}>
-                        {busy ? t('common.saving') : t('common.save')}
-                      </Button>
-                    </div>
-                  </div>
-                </DialogFooter>
-              </form>
+                )}
+              </ProviderCreateForm>
             </>
           )}
         </DialogContent>
       </Dialog>
 
-      <CloudflareSetupDialog
-        open={Boolean(cloudflareSetup)}
-        onOpenChange={(open) => !open && setCloudflareSetup(null)}
-        connectionId={cloudflareSetup?.connectionId}
-        onFinished={() => void refreshProviders()}
-      />
-      <SesSetupDialog
-        open={sesSetupOpen}
-        onOpenChange={setSesSetupOpen}
-        onFinished={() => void refreshProviders()}
-      />
+      {setup && (
+        <AccountSetupDialog
+          key={setup.id}
+          provider={setup}
+          onClose={() => setSetup(null)}
+          onFinished={() => { setCreatedId(setup.id); void refreshProviders() }}
+        />
+      )}
 
       <Sheet open={Boolean(guide)} onOpenChange={(open) => !open && setGuide(null)}>
         <SheetContent side="right" className="w-full sm:w-[520px] max-w-full sm:max-w-[92vw] p-0 bg-card overflow-hidden">

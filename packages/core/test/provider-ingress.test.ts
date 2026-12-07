@@ -12,7 +12,7 @@ const storage = new MemoryStreamingStorage();
 const authz = new AuthzService(db, {
   verifySession: async () => null, verifyApiKey: async () => null, verifyOAuthToken: async () => null,
 });
-const providers = new ProviderService(db, authz, { env: { APP_ENCRYPTION_KEY: "ab".repeat(32) } });
+const providers = new ProviderService(db, authz, { encryptionKey: "ab".repeat(32) });
 const inboxService = new InboxService(db, authz);
 const messageService = new MessageService(db, authz, storage);
 const ingress = new ProviderIngressService(db, storage, providers, messageService);

@@ -1,7 +1,7 @@
 export * from "./authz";
 export * from "./config";
 export * from "./organizations";
-export * from "./system-mail";
+export { NotificationService, notificationIdsSchema } from "./notification-service";
 export * from "./preferences";
 export type { ConnectionVerifier, ProviderTarget, ResolvedProviderSettings } from "./provider-settings";
 export * from "./attachment-service";

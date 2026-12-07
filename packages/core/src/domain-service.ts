@@ -79,7 +79,7 @@ type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 export type DomainDnsResolver = Pick<Resolver, "resolveTxt" | "resolveMx"> & Partial<Pick<Resolver, "resolveCname">>;
 export type DomainServiceOptions = {
   dns?: DomainDnsResolver;
-  cloudflare?: Pick<CloudflareDnsService, "findZone" | "preview" | "apply">;
+  cloudflare?: (domain: Domain) => Promise<Pick<CloudflareDnsService, "findZone" | "preview" | "apply"> | null>;
 };
 
 function parseInput<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -228,6 +228,7 @@ export class DomainService {
   async verify(actor: ActorContext, organizationId: string, domainId: string) {
     await this.authorize(actor, organizationId);
     const domain = await this.load(organizationId, domainId);
+    await this.assertNameAvailable(domain.name, domain.id);
     const existing = await this.records(this.db, domainId);
 
     const txtNames = [...new Set([
@@ -287,8 +288,9 @@ export class DomainService {
   async detectCloudflareZone(actor: ActorContext, organizationId: string, domainId: string) {
     await this.authorize(actor, organizationId);
     const domain = await this.load(organizationId, domainId);
+    await this.assertNameAvailable(domain.name, domain.id);
     await this.requireDomainOwnership(domain);
-    const zone = await this.cloudflare().findZone(domain.name);
+    const zone = await (await this.cloudflare(domain)).findZone(domain.name);
     await this.db.update(domains).set({ cloudflareZoneId: zone?.id ?? null, updatedAt: new Date() })
       .where(this.scope(organizationId, domainId));
     return zone;
@@ -300,22 +302,27 @@ export class DomainService {
     await this.authorize(actor, organizationId);
     const domain = await this.load(organizationId, domainId);
     const records = this.scopedRecords(domain.name, input);
-    const zone = await this.zoneForChanges(domain);
-    return this.cloudflare().preview(zone.id, records);
+    const { service, zone } = await this.zoneForChanges(domain);
+    return service.preview(zone.id, records);
   }
 
   async applyCloudflare(
     actor: ActorContext, organizationId: string, domainId: string, input: z.input<typeof domainDnsRecordsInputSchema>,
     confirmationToken?: string, previewExpiresAt?: string,
   ) {
-    const preview = await this.previewCloudflare(actor, organizationId, domainId, input);
+    await this.authorize(actor, organizationId);
+    const domain = await this.load(organizationId, domainId);
+    const records = this.scopedRecords(domain.name, input);
+    const { service, zone } = await this.zoneForChanges(domain);
+    const preview = await service.preview(zone.id, records);
     if (preview.requiresConfirmation !== Boolean(confirmationToken)
       || (confirmationToken && !z.iso.datetime().safeParse(previewExpiresAt).success)) {
       throw new ConflictError("Review and confirm the current Cloudflare MX or SPF changes");
     }
     await this.authorize(actor, organizationId);
+    await this.assertNameAvailable(domain.name, domain.id);
     // The provider verifies the signed expiry and the exact changes against live DNS again before applying.
-    return this.cloudflare().apply({ ...preview, expiresAt: previewExpiresAt ?? preview.expiresAt }, confirmationToken);
+    return service.apply({ ...preview, expiresAt: previewExpiresAt ?? preview.expiresAt }, confirmationToken);
   }
 
   private normalizeRecordItem(domain: string, record: z.output<typeof dnsRecordItemSchema>): CloudflareDnsRecord {
@@ -368,10 +375,12 @@ export class DomainService {
   }
 
   private async zoneForChanges(domain: Domain) {
-    await this.requireDomainOwnership(domain);
-    const zone = await this.cloudflare().findZone(domain.name);
+    await this.assertNameAvailable(domain.name, domain.id);
+    if (domain.status === "verified") await this.requireDomainOwnership(domain);
+    const service = await this.cloudflare(domain);
+    const zone = await service.findZone(domain.name);
     if (!zone) throw new NotFoundError("Cloudflare zone unavailable");
-    return zone;
+    return { service, zone };
   }
 
   private async requireDomainOwnership(domain: Domain) {
@@ -381,9 +390,10 @@ export class DomainService {
     if (!txt.some((chunks) => chunks.join("") === ownedRecord.value)) throw new ForbiddenError("Domain ownership record is missing");
   }
 
-  private cloudflare() {
-    if (!this.options.cloudflare) throw new ConflictError("Cloudflare DNS access is unavailable");
-    return this.options.cloudflare;
+  private async cloudflare(domain: Domain) {
+    const service = await this.options.cloudflare?.(domain);
+    if (!service) throw new ConflictError("Cloudflare DNS access is unavailable");
+    return service;
   }
 
   private authorize(actor: ActorContext, organizationId: string) {
@@ -403,7 +413,11 @@ export class DomainService {
   private async lockDomainName(tx: Transaction, name: string, exceptId?: string) {
     // A verified name is reserved platform-wide. Serialize creation and verification for this name.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`domain:${name}`}, 0))`);
-    const [verified] = await tx.select({ id: domains.id }).from(domains).where(and(
+    await this.assertNameAvailable(name, exceptId, tx);
+  }
+
+  async assertNameAvailable(name: string, exceptId?: string, reader: Pick<Db, "select"> = this.db) {
+    const [verified] = await reader.select({ id: domains.id }).from(domains).where(and(
       eq(sql`lower(${domains.name})`, name),
       eq(domains.status, "verified"),
       exceptId ? ne(domains.id, exceptId) : undefined,

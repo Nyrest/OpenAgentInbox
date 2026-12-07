@@ -10,6 +10,7 @@ import { Webhook } from "standardwebhooks";
 import { canonicalEventType } from "./event-input";
 import { eventMetadata, subscriptionLabelIds } from "./event-service";
 import { MAIL_AUTOMATION_JOB } from "./inbound-mail";
+import { notifyDeliveryFailure } from "./notification-service";
 
 export const WEBHOOK_DELIVERY_JOB = "webhook.deliver";
 type Job = typeof backgroundJobs.$inferSelect;
@@ -51,6 +52,7 @@ export class WebhookDeliveryService {
         .orderBy(outboxEvents.occurredAt, outboxEvents.id).limit(50).for("update", { skipLocked: true });
       const now = new Date();
       for (const event of events) {
+        await notifyDeliveryFailure(tx, event);
         const subscriptions = await tx.select().from(eventSubscriptions)
           .where(and(eq(eventSubscriptions.organizationId, event.organizationId),
             or(isNull(eventSubscriptions.inboxId), event.inboxId ? eq(eventSubscriptions.inboxId, event.inboxId) : undefined),

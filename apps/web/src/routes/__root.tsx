@@ -1,14 +1,23 @@
 import { createI18n, resources } from '@openagentinbox/i18n'
-import { HeadContent, Scripts, createRootRoute } from '@tanstack/react-router'
+import { HeadContent, Scripts, createRootRoute, redirect } from '@tanstack/react-router'
 import { useMemo, type ReactNode } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { ToastProvider } from '@/components/ui/toast'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { PreferencesProvider } from '@/lib/preferences'
 import { getShellPreferences } from '@/server/auth.functions'
+import { getInitialSetupStatus } from '@/server/initial-setup.functions'
 import appCss from '../styles/app.css?url'
 
 export const Route = createRootRoute({
+  beforeLoad: async ({ location }) => {
+    const pathname = location.pathname.replace(/\/$/, '')
+    if (pathname === '/favicon.svg' || /^\/(?:api|assets|mcp|webhooks|\.well-known)(?:\/|$)/.test(pathname)) return
+
+    const { needsAdmin } = await getInitialSetupStatus()
+    if (needsAdmin && pathname !== '/welcome') throw redirect({ to: '/welcome' })
+    if (!needsAdmin && pathname === '/welcome') throw redirect({ to: '/login' })
+  },
   loader: () => getShellPreferences(),
   head: () => ({
     meta: [

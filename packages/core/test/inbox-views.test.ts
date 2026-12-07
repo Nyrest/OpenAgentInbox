@@ -13,7 +13,7 @@ const connection = createDbClient({ pglite: new PGlite() });
 const { db } = connection;
 const authz = new AuthzService(db, { verifySession: async () => null, verifyApiKey: async () => null, verifyOAuthToken: async () => null });
 const mail = new MessageService(db, authz, new MemoryStreamingStorage());
-const search = new SearchService(db, authz, { env: {} });
+const search = new SearchService(db, authz);
 const managedInboxes = new InboxService(db, authz);
 const owner: ActorContext = { credential: "session", userId: "owner", scopes: [] };
 const outsider: ActorContext = { credential: "session", userId: "outsider", scopes: [] };

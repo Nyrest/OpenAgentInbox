@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -21,6 +21,7 @@ const bearerHeaders = { authorization: "Bearer test-account-access-token" };
 const storedBytes = Buffer.from("attachment sample bytes");
 const storage = new MemoryStreamingStorage();
 const encryptionKey = "ad".repeat(32);
+const vendorFetch = mock(async () => Response.json({}, { status: 500 }));
 let connection: ReturnType<typeof createDbClient>;
 let http: Bun.Server<undefined>;
 let endpoint: URL;
@@ -97,7 +98,7 @@ beforeAll(async () => {
     resolveNs: async () => [], resolveTxt: async () => [], resolveMx: async () => [], resolveCname: async () => [],
   };
   const domainService = new DomainService(db, authz, { dns });
-  const providers = new ProviderService(db, authz, { env: { APP_ENCRYPTION_KEY: encryptionKey } });
+  const providers = new ProviderService(db, authz, { encryptionKey: encryptionKey });
   const receiver = await providers.create({ credential: "session", userId: "mcp-user", scopes: [] }, "mcp-org", {
     driver: "cloudflare", name: "MCP receiving provider", fields: { webhookSecret: "mcp-cloudflare-webhook-fixture-secret" },
   });
@@ -119,7 +120,7 @@ beforeAll(async () => {
     db, authz,
     inboxes: new InboxService(db, authz),
     domains: domainService,
-    domainSetup: new DomainSetupService(db, authz, providers, domainService, { dns, confirmationSecret: "mcp-fixture" }),
+    domainSetup: new DomainSetupService(db, authz, providers, domainService, { dns, confirmationSecret: "mcp-fixture", fetch: vendorFetch }),
     attachments: new AttachmentService(db, authz, storage),
     messages: messageService,
     drafts: new DraftService(db, authz, messageService),
@@ -199,6 +200,21 @@ test("official MCP client discovers and calls all core tool families with a scop
     } });
     expect(updated.structuredContent).toMatchObject({ id, displayName: "Updated from MCP" });
   });
+});
+
+test("MCP rejects linking a losing domain claim before calling a provider", async () => {
+  await connection.db.insert(domains).values({
+    id: "losing-domain", organizationId: "mcp-org", name: "other.example.net",
+  });
+  const previousCalls = vendorFetch.mock.calls.length;
+  await withClient(keyHeaders, async (client) => {
+    const result = await client.callTool({
+      name: "domains_set_providers", arguments: { domainId: "losing-domain", sendProviderId: "mcp-resend" },
+    });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({ error: { code: "conflict" } });
+  });
+  expect(vendorFetch.mock.calls).toHaveLength(previousCalls);
 });
 
 test("MCP uses attachment-only permission and supports bounded binary reads", async () => {

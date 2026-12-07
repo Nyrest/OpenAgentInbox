@@ -5,7 +5,7 @@ import {
   messageRecipients, messages, organization, outboundAttempts, providerConnections, runMigrations,
   scheduledMessages, threads, user, type DbClient,
 } from "@openagentinbox/db";
-import { CloudflareDnsService } from "@openagentinbox/providers";
+import { CloudflareDnsService, createInboundProvider, createOutboundProvider, type ProviderFetch } from "@openagentinbox/providers";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError, type ActorContext } from "@openagentinbox/shared";
 import { eq } from "drizzle-orm";
 import { AuthzService } from "../src/authz";
@@ -71,7 +71,7 @@ test("mail storage cleanup survives organization deletion", async () => {
 test("provider management encrypts credentials and tests each complete capability", async () => {
   const checked: string[] = [];
   const service = new ProviderService(connection.db, authz, {
-    env: { APP_ENCRYPTION_KEY: "ab".repeat(32), RESEND_API_KEY: "unrelated-global-value" },
+    encryptionKey: "ab".repeat(32),
     createInbound(_, fields) {
       return { async testConnection() { checked.push(fields.apiKey!); } };
     },
@@ -108,9 +108,43 @@ test("provider management encrypts credentials and tests each complete capabilit
   await expect(service.getRuntimeConnection("org-a", provider.id, "send")).rejects.toBeInstanceOf(NotFoundError);
 });
 
+test("Cloudflare connection checks report each failed capability and preserve webhook-only availability", async () => {
+  const requests: string[] = [];
+  let receiveAllowed = true;
+  let sendAllowed = false;
+  const fetch: ProviderFetch = async (input) => {
+    const path = new URL(input).pathname;
+    requests.push(path);
+    expect(path).toMatch(/^\/client\/v4\/accounts\/test-account\/(workers\/scripts\/mail-worker\/settings|email\/sending\/suppressions)$/);
+    const allowed = path.includes("/workers/") ? receiveAllowed : sendAllowed;
+    return Response.json({ success: allowed, result: {} }, { status: allowed ? 200 : 403 });
+  };
+  const service = new ProviderService(connection.db, authz, {
+    createInbound: (driver, fields) => createInboundProvider(driver, fields, { fetch }),
+    createOutbound: (driver, fields) => createOutboundProvider(driver, fields, { fetch }),
+  });
+  const account = { accountId: "test-account", apiToken: "test-cloudflare-api-token" };
+  const webhook = { webhookSecret: "test-cloudflare-webhook-secret".repeat(2), workerName: "mail-worker" };
+  const check = (fields: Record<string, string>) => service.testConnection(owner, "org-a", { driver: "cloudflare", fields });
+
+  expect(await check({ ...account, ...webhook })).toEqual({ status: "failed", failed: ["send"] });
+  expect(requests.map((path) => path.includes("/workers/")).sort()).toEqual([false, true]);
+  receiveAllowed = false;
+  expect(await check({ ...account, ...webhook })).toEqual({ status: "failed", failed: ["receive", "send"] });
+  sendAllowed = true;
+  expect(await check({ ...account, ...webhook })).toEqual({ status: "failed", failed: ["receive"] });
+  receiveAllowed = true;
+  expect(await check({ ...account, ...webhook })).toEqual({ status: "passed" });
+  requests.length = 0;
+  expect(await check(webhook)).toEqual({ status: "unavailable" });
+  expect(requests).toEqual([]);
+  expect(await check(account)).toEqual({ status: "passed" });
+  expect(requests).toEqual(["/client/v4/accounts/test-account/email/sending/suppressions"]);
+});
+
 test("providers preserve linked capabilities and cannot be archived while a domain uses them", async () => {
   const { db } = connection;
-  const service = new ProviderService(db, authz, { env: { APP_ENCRYPTION_KEY: "ab".repeat(32) } });
+  const service = new ProviderService(db, authz, { encryptionKey: "ab".repeat(32) });
   const settings = {
     driver: "cloudflare" as const, name: "Cloudflare connection",
     fields: { accountId: "acct", apiToken: "token", webhookSecret: "long-signed-webhook-secret-for-testing" },
@@ -296,14 +330,14 @@ test("Cloudflare applies exactly the confirmed MX preview and rejects stale and 
     },
   });
   const service = new DomainService(connection.db, authz, {
-    cloudflare,
+    cloudflare: async () => cloudflare,
     dns: { async resolveTxt() { return proof; }, async resolveMx() { return []; } },
   });
   const domain = await service.create(owner, "org-a", { name: "cloudflare.example.com" });
   const ownership = domain.dnsRecords.find(({ type }) => type === "TXT");
   if (!ownership) throw new Error("Missing ownership record");
   const proposed = [{ type: "MX" as const, name: "@", content: "new.example.com", priority: 10 }];
-  await expect(service.previewCloudflare(owner, "org-a", domain.id, proposed)).rejects.toBeInstanceOf(ForbiddenError);
+  expect(await service.previewCloudflare(owner, "org-a", domain.id, proposed)).toMatchObject({ requiresConfirmation: true });
   proof = [[ownership.value]];
   await service.verify(owner, "org-a", domain.id);
   expect((await service.detectCloudflareZone(owner, "org-a", domain.id))?.id).toBe("managed-zone");

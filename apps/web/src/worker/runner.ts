@@ -71,7 +71,7 @@ export async function handleClaim(
 }
 
 export async function runJobs(
-  db: Db, workerId: string, handlers: Record<string, JobHandler>, signal: AbortSignal,
+  db: Db, workerId: string, handlers: Record<string, JobHandler>, signal: AbortSignal, jobSignal: AbortSignal,
 ): Promise<void> {
   const jobTypes = Object.keys(handlers);
   while (!signal.aborted) {
@@ -79,7 +79,7 @@ export async function runJobs(
       const job = await claimBackgroundJob(db, { workerId, jobTypes, leaseMs: LEASE_MS });
       const handler = job && handlers[job.jobType];
       if (job?.lockToken && handler) {
-        await handleClaim(db, { ...job, lockToken: job.lockToken }, handler, signal);
+        await handleClaim(db, { ...job, lockToken: job.lockToken }, handler, jobSignal);
       } else {
         await wait(1000, signal);
       }

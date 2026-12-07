@@ -7,7 +7,7 @@ import { createAttachmentStorage, MemoryStreamingStorage, S3AttachmentStorage, S
 
 const storageEnvironment = (endpoint: string) => ({
   S3_ENDPOINT: endpoint, S3_REGION: "us-east-1", S3_BUCKET: "attachments",
-  S3_ACCESS_KEY_ID: "test-access", S3_SECRET_ACCESS_KEY: "test-secret", S3_FORCE_PATH_STYLE: "true",
+  S3_ACCESS_KEY_ID: "test-access", S3_SECRET_ACCESS_KEY: "test-secret", S3_FORCE_PATH_STYLE: true,
 });
 
 test("downloads the requested S3 byte range and rejects an unexpected full response", async () => {
@@ -184,6 +184,25 @@ test("accepts Node streams and retains the previous value on a failed upload", a
   });
   await expect(storage.upload("test", upload)).rejects.toThrow("Source failed");
   expect(await new Response(await storage.download("test")).text()).toBe("old");
+});
+
+test("checks bucket readiness again when the storage credentials cannot create a bucket", async () => {
+  const methods: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      methods.push(request.method);
+      if (request.method === "PUT") return new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 });
+      return new Response(null, { status: methods.length === 1 ? 404 : 200 });
+    },
+  });
+  try {
+    await createAttachmentStorage(storageEnvironment(server.url.origin)).ensureBucket();
+    expect(methods).toEqual(["HEAD", "PUT", "HEAD"]);
+  } finally {
+    await server.stop(true);
+  }
 });
 
 test("initializes the bucket idempotently and starts multipart upload before consuming the full stream", async () => {

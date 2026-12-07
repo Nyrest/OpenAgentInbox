@@ -234,3 +234,9 @@ export const webhookDeliveries = pgTable("webhook_deliveries", {
   index("webhook_delivery_retry_idx").on(table.nextRetryAt).where(sql`${table.status} = 'pending'`),
   index("webhook_delivery_event_idx").on(table.organizationId, table.eventId),
 ]);
+export const workerHeartbeats = pgTable("worker_heartbeats", {
+  workerId: text("worker_id").primaryKey(),
+  hostname: text("hostname").notNull(),
+  startedAt: time("started_at").notNull(),
+  lastSeenAt: time("last_seen_at").notNull(),
+});

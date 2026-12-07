@@ -1,135 +1,132 @@
 # Self-hosting OpenAgentInbox
 
-The web and worker processes apply PostgreSQL migrations, bootstrap the initial administrator, and check object storage. The web app exposes Better Auth at `/api/auth/*` and readiness at `/api/health`. Each mail provider uses one webhook URL for the domains it serves. [Provider webhooks and capabilities](./provider-capabilities.md#backend-integration)
+This version requires a fresh PostgreSQL database. Keep a backup of any earlier pre-release deployment and start this version with an empty database. There is no upgrade path from those builds.
 
-**Existing databases must be recreated for this version.** Back up the existing instance and use a fresh PostgreSQL database for the new schema.
+## Requirements
 
-## Run the included stack
+Use Docker with the Compose plugin and access to the image registries. The publishing workflow targets Linux AMD64 and ARM64. Install OpenSSL to generate secrets. For public access, prepare a hostname and an HTTPS reverse proxy.
 
-Use Docker Engine with the Compose and Buildx plugins and an environment capable of building Linux containers. The Dockerfile uses the [BuildKit Dockerfile 1.20 frontend](https://docs.docker.com/reference/dockerfile/#copy---parents). Copy `.env.example` to `.env` in the repository root. Replace the sample values before starting the stack.
+For the default stack, download [compose.yaml](../compose.yaml) and [.env.example](../.env.example) into the same directory. A source checkout and Docker Buildx are needed only if you build the app image locally. [Dockerfile frontend requirements](https://docs.docker.com/reference/dockerfile/#copy---parents)
 
-- Set `POSTGRES_PASSWORD` to a random password and put the same password in `DATABASE_URL`. Generate a hex password to avoid URL escaping. If you choose another format, percent-encode characters that have a special meaning in URLs.
-- Set `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` to credentials unique to this deployment. Compose passes them to RustFS and uses them to create `S3_BUCKET`.
-- Generate independent random values for `APP_ENCRYPTION_KEY` and `BETTER_AUTH_SECRET`. Run the command below twice and use a different result for each variable.
-- Set `ADMIN_EMAIL`, `ADMIN_NAME`, and a strong unique `ADMIN_PASSWORD` for the first startup.
-- Set `BETTER_AUTH_URL` to the public origin. The example uses `http://localhost:3000`. Use the HTTPS origin when deploying behind a TLS reverse proxy.
+## Quick start
 
-```sh
-openssl rand -hex 32
-```
+1. Copy the template with `cp .env.example .env`.
+2. Generate four separate values with `openssl rand -hex 32` and use them for `BETTER_AUTH_SECRET`, `POSTGRES_PASSWORD`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY`. Set `BETTER_AUTH_URL` to the browser-facing origin. Keep `.env` private and back up the application secret.
+3. Run `docker compose up -d`. This starts ParadeDB, RustFS, and the app. The app starts the web server and worker together.
 
-Store `APP_ENCRYPTION_KEY` with your deployment secrets and keep a secure backup. It protects WebUI-managed settings stored in the database and must remain the same across web and worker instances and database restores. Preserve the Better Auth secret across web instances. Keep `.env` out of version control.
+### Image selection and local builds
 
-```sh
-docker compose config --quiet
-docker compose up -d --build --wait --wait-timeout 180
-docker compose ps -a
-curl -fsS http://localhost:3000/api/health
-```
+Compose defaults to `ghcr.io/nyrest/openagentinbox:latest`. Set `OAI_IMAGE` to a full image reference to select a version, digest, or the `edge` tag. The publishing workflow uses `edge` for pushes to `master` and publishes a version tag and `latest` for releases tagged with a version such as `v1.2.3`.
 
-`db`, `rustfs`, and `web` should report `healthy`, and `worker` should remain `Up`. The `rustfs-permissions` and `bucket-init` jobs finish with `Exited (0)`. Compose keeps ParadeDB and RustFS data in separate named volumes. Back up both volumes before a storage image upgrade.
+The Compose files keep both `image` and `build` and use Docker Compose's default pull policy. On a host without the image, Compose tries the registry first. If the image is unavailable there and in the local cache, Compose falls back to building the app from the local source. From a checkout, `docker compose up -d --build` forces a build. For an image-only deployment, `docker compose up -d --no-build` surfaces pull failures without a build attempt. [Compose build rules](https://docs.docker.com/reference/compose-file/build/#using-build-and-image) · [Compose up options](https://docs.docker.com/reference/cli/docker/compose/up/)
 
-### Access a remote installation
+For maintainers, GHCR initially makes new packages private. After the first successful publish, set the package visibility to **Public** to allow anonymous pulls. [GitHub package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
 
-The web app binds to the server's loopback address by default. For private access with the example `.env`, run this on your workstation and open `http://localhost:3000` there.
+## Environment reference
 
-```sh
-ssh -N -L 3000:127.0.0.1:3000 user@your-server
-```
+### Required
 
-For public access, use a TLS reverse proxy and set `BETTER_AUTH_URL` to the exact HTTPS origin users open. A proxy running on the host can use `127.0.0.1:3000` as its upstream. Use `WEB_PORT` to change the host port if it is already in use, and set `BETTER_AUTH_URL` to match any change to the browser-facing address.
+| Variable | Where it applies | Value |
+| --- | --- | --- |
+| `BETTER_AUTH_SECRET` | All deployments | At least 32 bytes. Use the same secret for every app and worker that shares the database. |
+| `BETTER_AUTH_URL` | All deployments | Browser-facing HTTP(S) origin, with no path or query. The default is `http://localhost:3000`. Set the HTTPS origin for public deployments. |
+| `POSTGRES_PASSWORD` | Bundled database | Password for the bundled PostgreSQL role. The stock files put it in the database URL. Use a generated hex value to avoid URL escaping. |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | All deployments | Generate both for bundled RustFS. For external S3, use credentials issued by the storage service. |
+| `S3_BUCKET` | External S3 and direct runtime | Bucket name. Bundled Compose defaults to `openagentinbox`. |
+| `S3_ENDPOINT` | External-S3 Compose | Storage API origin. Bundled Compose supplies the internal RustFS endpoint. |
+| `DATABASE_URL` | Direct runtime or custom deployment | PostgreSQL connection URL. The stock Compose files construct the URL for their bundled database. |
 
-Set `AUTH_TRUSTED_PROXY_CIDRS` to the socket addresses or CIDR ranges of the reverse proxies that own your `X-Forwarded-For` chain. Each trusted proxy must append the immediate peer or overwrite the chain with the verified peer. The web server uses the first untrusted address when it reads the chain from right to left. Leave the setting empty for direct connections.
+### Optional
 
-### Diagnose startup failures
+| Variable | Default and purpose |
+| --- | --- |
+| `OAI_IMAGE` | Compose image reference. Defaults to `ghcr.io/nyrest/openagentinbox:latest`. |
+| `WEB_BIND_ADDRESS` | Host address for the published Compose port. Defaults to `127.0.0.1`. |
+| `WEB_PORT` | Host port for Compose. Defaults to `3000`. |
+| `PORT` | Runtime HTTP port for custom deployments. Defaults to `3000`. The stock Compose files set the container port to `3000`. |
+| `S3_BUCKET` | Override the bucket name when using bundled RustFS. |
+| `S3_ENDPOINT` | For a direct runtime deployment, omit it to use the AWS SDK's regional endpoint. Set it for an S3-compatible endpoint. |
+| `S3_REGION` | Defaults to `us-east-1`. Set it to the region expected by your external storage. |
+| `S3_FORCE_PATH_STYLE` | Accepts `true` or `false`. Defaults to `true` with an explicit endpoint and `false` without one. |
 
-```sh
-docker compose ps -a
-docker compose logs --tail=100 db rustfs rustfs-permissions bucket-init web worker
-```
+## First-run administrator
 
-- If the build fails, run `docker buildx version` and `docker compose build web` to get the failing build step. The builder needs access to the image and package registries.
-- If `db` is unhealthy or web and worker cannot connect, check the database logs and the credentials in `DATABASE_URL`. `POSTGRES_PASSWORD` initializes the role on a fresh volume. Changing it in `.env` after initialization requires changing the password in PostgreSQL too.
-- If `bucket-init` exits with a nonzero code, check `rustfs` health and confirm that the `S3_*` values resolve to the expected endpoint, bucket, and credentials. Shell values take precedence over `.env` for those settings.
-- If health succeeds on the server but the page is unreachable from your workstation, check the tunnel or proxy and the configured public origin.
+Run `docker compose logs app` and open the latest setup link ending in `/welcome#token=…`. Keep the link and logs private. Creating the first administrator invalidates the setup tokens. For an alternate Compose file, use the same `-f` options for `logs` that you used for `up`.
 
-## PostgreSQL
+Use the setup guide or **Providers** to connect and test mail services. In **Domains**, select the receiving and sending providers, verify ownership, and create an inbox. Use the webhook URL shown for each provider when configuring that service. [Provider capabilities and setup links](provider-capabilities.md)
 
-The bundled database uses ParadeDB. Inside Compose its connection hostname is `db`. Web and worker read the connection string exclusively from `DATABASE_URL`.
+Manage sign-up policy and the webhook public URL in **Settings → System**. The webhook URL uses `BETTER_AUTH_URL` when no separate origin is set. Configure the embedding model and optional reranker in **Settings → AI Features** or the setup guide. Full-text search is available before you configure AI.
 
-```dotenv
-DATABASE_URL=postgresql://openagentinbox:<encoded-password>@db:5432/openagentinbox
-```
+For organization invitations, copy the link and share it with the recipient. Existing users also receive an in-app notification. Platform administrators can generate password reset links in Settings and share them privately. These flows require no system sender.
 
-For a managed PostgreSQL service, set the same variable to the managed endpoint and apply the service's TLS settings. Supply a database role with permission to create the application's tables and indexes. Migrations attempt to enable `pg_search` and `vector` when available and retain PostgreSQL `tsvector` support if they are unavailable. For additional operations guidance, see [ParadeDB's official image](https://hub.docker.com/r/paradedb/paradedb/).
+## Reverse proxy and HTTPS
 
-To apply migrations from a Bun checkout, set `DATABASE_URL` to an endpoint the host can reach, then run `bun run db:migrate`. The default Compose database listens on its internal network. To run the migration command against the bundled database, use `docker compose exec web bun run db:migrate`. Back up PostgreSQL before upgrades and retain the encryption key for restores.
+For a public deployment, terminate TLS at your reverse proxy and set `BETTER_AUTH_URL` to the exact public origin, for example `https://inbox.example.com`. A proxy on the Docker host can forward to `http://127.0.0.1:3000` with the default port mapping. Forward the original host and scheme and allow streaming responses on `/mcp`.
 
-## S3-compatible object storage
+OpenAgentInbox automatically trusts `X-Forwarded-For` from loopback and private network peers. At the public edge, overwrite that header with the verified client address. If you use a chain of trusted proxies, have each proxy append its immediate peer. Keep the backend reachable only by trusted systems.
 
-The default RustFS configuration uses the following server environment. Compose creates the bucket before web and worker start. RustFS listens only on the Compose network by default. If an operator needs the console, add a loopback-only port mapping such as `127.0.0.1:9001:9001` to the `rustfs` service in `docker-compose.override.yml`.
+For private remote access with the default local origin, forward the port with `ssh -N -L 3000:127.0.0.1:3000 user@your-server` and open `http://localhost:3000` on your workstation.
 
-```dotenv
-S3_ENDPOINT=http://rustfs:9000
-S3_REGION=us-east-1
-S3_BUCKET=openagentinbox-attachments
-S3_ACCESS_KEY_ID=<access-key>
-S3_SECRET_ACCESS_KEY=<secret-key>
-S3_FORCE_PATH_STYLE=true
-```
+## Use your own S3
 
-With an external storage service, provision the bucket and set `S3_ENDPOINT` to the service URL. In the included Compose stack, an unset endpoint defaults to bundled RustFS. When running web and worker directly against AWS S3, you can omit `S3_ENDPOINT` and set `S3_REGION` to the bucket region. Set `S3_FORCE_PATH_STYLE` according to how the endpoint addresses buckets. Grant bucket-readiness access and object upload, download, delete, and multipart upload permissions for the application bucket. The worker also needs to list objects under `incoming/` and `cache/avatars/` and delete expired objects in batches. Keep the storage bucket with PostgreSQL when backing up the instance. See the [RustFS Docker deployment guide](https://docs.rustfs.com/en/installation/container/docker).
-
-Enhanced Avatar is enabled by default. Platform administrators can change it under **Settings → System**. The web server uses SHA-256 email fingerprints for avatar lookups at Gravatar and Libravatar. Browsers can keep images for up to one day and lookup misses for up to 30 minutes.
-
-The application stores disposable cache objects under `cache/`, grouped by type. Enhanced Avatar images expire after seven days under `cache/avatars/images/`, and lookup misses expire after six hours under `cache/avatars/misses/`. Reads enforce expiration and the worker deletes expired objects during hourly sweeps. You can clear `cache/` to rebuild it on demand and omit it from backups. For a versioned bucket, configure lifecycle expiration of noncurrent cache versions under `cache/`.
-
-The worker deletes temporary inbound staging objects after 24 hours. If the bucket uses versioning, configure expiration of noncurrent versions and abandoned multipart uploads for the `incoming/` prefix. The worker prunes completed and failed jobs after 30 days once their dependent work is settled, and dispatched events after 90 days once all webhook deliveries are terminal. Recent events and events still waiting for dispatch remain available through the event API. Send idempotency receipts and delivery records are kept separately.
-
-To check storage readiness, use `/api/health` on the web app. If it returns `503`, check the database and storage containers, confirm the bucket initialization completed, and confirm that the credentials can access the bucket.
-
-## Administrator and provider setup
-
-Web and worker both run migrations and the administrator bootstrap during startup. On a fresh database, bootstrap creates the platform administrator and an initial organization. Subsequent starts preserve the existing account and organization. To change the account password after bootstrap, use the account flow. Changing `ADMIN_PASSWORD` in the environment alone leaves the existing credentials in place.
-
-Invitation and authentication email use the platform setup provider in the bootstrap organization. Set `AUTH_MAIL_FROM` to an address that provider authorizes. Managers can send or retry a pending invitation from Settings. The recipient's link expires after 48 hours and can be redeemed once. Invited users can create an account even when `AUTH_ALLOW_SIGNUP` is disabled.
-
-Self-service email signup defaults to disabled. Set `AUTH_ALLOW_SIGNUP=true` if you want to permit it. Use `AUTH_ENABLE_TWO_FACTOR=true` or `AUTH_ENABLE_PASSKEY=true` to expose the corresponding Better Auth endpoints. Passkeys on a public deployment require an HTTPS origin.
-
-Optional environment settings take precedence over saved fields and lock them in the app. `MAIL_PROVIDER` selects `cloudflare`, `resend`, or `ses` for the mail setup step. Setup creates a single connection in the initial administrator's workspace. Assign its receiving or sending capability to the domains it serves, then create inboxes on verified domains. Set `EMBEDDING_PROVIDER` and `RERANKER_PROVIDER` to configure AI search during setup. [Environment example](../.env.example)
-
-Configure the vendor to call `https://inbox.example.com/webhooks/providers/<providerId>` using the public instance origin. The app uses `PUBLIC_URL`, then the saved public URL, then `BETTER_AUTH_URL`. When a provider supports receiving and delivery events, use the same URL for both.
-
-Enhanced search activates when setup or an administrator enables an embedding model. The runtime applies `EMBEDDING_*` and `RERANKER_*` overrides to saved search configurations. Set `EMBEDDING_DIMENSIONS` to configure the vector length explicitly. Setup can detect the dimension from a test embedding when the field is blank. Set the corresponding `*_BASE_URL` when supplying an API key through the environment. An embedding model, endpoint, or dimension change triggers a new index build.
-
-Organization invitations can be created and redeemed by a session with a verified matching email address.
-
-## Public API, MCP, and webhooks
-
-The public REST API is at `/api/v1`. Use an organization key with `X-API-Key` or `Authorization: Bearer` for a key with the `oai_` prefix. The MCP endpoint uses stateless Streamable HTTP with JSON responses and accepts event tool calls with slash or underscore names.
-
-### Register an OAuth client
-
-1. Set `BETTER_AUTH_URL` to the external origin before configuring clients, for example `https://inbox.example.com`.
-2. Sign in as a platform administrator. Open **API & MCP → OAuth 2.1 → Registered clients → Create**.
-3. Enter the name and exact callback URL from the client. Choose **MCP Server** or **Public REST API** and the permissions the client may request.
-4. Copy the client ID from the registered client. In the client configuration, use that ID, the same callback URL, and the resource URL ending in `/mcp` or `/api/v1` as selected. The registration uses authorization code with S256 PKCE and token endpoint authentication method `none`.
-5. Start authorization in the client, sign in and approve the requested permissions. Clients that request refresh tokens can include `offline_access`. Users can revoke their grants from **API & MCP → OAuth 2.1**.
-
-The OpenAPI 3.1 document is at `/api/openapi.json`. The browser loading `/api/docs` needs access to jsDelivr for the pinned Scalar module. REST idempotency records expire after 24 hours. Attachment uploads using `Idempotency-Key` also require a SHA-256 `Content-Digest` header. The transport applies its per-credential rate limit within each web process.
-
-Webhook destinations must resolve to public addresses. The worker revalidates and pins the destination at connection time, signs metadata with Standard Webhooks, and retries transient delivery failures. Consumers can deduplicate on `webhook-id` and retrieve message bodies and attachments with an authorized API or MCP request.
-
-## Development checks
+Download [compose.external-s3.yaml](../compose.external-s3.yaml) alongside `.env` and pre-create a private bucket. Set `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY` in `.env`. Set `S3_REGION` if your storage service expects a region other than `us-east-1`. Use the storage API endpoint, with the bucket name configured separately.
 
 ```sh
-bun install --frozen-lockfile
-bun run typecheck
-bun test
-bun run i18n:check
-bun run skills:check
-bun run build
-docker compose --env-file .env.example config --no-env-resolution --quiet
+docker compose -f compose.external-s3.yaml up -d
 ```
 
-The automated integration suite uses PGlite and in-memory attachment storage. For local development with real services, set `DATABASE_URL` and `S3_ENDPOINT` to addresses reachable from the host and run `bun run dev`.
+Path-style requests put the bucket in the URL path. An explicit endpoint enables this style by default. Set `S3_FORCE_PATH_STYLE=false` if your service expects the bucket in the hostname.
+
+Grant the equivalent of bucket-level `s3:ListBucket` for `HeadBucket` and object listings, plus `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, and `s3:AbortMultipartUpload` on the bucket's objects. This covers reads, writes, cleanup, and multipart uploads. At startup the app probes the bucket and attempts to create it only if the probe returns HTTP 404. A pre-created bucket avoids granting `s3:CreateBucket`. [AWS S3 operation permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html)
+
+- **Amazon S3** uses the regional S3 endpoint, for example `https://s3.us-west-2.amazonaws.com` with `S3_REGION=us-west-2` for a general purpose bucket in Oregon. [AWS endpoints](https://docs.aws.amazon.com/general/latest/gr/s3.html) · [AWS bucket addressing](https://docs.aws.amazon.com/AmazonS3/latest/userguide/VirtualHosting.html)
+- **Cloudflare R2** uses `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` for a standard bucket and `S3_REGION=auto`. Use the jurisdiction-specific endpoint where applicable. Create S3 credentials with **Object Read & Write** scoped to your bucket. [R2 S3 API](https://developers.cloudflare.com/r2/api/s3/api/) · [R2 credentials and endpoints](https://developers.cloudflare.com/r2/api/tokens/)
+
+If you're moving an existing deployment to another bucket, stop the app and any separate workers, copy the objects with their existing keys, and then switch the storage configuration.
+
+## External PostgreSQL
+
+Supply `DATABASE_URL` directly to the container in your own deployment configuration. The stock Compose files use their bundled database even if you add `DATABASE_URL` to `.env`. For a custom Compose deployment, set the service's `environment.DATABASE_URL` explicitly on `app` and on `worker` if split. Use a fresh database and a role that can apply schema migrations. Follow your database provider's TLS requirements.
+
+The app applies migrations at startup. For BM25 and pgvector support, make `pg_search` and `vector` available before the first start. If the app role lacks extension creation privileges, ask the database administrator to enable the extensions. With plain PostgreSQL, full-text search uses `tsvector`. If embeddings are configured without pgvector, similarity ranking uses stored embedding arrays.
+
+## Split or scale workers
+
+Use the same app image for both roles. The entry point `bun apps/web/src/main.ts` defaults to `all` mode. Download [compose.workers.yaml](../compose.workers.yaml) alongside your base file. It runs `app` in `web` mode and adds a separate `worker` service.
+
+```sh
+docker compose -f compose.yaml -f compose.workers.yaml up -d --scale worker=3
+```
+
+For external storage, replace the base file with `compose.external-s3.yaml`. With bundled RustFS, leave the external endpoint, region, and path-style overrides unset so the web and worker services use the same storage. All replicas must share the database, bucket, and application secret. Rate limits are stored in PostgreSQL and MCP requests are stateless, so web replicas can serve requests without session affinity at the load balancer.
+
+## Health checks
+
+Run `docker compose ps -a` and `curl -fsS http://127.0.0.1:3000/api/health`, adjusting the host port if needed. For split workers or external S3, pass the same Compose files as at startup.
+
+- HTTP `200` means the database query and bucket probe succeeded. HTTP `503` means at least one readiness check failed. The JSON `checks` object shows which one.
+- The JSON `worker` field is `ok` when a worker has checked in within the last two minutes, or `missing` otherwise. A missing heartbeat leaves web readiness unchanged. The dashboard warns platform administrators.
+
+## Backups and upgrades
+
+Back up PostgreSQL with `pg_dump` or a managed snapshot. Back up the object bucket as well, since it holds original mail and attachments. For a consistent backup, stop the app and any separate workers while capturing both stores. Keep an encrypted backup of `.env` or your deployment secrets. The credential encryption key is derived from `BETTER_AUTH_SECRET` using HKDF. Restore with the same secret and preserve it across restarts and upgrades.
+
+Before upgrading from a compatible release, read the release notes and back up both stores. Set `OAI_IMAGE` to the desired tag or digest, then run `docker compose pull` and `docker compose up -d` with your deployment's Compose files. The processes apply database migrations on startup. Check logs and health afterward. For a rollback that crosses a schema change, use the previous image with the corresponding backups.
+
+## Troubleshooting
+
+Start with `docker compose ps -a` and `docker compose logs --tail=100 app`. For a split deployment, also check `docker compose logs --tail=100 worker` with the same file options.
+
+- **Startup failed.** The process logs JSON with the fields `event` (set to `startup_failed`), `mode`, and `error`. Invalid environment settings are listed by name under `Invalid server configuration:`. Missing Compose variables can fail before a container starts. Run `docker compose config --quiet` with your deployment's files to check interpolation.
+- **Secret mismatch.** If the log says `BETTER_AUTH_SECRET does not match the secret this database was set up with`, restore the original secret for all containers. Stored provider credentials cannot be decrypted with a different secret.
+- **Database unavailable.** Check the `db` logs and connection settings. For the bundled database, changing `POSTGRES_PASSWORD` after initialization requires changing the role's password in PostgreSQL as well.
+- **Bucket unreachable.** Check the bucket name, endpoint, region, addressing style, and credentials. Confirm that the app can run `HeadBucket`. For bundled storage, check the `rustfs` and `rustfs-permissions` logs.
+- **Missing worker.** If the dashboard says **Background jobs are paused**, check worker logs and confirm at least one worker is running against the web server's database. In combined mode, check the `app` logs. In split mode, check the override and worker replica count.
+- **Setup link missing or unreachable.** Check app startup logs and confirm that the browser can reach the configured origin. The web process prints setup links while no platform administrator exists.
+- **Image pull failed.** Check that the requested tag exists and that the registry lets this host pull it. To build locally, run the Compose command with `--build` from a source checkout.
+
+## API and MCP access
+
+Set `BETTER_AUTH_URL` before configuring clients. Use scoped API keys for `/api/v1` and `/mcp`, or have a platform administrator register an OAuth client in **API & MCP → OAuth 2.1**. Use the client's exact callback URL and choose the resource and permissions it needs. Configure the client with the issued client ID and authorization code flow with S256 PKCE.
+
+Open `/api/docs` for interactive REST documentation or `/api/openapi.json` for the specification.

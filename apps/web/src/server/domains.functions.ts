@@ -1,4 +1,4 @@
-import { createDomainSchema, domainDnsRecordsInputSchema, domainLinkInputSchema, updateDomainSchema } from '@openagentinbox/core'
+import { createDomainSchema, domainLinkInputSchema, updateDomainSchema } from '@openagentinbox/core'
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
 import { requireWebSession } from './session.server'
@@ -6,7 +6,6 @@ import { requireWebSession } from './session.server'
 const id = z.string().min(1).max(128)
 const organization = z.strictObject({ organizationId: id })
 const domain = organization.extend({ domainId: id })
-const dns = domain.extend({ records: domainDnsRecordsInputSchema })
 
 const domainInput = domain.extend({ input: z.unknown().optional() })
 
@@ -27,9 +26,9 @@ export const listDomainSummaries = createServerFn().validator(organization).hand
 })
 
 /** Prepares the linked services and checks every record in live DNS. */
-export const checkDomainSetup = createServerFn({ method: 'POST' }).validator(domain).handler(async ({ data }) => {
+export const checkDomainSetup = createServerFn({ method: 'POST' }).validator(domain.extend({ routing: z.enum(['all', 'addresses']).optional() })).handler(async ({ data }) => {
   const { actor, domainSetup } = await requireWebSession()
-  return domainSetup.check(actor, data.organizationId, data.domainId)
+  return domainSetup.check(actor, data.organizationId, data.domainId, data.routing)
 })
 
 export const linkDomainServices = createServerFn({ method: 'POST' })
@@ -78,28 +77,3 @@ export const deleteDomain = createServerFn({ method: 'POST' }).validator(domain)
   await domains.remove(actor, data.organizationId, data.domainId)
   return { deleted: true }
 })
-
-export const verifyDomain = createServerFn({ method: 'POST' }).validator(domain).handler(async ({ data }) => {
-  const { actor, domains } = await requireWebSession()
-  return domains.verify(actor, data.organizationId, data.domainId)
-})
-
-export const detectCloudflareZone = createServerFn({ method: 'POST' }).validator(domain).handler(async ({ data }) => {
-  const { actor, domains } = await requireWebSession()
-  return domains.detectCloudflareZone(actor, data.organizationId, data.domainId)
-})
-
-export const previewCloudflareDns = createServerFn({ method: 'POST' }).validator(dns).handler(async ({ data }) => {
-  const { actor, domains } = await requireWebSession()
-  return domains.previewCloudflare(actor, data.organizationId, data.domainId, data.records)
-})
-
-export const applyCloudflareDns = createServerFn({ method: 'POST' })
-  .validator(dns.extend({
-    confirmationToken: z.string().min(1).max(2048).optional(),
-    previewExpiresAt: z.iso.datetime().optional(),
-  }))
-  .handler(async ({ data }) => {
-    const { actor, domains } = await requireWebSession()
-    return domains.applyCloudflare(actor, data.organizationId, data.domainId, data.records, data.confirmationToken, data.previewExpiresAt)
-  })

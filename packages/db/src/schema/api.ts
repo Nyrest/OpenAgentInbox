@@ -1,6 +1,12 @@
 import { index, integer, jsonb, pgTable, primaryKey, text } from "drizzle-orm/pg-core";
 import { createdAt, time } from "./common";
 
+export const rateLimitWindows = pgTable("rate_limit_windows", {
+  key: text("key").primaryKey(),
+  windowStart: time("window_start").notNull(),
+  count: integer("count").notNull(),
+});
+
 export const apiIdempotency = pgTable("api_idempotency", {
   credentialHash: text("credential_hash").notNull(),
   method: text("method").notNull(),

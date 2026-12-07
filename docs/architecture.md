@@ -14,7 +14,7 @@ OpenAgentInbox is an open-source, self-hosted, multi-user, agent-native email pl
 | `packages/core` | Shared application service layer (`ConfigService`, `AuthzService`, `OrganizationService`, `DomainService`, `ProviderService`, `InboxService`, `MessageService`, `DraftService`, `ScheduleService`, `AttachmentService`, `SearchService`, `MetricsService`, `EventService`) | Workspace packages |
 | `packages/i18n` | SSR-safe `i18next` + `react-i18next` setup, locale detection & formatters, typed resources for `en`, `zh-CN`, `zh-TW`, `ja`, `es` | `i18next`, `react-i18next` |
 | `packages/api-mcp` | Versioned `/api/v1/*` REST API, OpenAPI 3.1 + Scalar docs (`/api/docs`, `/api/openapi.json`), `/mcp` stateless Streamable HTTP server and `McpExtensionRegistry` | `@modelcontextprotocol/sdk`, `@asteasolutions/zod-to-openapi`, pinned Scalar browser module |
-| `apps/worker` | Durable Postgres `FOR UPDATE SKIP LOCKED` worker for scheduled sends, attachment extraction, vector indexing, Standard Webhooks delivery and metrics reconciliation | Workspace packages |
+| `apps/web/src/worker` | Durable Postgres `FOR UPDATE SKIP LOCKED` worker for scheduled sends, attachment extraction, vector indexing, Standard Webhooks delivery and recurring maintenance | Workspace packages |
 | `apps/web` | TanStack Start full-stack web app (Router, Query, Virtual, Pacer, Hotkeys, Form, Intent), Better Auth (`/api/auth/*`), TanStack Start Server Functions (`src/server/*`), Shadcn/ui + Tailwind CSS v4 UI | `@tanstack/react-start`, `better-auth`, `@better-auth/oauth-provider`, `@better-auth/i18n`, `recharts` |
 
 ## 2. Database Schema Overview (`packages/db`)
@@ -22,7 +22,7 @@ OpenAgentInbox is an open-source, self-hosted, multi-user, agent-native email pl
 1. **Identity & Multi-Tenancy (Better Auth + Plugins):**
    - `user` (includes `locale`, `theme`, `timezone`, `role`), `session`, `account`, `verification`, `organization`, `member`, `invitation`, `apikey` (hashed, org/inbox scoped), `oauthApplication`, `oauthAccessToken`, `oauthConsent`, `twoFactor`, `passkey`.
 2. **Platform Configuration & Infrastructure:**
-   - `platform_settings` (AES-256-GCM encrypted WebUI settings; env vars always override & lock fields; `DATABASE_URL` and `S3_*` are never persisted or exposed).
+   - `platform_settings` (WebUI-managed system settings, the encryption canary, and hashed initial setup tokens). Database and attachment storage settings are supplied through the process environment.
    - `setup_state` (wizard progress, skipped/completed steps).
 3. **Mail Providers & Custom Domains:**
    - `provider_connections` (one driver and encrypted credential set, capability cache, health and archive status).
@@ -48,16 +48,19 @@ OpenAgentInbox is an open-source, self-hosted, multi-user, agent-native email pl
    - `webhook_deliveries` (Standard Webhooks ID, attempt count, next retry timestamp, response status, error).
    - `background_jobs` (Postgres `FOR UPDATE SKIP LOCKED` durable job queue with `job_type`, `payload`, `run_at`, `attempts`, `max_attempts`, `locked_at`, `locked_by`, `last_error`).
 9. **Public API replay.** `api_idempotency` stores expiring mutation receipts scoped by credential, method, and resource.
+10. **In-app notifications.** `notifications` stores per-user notifications with read timestamps.
 
 ## 3. Architectural Decisions & Trade-Offs
 
 - **Shared Service Layer:** WebUI Server Functions (`apps/web/src/server/*`), `/api/v1/*`, and `/mcp` all call `packages/core` with an explicit `ActorContext` (Better Auth session, scoped API key, or OAuth 2.1 access token). Authorization is never bypassed.
-- **Postgres `FOR UPDATE SKIP LOCKED` Queue vs Redis:** Using PostgreSQL directly for durable `background_jobs` and `outbox_events` removes Redis as a required infrastructure dependency in the default Docker Compose stack (`db` + `rustfs` + `web` + `worker`) while preserving transactional outbox guarantees. Trade-off: extremely high-throughput deployments (>10k jobs/sec) would later benefit from an external broker adapter.
+- **Postgres `FOR UPDATE SKIP LOCKED` Queue vs Redis:** Using PostgreSQL directly for durable `background_jobs` and `outbox_events` removes Redis as a required infrastructure dependency in the default Docker Compose stack (`db` + `rustfs` + `app`) while preserving transactional outbox guarantees. Trade-off: extremely high-throughput deployments (>10k jobs/sec) would later benefit from an external broker adapter.
 - **Search ranking.** Migrations attempt `CREATE EXTENSION IF NOT EXISTS pg_search` and `vector`. `SearchService` uses BM25 (`@@@` and `pdb.score`) when the ParadeDB index is available and `tsvector` with `ts_rank_cd` otherwise. Enhanced search combines lexical and vector ranks with RRF and an optional reranker. Vector ranking uses pgvector cosine similarity when available and exact cosine similarity over stored arrays otherwise.
 - **Mail routing.** The chain is `Provider ← Domain ← Inbox ← Alias`. Inbound POSTs to `/webhooks/providers/<providerId>` route only to verified domains linked to that receiving provider in its workspace. The send worker resolves the inbox's domain provider when it submits a message.
 - **Delivery evidence.** Metrics track provider acceptance and recipient delivery independently and use `N/A` (`null` in the API) when the provider cannot verify delivery or complaints.
 - **Safe DNS Automation:** `CloudflareDnsService` always computes a DNS diff preview first and refuses to modify existing `MX` or `SPF` (`v=spf1`) TXT records unless the caller passes an explicit confirmation token matching the previewed diff.
-- **Env-Only Infrastructure Precedence:** `DATABASE_URL` and `S3_*` are strictly environment-only and never exposed or editable in the WebUI. For mail and AI providers, environment variables override and lock matching WebUI fields.
+- **Configuration.** The process environment supplies `DATABASE_URL`, `S3_*`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, and `PORT`. Administrators manage mail providers, AI models, sign-up policy, and the webhook public URL in the WebUI. Credential encryption uses AES-256-GCM with a key derived from `BETTER_AUTH_SECRET` via HKDF. Startup checks the database's encryption canary against that secret.
+- **Deployment.** One image runs `bun apps/web/src/main.ts [all|web|worker]`. The default `all` mode starts the web server and worker together. The Compose worker override runs web and worker containers from the same image. Each process initializes its infrastructure, runs migrations, and checks bucket access on startup. The web process issues the one-time admin setup link. `/api/health` reports worker heartbeat status alongside database and storage readiness. Rate limits are stored in PostgreSQL, and MCP requests are stateless. [Self-hosting guide](self-hosting.md)
+- **Account notifications.** Organization managers share invitation links, and existing invitees receive an in-app notification. Platform administrators generate password reset links. These flows require no system sender.
 
 ## 4. Verified Official Vendor URLs & Endpoints
 

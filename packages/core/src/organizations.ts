@@ -10,6 +10,7 @@ import {
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { AuthzService } from "./authz";
+import { notify } from "./notification-service";
 import { queueInboxStorageCleanup } from "./storage-cleanup";
 
 const organizationFields = {
@@ -53,6 +54,12 @@ export const createInvitationSchema = z.strictObject({
   email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
   role: z.enum(invitationRoles),
 });
+
+export class InvitationConflictError extends ConflictError {
+  constructor(readonly reason: "already_member" | "invitation_exists") {
+    super(reason === "already_member" ? "User is already a member" : "An active invitation already exists");
+  }
+}
 
 function parseInput<T>(schema: z.ZodType<T>, input: unknown): T {
   const parsed = schema.safeParse(input);
@@ -198,18 +205,30 @@ export class OrganizationService {
       const [existingMember] = await tx.select({ id: member.id }).from(member)
         .innerJoin(user, eq(user.id, member.userId))
         .where(and(eq(member.organizationId, organizationId), eq(sql`lower(${user.email})`, settings.email)));
-      if (existingMember) throw new ConflictError("User is already a member");
+      if (existingMember) throw new InvitationConflictError("already_member");
       const now = new Date();
       const [pending] = await tx.select({ id: invitation.id }).from(invitation).where(and(
         eq(invitation.organizationId, organizationId), eq(invitation.email, settings.email),
         eq(invitation.status, "pending"), gt(invitation.expiresAt, now),
       ));
-      if (pending) throw new ConflictError("An active invitation already exists");
+      if (pending) throw new InvitationConflictError("invitation_exists");
       const [created] = await tx.insert(invitation).values({
         ...settings, id: crypto.randomUUID(), organizationId, inviterId, status: "pending",
         createdAt: now, expiresAt: new Date(now.getTime() + invitationLifetime),
       }).returning();
       if (!created) throw new Error("Invitation insertion returned no row");
+      const [invitee] = await tx.select({ id: user.id }).from(user).where(and(
+        eq(sql`lower(${user.email})`, settings.email), eq(user.emailVerified, true),
+      ));
+      if (invitee) {
+        const [details] = await tx.select({ organizationName: organization.name, inviterName: user.name })
+          .from(organization).innerJoin(user, eq(user.id, inviterId)).where(eq(organization.id, organizationId));
+        if (!details) throw new NotFoundError();
+        await notify(tx, {
+          userIds: [invitee.id], organizationId, kind: "organization.invitation",
+          data: { invitationId: created.id, organizationId, ...details, role: settings.role },
+        });
+      }
       return created;
     });
   }
@@ -226,18 +245,24 @@ export class OrganizationService {
     });
   }
 
-  async invitationForDelivery(actor: ActorContext, organizationId: string, invitationId: string) {
+  async invitationForManager(actor: ActorContext, organizationId: string, invitationId: string) {
     return this.withLockedOrganization(actor, organizationId, managementRoles, async (tx, managerRole) => {
-      const [target] = await tx.select({
-        id: invitation.id, email: invitation.email, role: invitation.role, organizationName: organization.name,
-        locale: user.locale,
-      }).from(invitation).innerJoin(organization, eq(organization.id, invitation.organizationId))
-        .leftJoin(user, eq(user.email, invitation.email))
+      const [target] = await tx.select({ id: invitation.id, role: invitation.role }).from(invitation)
         .where(and(eq(invitation.organizationId, organizationId), pendingInvitation(invitationId)));
       if (!target) throw new NotFoundError();
       assertCanManageRole(managerRole, target.role ?? "");
       return target;
     });
+  }
+
+  async invitationForRecipient(actor: ActorContext, invitationId: string) {
+    const account = await this.authz.requireSessionActor(actor);
+    if (!account.emailVerified) throw new NotFoundError();
+    const [target] = await this.db.select({ id: invitation.id }).from(invitation).where(and(
+      pendingInvitation(invitationId), eq(invitation.email, account.email.toLowerCase()),
+    ));
+    if (!target) throw new NotFoundError();
+    return target;
   }
 
   async invitationPreview(token: string, secret: string) {
@@ -266,18 +291,10 @@ export class OrganizationService {
     });
   }
 
-  async acceptInvitation(actor: ActorContext, invitationId: string) {
-    return this.redeemInvitation(actor, invitationId, false);
-  }
-
   async acceptSignedInvitation(actor: ActorContext, token: string, secret: string) {
-    return this.redeemInvitation(actor, invitationIdFromToken(token, secret), true);
-  }
-
-  private async redeemInvitation(actor: ActorContext, invitationId: string, emailProven: boolean) {
+    const invitationId = invitationIdFromToken(token, secret);
     return this.db.transaction(async (tx) => {
       const account = await this.authz.requireSessionActor(actor, tx);
-      if (!emailProven && !account.emailVerified) throw new ForbiddenError("Email verification is required");
       const email = account.email.toLowerCase();
       const target = await this.lockPendingInvitation(tx, invitationId, email);
       if (!account.emailVerified) {

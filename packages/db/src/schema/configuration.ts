@@ -5,7 +5,7 @@ import { createdAt, entityId, time, updatedAt, type JsonObject } from "./common"
 
 export const platformSettings = pgTable("platform_settings", {
   key: text("key").primaryKey(),
-  value: jsonb("value").$type<{ encrypted: string } | boolean | string>().notNull(),
+  value: jsonb("value").$type<{ encrypted: string } | boolean | string | { hash: string; createdAt: string }[]>().notNull(),
   updatedAt: updatedAt(),
 }, (table) => [
   check("platform_settings_allowed_key", sql`upper(${table.key}) <> 'DATABASE_URL' and left(upper(${table.key}), 3) <> 'S3_'`),

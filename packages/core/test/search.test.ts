@@ -23,7 +23,7 @@ const owner: ActorContext = { credential: "session", userId: "search-owner", sco
 const outsider: ActorContext = { credential: "session", userId: "search-outsider", scopes: [] };
 const requests: Array<{ endpoint: string; authorization: string | undefined; payload: Record<string, unknown> }> = [];
 const options = {
-  env: { APP_ENCRYPTION_KEY: "search-provider-encryption-passphrase" },
+  encryptionKey: "search-provider-encryption-passphrase",
   resolveHostname: async () => [{ address: "8.8.8.8", family: 4 }],
   request: async (url: string | URL, input: PinnedHttpOptions) => {
     const endpoint = String(url);
@@ -150,7 +150,7 @@ test("platform settings encrypt credentials and block unsafe model destinations 
   await expect(search.saveAIProvider(admin, { ...embedding, endpoint: "https://127.0.0.1/v1/embeddings" }))
     .rejects.toBeInstanceOf(SsrfBlockedError);
   const network = new SearchService(db, authz, {
-    env: options.env,
+    encryptionKey: options.encryptionKey,
     resolveHostname: async () => [{ address: "169.254.169.254", family: 4 }],
   });
   await expect(network.testAIProvider(admin, embedding)).rejects.toBeInstanceOf(SsrfBlockedError);
@@ -232,74 +232,34 @@ test("updates the lexical projection and enqueues fresh embedding work when extr
 });
 
 
-test("locks environment overrides and indexes them separately from stored model vectors", async () => {
+test("rebuilds the index after saving a different embedding model", async () => {
   expect(await finishIndexing()).toBe(4);
   const [previous] = await search.listAIProviders(admin);
   expect(previous?.model).toBe(embedding.model);
 
-  const envSearch = new SearchService(db, authz, {
-    ...options, env: {
-      ...options.env, EMBEDDING_PROVIDER: "openai-compatible", EMBEDDING_BASE_URL: "https://env-models.example.org/v1",
-      EMBEDDING_MODEL: "operator-embedding", EMBEDDING_DIMENSIONS: "4", EMBEDDING_API_KEY: "operator-embedding-secret",
-    },
-  });
-  const [effective] = await envSearch.listAIProviders(admin);
-  expect(effective).toMatchObject({
-    id: previous!.id, model: "operator-embedding", dimensions: 4, endpoint: "https://env-models.example.org/v1/embeddings",
-    lockedFields: expect.arrayContaining(["driver", "model", "dimensions", "endpoint", "apiKey"]), envDetected: true, hasApiKey: true,
-  });
-  expect(JSON.stringify(effective)).not.toContain("operator-embedding-secret");
-  await expect(envSearch.saveAIProvider(admin, embedding)).rejects.toBeInstanceOf(ValidationError);
-  const [stored] = await db.select().from(aiProviderConfigs).where(eq(aiProviderConfigs.id, previous!.id));
-  expect(stored?.model).toBe(embedding.model);
-  expect(JSON.stringify(stored)).not.toContain("operator-embedding-secret");
+  const replacement = {
+    ...embedding, endpoint: "https://new-models.example.org/v1/embeddings",
+    model: "replacement-embedding", dimensions: 4, apiKey: "replacement-embedding-secret",
+  };
+  const saved = await search.saveAIProvider(admin, replacement);
+  expect(saved.id).not.toBe(previous?.id);
+  expect(saved).toMatchObject({ model: replacement.model, dimensions: 4, hasApiKey: true });
+  expect(JSON.stringify(saved)).not.toContain(replacement.apiKey);
 
-  await db.update(backgroundJobs).set({ status: "failed", attempts: 5 }).where(and(
-    eq(backgroundJobs.jobType, SEARCH_INDEX_JOB), eq(sql`${backgroundJobs.payload}->>'messageId'`, "message-one"),
-  ));
-  expect(await envSearch.getStatus(admin)).toMatchObject({ indexed: 0, pending: 4, failed: 0 });
-  expect(await envSearch.search(owner, { query: "concept query", enhanced_search: true })).toMatchObject({
+  expect(await search.getStatus(admin)).toMatchObject({ indexed: 0, pending: 4, failed: 0 });
+  expect(await search.search(owner, { query: "concept query", enhanced_search: true })).toMatchObject({
     mode: "lexical", enhancedSearchAvailable: true, degradedReason: "index_not_ready",
   });
-  expect(await envSearch.enqueueIndexBackfill()).toBe(4);
-  expect(await finishIndexing(envSearch)).toBe(4);
-  expect(await envSearch.getStatus(admin)).toMatchObject({ indexed: 4, pending: 0 });
-  expect(await envSearch.search(owner, { query: "concept query", enhanced_search: true })).toMatchObject({
+  expect(await search.enqueueIndexBackfill()).toBe(4);
+  expect(await finishIndexing()).toBe(4);
+  expect(await search.getStatus(admin)).toMatchObject({ indexed: 4, pending: 0 });
+  expect(await search.search(owner, { query: "concept query", enhanced_search: true })).toMatchObject({
     mode: "hybrid", enhancedSearchAvailable: true, vectorEngine: "cosine",
   });
   expect(requests.at(-1)).toMatchObject({
-    endpoint: "https://env-models.example.org/v1/embeddings", authorization: "Bearer operator-embedding-secret",
-    payload: { model: "operator-embedding", dimensions: 4 },
+    endpoint: replacement.endpoint, authorization: "Bearer replacement-embedding-secret",
+    payload: { model: replacement.model, dimensions: 4 },
   });
-  expect(await search.getStatus(admin)).toMatchObject({ indexed: 4, pending: 0 });
-
-  const unsafeKeyOnly = new SearchService(db, authz, {
-    ...options, env: { ...options.env, EMBEDDING_API_KEY: "unbound-key" },
-  });
-  const calls = requests.length;
-  await expect(unsafeKeyOnly.testAIProvider(admin, embedding)).rejects.toBeInstanceOf(ValidationError);
-  expect(requests).toHaveLength(calls);
-
-  const rerankerInput = {
-    kind: "reranker", driver: "jina", endpoint: "https://models.example.org/v1/rerank",
-    apiKey: "base-reranker-key", model: "base-reranker",
-  } as const;
-  const model = await search.saveAIProvider(admin, rerankerInput);
-  const cohere = new SearchService(db, authz, {
-    ...options, env: { ...options.env, RERANKER_PROVIDER: "cohere-compatible",
-      RERANKER_BASE_URL: "https://rerank.example.org", RERANKER_MODEL: "operator-reranker",
-      RERANKER_API_KEY: "operator-reranker-key" },
-  });
-  expect((await cohere.listAIProviders(admin)).find(({ id }) => id === model.id)).toMatchObject({
-    driver: "cohere", model: "operator-reranker", endpoint: "https://rerank.example.org/v2/rerank",
-    envDetected: true, lockedFields: expect.arrayContaining(["driver", "endpoint", "model", "apiKey"]),
-  });
-  expect(await cohere.testAIProvider(admin, rerankerInput)).toEqual({ status: "passed" });
-  expect(requests.at(-1)).toMatchObject({
-    endpoint: "https://rerank.example.org/v2/rerank", authorization: "Bearer operator-reranker-key",
-    payload: { model: "operator-reranker" },
-  });
-  await search.removeAIProvider(admin, model.id);
 });
 
 test("hybrid cursors cover all results beyond the old candidate ceiling and reranked prefix", async () => {

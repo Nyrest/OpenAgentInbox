@@ -43,7 +43,7 @@ describe("ResendDomainsClient", () => {
     const client = new ResendDomainsClient(key, async (input, init) => {
       requests.push(`${init?.method ?? "GET"} ${String(input)}`);
       expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${key}`);
-      if (String(input).endsWith("/domains")) return Response.json({ data: [{ id: "d_1", name: "Example.com" }] });
+      if (new URL(input).pathname === "/domains") return Response.json({ data: [{ id: "d_1", name: "Example.com" }] });
       return Response.json({
         id: "d_1", name: "example.com", status: "pending", capabilities: { sending: "enabled", receiving: "enabled" },
         records: [record, { record: "Receiving", name: "@", type: "MX", value: "inbound.example.net", priority: 9 }, { type: "SRV", name: "x", value: "y" }],
@@ -57,7 +57,7 @@ describe("ResendDomainsClient", () => {
         { type: "MX", name: "example.com", value: "inbound.example.net", priority: 9, purpose: "Receiving" },
       ],
     });
-    expect(requests).toEqual(["GET https://api.resend.com/domains", "GET https://api.resend.com/domains/d_1"]);
+    expect(requests).toEqual(["GET https://api.resend.com/domains?limit=100", "GET https://api.resend.com/domains/d_1"]);
   });
 
   test("returns null for unknown domains and creates with the chosen capabilities", async () => {

@@ -41,7 +41,7 @@ import { listApiKeys } from '@/server/api-keys.functions'
 import { listDomains } from '@/server/domains.functions'
 import { listInboxes } from '@/server/inboxes.functions'
 import { listMessages } from '@/server/messages.functions'
-import { getMailMetrics } from '@/server/metrics.functions'
+import { getMailMetrics, getWorkerStatus } from '@/server/metrics.functions'
 import { listProviderConnections } from '@/server/providers.functions'
 
 export const Route = createFileRoute('/_app/')({
@@ -53,6 +53,14 @@ function DashboardPage() {
   const { locale, timezone } = usePreferences()
   const { organizationId, activeOrganization, isPlatformAdmin, openCreateWorkspace } = useWorkspace()
   const canManageKeys = activeOrganization?.role === 'owner' || activeOrganization?.role === 'admin'
+
+  const workerQuery = useQuery({
+    queryKey: ['worker-status'],
+    queryFn: () => getWorkerStatus(),
+    enabled: isPlatformAdmin,
+    refetchInterval: 30_000,
+  })
+  const workerMissing = isPlatformAdmin && workerQuery.data === 'missing'
 
   const metricsQuery = useQuery({
     queryKey: ['metrics', organizationId, '7d'],
@@ -190,9 +198,15 @@ function DashboardPage() {
         }
       />
 
-      {/* Alerts for Provider Issues or Failed Deliveries */}
-      {(unhealthyProviders.length > 0 || failedDeliveries > 0) && (
+      {(workerMissing || unhealthyProviders.length > 0 || failedDeliveries > 0) && (
         <div className="space-y-2.5">
+          {workerMissing && (
+            <Alert variant="warning">
+              <AlertTriangle className="size-4" />
+              <AlertTitle>{t('dashboard.workerMissingTitle')}</AlertTitle>
+              <AlertDescription>{t('dashboard.workerMissingBody')}</AlertDescription>
+            </Alert>
+          )}
           {unhealthyProviders.length > 0 && (
             <Alert variant="warning">
               <AlertTriangle className="size-4" />
@@ -438,7 +452,7 @@ function DashboardPage() {
                               ? 'error'
                               : 'neutral'
                         }
-                        label={t(provider.needsSetup ? 'common.notConfigured' : `common.${provider.health}`)}
+                        label={t(`common.${provider.health}`)}
                       />
                     </div>
                   ))}

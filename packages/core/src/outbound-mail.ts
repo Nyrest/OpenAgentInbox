@@ -10,7 +10,6 @@ import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-
 import { ATTACHMENT_EXTRACT_JOB } from "./attachment-service";
 import { isInboxAddressAllowed } from "./inbox-service";
 import { discardUnreferenced, inlineAttachmentPath, readStoredObject, storagePath, type MailContext, type MailTransaction, type StoredAttachment } from "./mail-storage";
-import { setupMailConnectionId } from "./provider-service";
 
 export const MAIL_SEND_JOB = "mail.send";
 export class NoSendingProviderError extends ConflictError {
@@ -113,7 +112,7 @@ async function requireAllowedRecipients(
 }
 
 async function sendingRoute(
-  db: Pick<MailTransaction, "select">, providers: MailContext["providers"], organizationId: string, inboxId: string,
+  db: Pick<MailTransaction, "select">, organizationId: string, inboxId: string,
 ) {
   const [route] = await db.select({ inbox: inboxes, provider: providerConnections }).from(inboxes).innerJoin(domains, and(
     eq(domains.organizationId, inboxes.organizationId), eq(domains.id, inboxes.domainId), eq(domains.status, "verified"),
@@ -121,24 +120,13 @@ async function sendingRoute(
     eq(providerConnections.organizationId, domains.organizationId), eq(providerConnections.id, domains.sendProviderId),
     eq(providerConnections.enabled, true), isNull(providerConnections.archivedAt),
   )).where(and(eq(inboxes.organizationId, organizationId), eq(inboxes.id, inboxId), eq(inboxes.active, true)));
-  if (!route) return null;
-  if (route.provider.id !== setupMailConnectionId(organizationId)) {
-    return route.provider.capabilities.send === true ? route : null;
-  }
-  // The setup connection can change when operator-supplied fields change.
-  try {
-    await providers.getRuntimeConnection(organizationId, route.provider.id, "send", db);
-    return route;
-  } catch (error) {
-    if (error instanceof NotFoundError) return null;
-    throw error;
-  }
+  return route?.provider.capabilities.send === true ? route : null;
 }
 
 export async function queueOutbound(
   context: MailContext, mail: OutgoingMail, actor: ActorContext | undefined, expectedOrganizationId?: string,
 ): Promise<QueueReceipt> {
-  const { db, authz, storage, providers } = context;
+  const { db, authz, storage } = context;
   const organizationId = actor
     ? (await authz.requireInbox(actor, mail.inboxId, "send", "messages:send")).organizationId
     : expectedOrganizationId;
@@ -146,7 +134,7 @@ export async function queueOutbound(
   const key = jobKey(mail.inboxId, mail.idempotencyKey);
   const previous = await findQueueReceipt(db, organizationId, mail.inboxId, mail.idempotencyKey, mail.fingerprint);
   if (previous) return previous;
-  const initialRoute = await sendingRoute(db, providers, organizationId, mail.inboxId);
+  const initialRoute = await sendingRoute(db, organizationId, mail.inboxId);
   if (!initialRoute) throw new NoSendingProviderError();
   const { inbox, provider: initialProvider } = initialRoute;
   const recipients = recipientRows(mail);
@@ -207,7 +195,7 @@ export async function queueOutbound(
       if (actor) await authz.requireInbox(actor, inbox.id, "send", "messages:send", tx);
       const existing = await findQueueReceipt(tx, inbox.organizationId, inbox.id, mail.idempotencyKey, mail.fingerprint);
       if (existing) return existing;
-      const current = await sendingRoute(tx, providers, inbox.organizationId, inbox.id);
+      const current = await sendingRoute(tx, inbox.organizationId, inbox.id);
       if (!current) throw new NoSendingProviderError();
       if (current.provider.id !== initialProvider.id || current.inbox.email !== inbox.email) {
         throw new ConflictError("The inbox's sending route changed");
@@ -450,7 +438,7 @@ export async function processOutboundJob(
       });
       return null;
     }
-    const route = await sendingRoute(tx, context.providers, message.organizationId, message.inboxId);
+    const route = await sendingRoute(tx, message.organizationId, message.inboxId);
     try {
       if (!route || !rows.length) throw new ForbiddenError();
       await requireAllowedRecipients(tx, message.inboxId, mode, rows);

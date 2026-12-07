@@ -59,16 +59,6 @@ export const getProviderSetupEnvironment = createServerFn().validator(organizati
   return providerSetup.environment(actor, data.organizationId)
 })
 
-export const listCloudflareZones = createServerFn({ method: 'POST' }).validator(setupInput).handler(async ({ data }) => {
-  const { actor, providerSetup } = await requireWebSession()
-  return providerSetup.cloudflareZones(actor, data.organizationId, data.input)
-})
-
-export const planCloudflareSetup = createServerFn({ method: 'POST' }).validator(setupInput).handler(async ({ data }) => {
-  const { actor, providerSetup } = await requireWebSession()
-  return providerSetup.cloudflarePlan(actor, data.organizationId, data.input)
-})
-
 export const runCloudflareSetup = createServerFn({ method: 'POST' }).validator(setupInput).handler(async ({ data }) => {
   const { actor, providerSetup } = await requireWebSession()
   return providerSetup.cloudflareConnect(actor, data.organizationId, data.input)
@@ -79,17 +69,7 @@ export const inspectAwsAccount = createServerFn({ method: 'POST' }).validator(se
   return providerSetup.awsInspect(actor, data.organizationId, data.input)
 })
 
-export const getAwsDomain = createServerFn({ method: 'POST' }).validator(setupInput).handler(async ({ data }) => {
-  const { actor, providerSetup } = await requireWebSession()
-  return providerSetup.awsDomain(actor, data.organizationId, data.input)
-})
-
 export const runAwsSetup = createServerFn({ method: 'POST' }).validator(setupInput).handler(async ({ data }) => {
   const { actor, providerSetup } = await requireWebSession()
   return providerSetup.awsConnect(actor, data.organizationId, data.input)
-})
-
-export const checkMxRecord = createServerFn({ method: 'POST' }).validator(setupInput).handler(async ({ data }) => {
-  const { actor, providerSetup } = await requireWebSession()
-  return providerSetup.checkMx(actor, data.organizationId, data.input)
 })

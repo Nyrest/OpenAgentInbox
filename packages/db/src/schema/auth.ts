@@ -1,10 +1,17 @@
 import { sql } from "drizzle-orm";
-import { boolean, index, integer, jsonb, pgTable, text, unique, uniqueIndex } from "drizzle-orm/pg-core";
+import { bigint, boolean, index, integer, jsonb, pgTable, text, unique, uniqueIndex } from "drizzle-orm/pg-core";
 import { createdAt, time, updatedAt } from "./common";
 
 // Keep these property names aligned with Better Auth 1.7 and its enabled plugins.
 // auth supplies IDs itself, while domain tables use entityId().
 const authId = () => text("id").primaryKey();
+
+export const rateLimit = pgTable("rate_limit", {
+  id: authId(),
+  key: text("key").notNull().unique(),
+  count: integer("count").notNull(),
+  lastRequest: bigint("last_request", { mode: "number" }).notNull(),
+});
 
 export const user = pgTable("user", {
   id: authId(),

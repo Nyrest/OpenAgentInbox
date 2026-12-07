@@ -63,21 +63,6 @@
         "vite": "8.4.1",
       },
     },
-    "apps/worker": {
-      "name": "@openagentinbox/worker",
-      "version": "0.1.0",
-      "dependencies": {
-        "@openagentinbox/core": "workspace:*",
-        "@openagentinbox/db": "workspace:*",
-        "@openagentinbox/providers": "workspace:*",
-        "@openagentinbox/storage": "workspace:*",
-        "@openagentinbox/web": "workspace:*",
-        "drizzle-orm": "0.45.4",
-      },
-      "devDependencies": {
-        "@electric-sql/pglite": "0.6.1",
-      },
-    },
     "packages/api-mcp": {
       "name": "@openagentinbox/api-mcp",
       "dependencies": {
@@ -437,8 +422,6 @@
     "@openagentinbox/storage": ["@openagentinbox/storage@workspace:packages/storage"],
 
     "@openagentinbox/web": ["@openagentinbox/web@workspace:apps/web"],
-
-    "@openagentinbox/worker": ["@openagentinbox/worker@workspace:apps/worker"],
 
     "@oxc-project/types": ["@oxc-project/types@0.160.0", "", {}, "sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA=="],
 

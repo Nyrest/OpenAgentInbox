@@ -1,15 +1,17 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
 import {
-  backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, domains, eventSubscriptions, failBackgroundJob, inboxAutomationRules,
-  inboxes, labels, member, messages, organization, outboxEvents, providerConnections, runMigrations, user, webhookDeliveries,
+  backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, deliveryEvents, domains, eventSubscriptions, failBackgroundJob, inboxAutomationRules,
+  inboxes, labels, member, messages, notifications, organization, outboundAttempts, outboxEvents, providerConnections,
+  runMigrations, threads, user, webhookDeliveries,
 } from "@openagentinbox/db";
 import { ForbiddenError, SsrfBlockedError, type ActorContext } from "@openagentinbox/shared";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
 import { and, eq, sql } from "drizzle-orm";
 import { Webhook } from "standardwebhooks";
-import { AuthzService, EventService, MessageService, WEBHOOK_DELIVERY_JOB, WebhookDeliveryService } from "../src";
+import { AuthzService, EventService, MessageService, NotificationService, WEBHOOK_DELIVERY_JOB, WebhookDeliveryService } from "../src";
 import { MAIL_AUTOMATION_JOB } from "../src/inbound-mail";
+import { recordDeliveryEvents } from "../src/outbound-mail";
 
 const { db, close } = createDbClient({ pglite: new PGlite() });
 const actor: ActorContext = { credential: "session", userId: "alice", scopes: [] };
@@ -199,4 +201,73 @@ test("dispatches label-filtered receipt events before the asynchronous automatio
   expect(legacyEvent?.publishedAt).toBeInstanceOf(Date);
   expect(await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.eventId, legacyEvent!.id)))
     .toMatchObject([{ subscriptionId: subscription.id }]);
+});
+
+test("dispatches permanent failure notifications once to active owners and admins and isolates their feeds", async () => {
+  const orgAdmin = { ...actor, userId: "org-admin" };
+  await db.insert(user).values([
+    { id: orgAdmin.userId, email: "admin@example.com", name: "Admin" },
+    { id: "banned-admin", email: "banned@example.com", name: "Banned", banned: true },
+  ]);
+  await db.insert(member).values([
+    { id: "org-admin-a", userId: orgAdmin.userId, organizationId: "a", role: "admin" },
+    { id: "banned-admin-a", userId: "banned-admin", organizationId: "a", role: "admin" },
+    { id: "bob-a", userId: "bob", organizationId: "a", role: "member" },
+  ]);
+  await db.insert(threads).values({ ...inboxScope, id: "failed-thread" });
+  const messageId = "failed-message";
+  await db.insert(messages).values({
+    ...inboxScope, id: messageId, direction: "outbound", status: "sent", fromAddress: "alice@example.com",
+    threadId: "failed-thread", rawStorageKey: "fixtures/failed", subject: "A delivery update",
+  });
+  const attemptId = "failure-attempt";
+  const providerMessageId = "provider-failure";
+  await db.insert(outboundAttempts).values({
+    ...inboxScope, id: attemptId, messageId, providerConnectionId: "ingress",
+    attemptNumber: 1, idempotencyKey: "failure", providerMessageId,
+  });
+  const providerEvents = (["bounced", "failed", "deferred"] as const).map((status) => ({
+    id: `event-${status}`, type: `provider.${status}`, status,
+    messageId: providerMessageId, recipients: [`${status}@example.net`], occurredAt: new Date(),
+  }));
+  const context = { db, authz, storage: new MemoryStreamingStorage() };
+  await recordDeliveryEvents(context, "a", "ingress", providerEvents);
+  await recordDeliveryEvents(context, "a", "ingress", providerEvents);
+  await db.insert(deliveryEvents).values({
+    providerConnectionId: "ingress", outboundAttemptId: attemptId, providerMessageId, providerEventId: "local-failure",
+    providerEventType: "local.submission", recipientAddress: "submission@example.net", status: "failed", occurredAt: new Date(),
+  });
+  await db.insert(outboxEvents).values({
+    ...inboxScope, eventType: "submission.failed", metadata: { messageId, attemptId, status: "failed" },
+  });
+
+  const worker = new WebhookDeliveryService(db);
+  await worker.dispatchPending();
+  await worker.dispatchPending();
+  expect((await db.select({ userId: notifications.userId }).from(notifications)).map(({ userId }) => userId).sort())
+    .toEqual(["alice", "alice", "alice", "org-admin", "org-admin", "org-admin"]);
+
+  const feed = new NotificationService(db, authz);
+  const aliceItems = (await feed.list(actor, { limit: 10 })).items;
+  const orgAdminItems = (await feed.list(orgAdmin, { limit: 10 })).items;
+  expect(aliceItems.map(({ data }) => data)).toEqual(expect.arrayContaining(["bounced", "failed", "submission"].map((recipient) => ({
+    messageId, inboxId: inboxScope.inboxId, recipient: `${recipient}@example.net`, subject: "A delivery update",
+  }))));
+  expect(orgAdminItems.some(({ id }) => aliceItems.some((item) => item.id === id))).toBe(false);
+  expect((await feed.list(other, { limit: 10 })).items).toEqual([]);
+  expect((await feed.list({ ...actor, organizationId: "b" }, { limit: 10 })).items).toEqual([]);
+
+  const first = await feed.list(actor, { limit: 1 });
+  const next = await feed.list(actor, { limit: 2, cursor: first.nextCursor! });
+  expect([...first.items, ...next.items]).toEqual(aliceItems);
+  await feed.markRead(actor, [aliceItems[0]!.id, orgAdminItems[0]!.id]);
+  expect(await feed.unreadCount(actor)).toBe(2);
+  expect(await feed.unreadCount(orgAdmin)).toBe(3);
+  await feed.markAllRead(actor);
+  expect(await feed.unreadCount(actor)).toBe(0);
+  expect(await feed.unreadCount(orgAdmin)).toBe(3);
+
+  await db.delete(member).where(eq(member.id, "org-admin-a"));
+  expect(await feed.unreadCount(orgAdmin)).toBe(0);
+  expect((await feed.list(orgAdmin, { limit: 10 })).items).toEqual([]);
 });

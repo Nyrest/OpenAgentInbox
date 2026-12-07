@@ -1,38 +1,22 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
+import { eq } from "drizzle-orm";
+import type { Db } from "./client";
+import { platformSettings } from "./schema/configuration";
 
 const version = "v1";
 const aad = Buffer.from("OpenAgentInbox credential v1", "utf8");
 const redacted = "[REDACTED]";
-let lastPassphraseKey: { fingerprint: string; key: Buffer } | undefined;
+const credentialKeys = new Map<string, Buffer>();
 
-function encryptionKey(value: string | undefined): Buffer {
-  if (!value?.trim()) throw new Error("APP_ENCRYPTION_KEY is required");
-  if (value.startsWith("hex:")) {
-    const hex = value.slice(4);
-    if (!/^[\da-f]{64}$/i.test(hex)) throw new Error("Invalid hex APP_ENCRYPTION_KEY");
-    return Buffer.from(hex, "hex");
+function encryptionKey(secret = process.env.BETTER_AUTH_SECRET): Buffer {
+  if (!secret) throw new Error("BETTER_AUTH_SECRET is required");
+  const fingerprint = createHash("sha256").update(secret).digest("hex");
+  let key = credentialKeys.get(fingerprint);
+  if (!key) {
+    key = Buffer.from(hkdfSync("sha256", secret, "", "openagentinbox/credential-encryption/v1", 32));
+    credentialKeys.set(fingerprint, key);
   }
-  if (value.startsWith("base64:")) {
-    const decoded = decodeBase64Key(value.slice(7));
-    if (!decoded) throw new Error("Invalid base64 APP_ENCRYPTION_KEY");
-    return decoded;
-  }
-  if (/^[\da-f]{64}$/i.test(value)) return Buffer.from(value, "hex");
-  const decoded = decodeBase64Key(value);
-  if (decoded) return decoded;
-  // A process normally uses one app key. Avoid running scrypt for each credential read.
-  const fingerprint = createHash("sha256").update(value).digest("hex");
-  if (lastPassphraseKey?.fingerprint !== fingerprint) {
-    lastPassphraseKey = { fingerprint, key: scryptSync(value, "openagentinbox/app-encryption-key/v1", 32) };
-  }
-  return lastPassphraseKey.key;
-}
-
-function decodeBase64Key(value: string): Buffer | undefined {
-  if (!/^(?:[A-Za-z0-9+/]{43}=?|[A-Za-z0-9_-]{43}=?)$/.test(value)) return;
-  const decoded = Buffer.from(value, "base64");
-  const normalized = value.replace(/-/g, "+").replace(/_/g, "/").replace(/=$/, "");
-  if (decoded.length === 32 && decoded.toString("base64").replace(/=$/, "") === normalized) return decoded;
+  return key;
 }
 
 function decodePart(encoded: string): Buffer {
@@ -41,7 +25,7 @@ function decodePart(encoded: string): Buffer {
   return bytes;
 }
 
-export function encryptSecret(value: string, key = process.env.APP_ENCRYPTION_KEY): string {
+export function encryptSecret(value: string, key?: string): string {
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", encryptionKey(key), iv, { authTagLength: 16 });
   cipher.setAAD(aad);
@@ -49,7 +33,7 @@ export function encryptSecret(value: string, key = process.env.APP_ENCRYPTION_KE
   return [version, iv.toString("base64url"), ciphertext.toString("base64url"), cipher.getAuthTag().toString("base64url")].join(":");
 }
 
-export function decryptSecret(value: string, key = process.env.APP_ENCRYPTION_KEY): string {
+export function decryptSecret(value: string, key?: string): string {
   const [format, encodedIv, encodedCiphertext, encodedTag, ...extra] = value.split(":");
   if (format !== version || !encodedIv || encodedCiphertext === undefined || !encodedTag || extra.length) {
     throw new Error("Invalid encrypted secret format");
@@ -62,6 +46,26 @@ export function decryptSecret(value: string, key = process.env.APP_ENCRYPTION_KE
   decipher.setAuthTag(tag);
   const ciphertext = decodePart(encodedCiphertext);
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+}
+
+export async function verifyEncryptionKey(db: Db, secret: string): Promise<void> {
+  const key = "system.encryptionCanary";
+  const plaintext = "openagentinbox";
+  const read = async () => {
+    const [row] = await db.select({ value: platformSettings.value }).from(platformSettings).where(eq(platformSettings.key, key));
+    return row;
+  };
+  let row = await read();
+  if (!row) {
+    await db.insert(platformSettings).values({ key, value: { encrypted: encryptSecret(plaintext, secret) } }).onConflictDoNothing();
+    row = await read();
+  }
+  try {
+    if (typeof row?.value === "object" && "encrypted" in row.value && decryptSecret(row.value.encrypted, secret) === plaintext) return;
+  } catch {
+    // Every invalid canary gets the same actionable error.
+  }
+  throw new Error("BETTER_AUTH_SECRET does not match the secret this database was set up with. Restore the previous BETTER_AUTH_SECRET; stored provider credentials cannot be decrypted with a different one.");
 }
 
 export function redactSecret(_value: unknown): string {

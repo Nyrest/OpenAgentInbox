@@ -1,24 +1,27 @@
 import { describe, expect, test } from "bun:test";
+import { createDecipheriv, hkdfSync } from "node:crypto";
 import { decryptSecret, encryptSecret, redactConfigSecrets, redactSecret } from "./secrets";
 
 describe("secrets", () => {
   const hexKey = "a1".repeat(32);
   const alternativeKey = "a0".repeat(32);
-  const base64Key = Buffer.from(hexKey, "hex").toString("base64");
-
-  test("supports hex, base64, base64url and passphrases with independent 12-byte IVs", () => {
+  test("derives credentials from the auth secret with HKDF and uses independent 12-byte IVs", () => {
     const secret = "key ☃ / пароль";
     const encrypted = encryptSecret(secret, hexKey);
     expect(encryptSecret(secret, hexKey)).not.toBe(encrypted);
-    const [format, iv, , tag] = encrypted.split(":");
+    const [format, iv, ciphertext, tag] = encrypted.split(":");
     expect(format).toBe("v1");
     expect(Buffer.from(iv!, "base64url")).toHaveLength(12);
     expect(Buffer.from(tag!, "base64url")).toHaveLength(16);
-    expect(decryptSecret(encrypted, base64Key)).toBe(secret);
-    expect(decryptSecret(encrypted, `hex:${hexKey}`)).toBe(secret);
-    expect(decryptSecret(encrypted, `base64:${Buffer.from(hexKey, "hex").toString("base64url")}`)).toBe(secret);
+    const key = Buffer.from(hkdfSync("sha256", hexKey, "", "openagentinbox/credential-encryption/v1", 32));
+    const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(iv!, "base64url"));
+    decipher.setAAD(Buffer.from("OpenAgentInbox credential v1"));
+    decipher.setAuthTag(Buffer.from(tag!, "base64url"));
+    expect(Buffer.concat([decipher.update(Buffer.from(ciphertext!, "base64url")), decipher.final()]).toString()).toBe(secret);
+    expect(decryptSecret(encrypted, hexKey)).toBe(secret);
+    expect(() => decryptSecret(encrypted, `hex:${hexKey}`)).toThrow();
     expect(decryptSecret(encryptSecret("", "a passphrase"), "a passphrase")).toBe("");
-    expect(() => encryptSecret(secret, "base64:incorrect")).toThrow("Invalid base64");
+    expect(() => encryptSecret(secret, "")).toThrow("BETTER_AUTH_SECRET is required");
   });
 
   test("rejects wrong keys, ciphertext and tag edits, and malformed envelopes", () => {

@@ -15,13 +15,11 @@ RUN bun install --frozen-lockfile --production
 FROM oven/bun:1.4.4-distroless AS runtime
 WORKDIR /app
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000
-# Bun uses /bin/sh to run workspace scripts.
-COPY --from=workspace /bin/dash /bin/sh
 COPY --from=production-deps /app ./
-COPY --parents apps/web/src/ apps/worker/src/ packages/*/src/ \
+COPY --parents apps/web/src/ packages/*/src/ \
     packages/db/migrations/*.sql packages/db/migrations/meta/_journal.json ./
 COPY --from=build /app/apps/web/dist/ ./apps/web/dist/
 USER 65532:65532
 EXPOSE 3000
 ENTRYPOINT []
-CMD ["bun", "run", "--filter", "@openagentinbox/web", "start"]
+CMD ["bun", "apps/web/src/main.ts"]

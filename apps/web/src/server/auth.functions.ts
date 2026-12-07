@@ -3,7 +3,10 @@ import { localeCookie, resolveLocale } from '@openagentinbox/i18n'
 import { themeSchema, type Theme } from '@openagentinbox/shared'
 import { createServerFn } from '@tanstack/react-start'
 import { getRequest, setResponseHeader } from '@tanstack/react-start/server'
+import { isAPIError } from 'better-auth/api'
+import { z } from 'zod'
 import { createOrganizationApiKeySchema, issueOrganizationApiKey } from '../lib/api-keys.server'
+import { issuePasswordResetLink } from '../lib/auth'
 import { getWebRuntime } from '../lib/runtime.server'
 import { requireWebSession } from './session.server'
 
@@ -47,12 +50,31 @@ function themeCookie(theme: Theme, secure: boolean): string {
 }
 
 export const getAuthCapabilities = createServerFn().handler(async () => {
-  return {
-    allowSignUp: process.env.AUTH_ALLOW_SIGNUP === 'true',
-    twoFactorEnabled: true,
-    passkeyEnabled: true,
-  }
+  const { config } = await getWebRuntime()
+  const { allowSignUp } = await config.getSystemSettings()
+  return { allowSignUp }
 })
+
+export const createPasswordResetLink = createServerFn({ method: 'POST' })
+  .validator(z.strictObject({ userId: z.string().min(1).max(128) }))
+  .handler(async ({ data }) => {
+    const services = await requireWebSession()
+    return issuePasswordResetLink(services, services.actor, data.userId)
+  })
+
+export const redeemPasswordResetLink = createServerFn({ method: 'POST' })
+  .validator(z.strictObject({ token: z.string().min(1).max(128), newPassword: z.string().min(12).max(128) }))
+  .handler(async ({ data }) => {
+    setResponseHeader('Cache-Control', 'private, no-store')
+    const { auth } = await getWebRuntime()
+    try {
+      await auth.api.resetPassword({ body: data })
+      return true
+    } catch (error) {
+      if (isAPIError(error) && (error.body?.code === 'INVALID_TOKEN' || error.body?.code === 'USER_NOT_FOUND')) return false
+      throw error
+    }
+  })
 
 export const getCurrentSession = createServerFn().handler(async () => {
   setResponseHeader('Cache-Control', 'private, no-store')

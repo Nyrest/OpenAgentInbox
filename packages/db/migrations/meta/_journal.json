@@ -15,6 +15,20 @@
       "when": 1796554335469,
       "tag": "0001_search_extensions",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796626911247,
+      "tag": "0002_hard_bromley",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796628935835,
+      "tag": "0003_thankful_the_order",
+      "breakpoints": true
     }
   ]
 }

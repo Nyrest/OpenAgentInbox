@@ -3,11 +3,10 @@ import {
   type AICustomDriver, type AIProviderId, type AIProviderKind,
 } from '@openagentinbox/core/ai-provider-presets'
 import { useQueryClient } from '@tanstack/react-query'
-import { Loader2, Lock } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { useEffect, useId, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ProviderBrandIcon, ProviderMark } from '@/components/brand-icons'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -86,7 +85,6 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
 
   const preset = AI_PROVIDER_PRESETS[provider]
   const defaults = preset.kinds[kind]
-  const locked = (field: AIModelConfig['lockedFields'][number]) => config?.lockedFields.includes(field) ?? false
   const baseUrlEditable = EDITABLE_BASE_URL.has(provider)
   const isCustom = provider === 'custom'
   const effectiveBaseUrl = baseUrlEditable ? baseUrl.trim() : ''
@@ -103,13 +101,13 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
     const nextDefaults = AI_PROVIDER_PRESETS[next].kinds[kind]
     if (saved) setCustomDriver(initial.customDriver)
     setBaseUrl(savedBaseUrl(next, saved))
-    if (!locked('model')) setModel(saved?.model ?? nextDefaults?.model ?? '')
-    if (!locked('dimensions')) setDimensions(String(saved?.dimensions ?? nextDefaults?.dimensions ?? ''))
+    setModel(saved?.model ?? nextDefaults?.model ?? '')
+    setDimensions(String(saved?.dimensions ?? nextDefaults?.dimensions ?? ''))
   }
 
   function selectModel(next: string) {
     setModel(next)
-    if (kind !== 'embedding' || locked('dimensions')) return
+    if (kind !== 'embedding') return
     const modelId = next.trim()
     if (modelId === model.trim()) return
     const savedDimensions = matchesSaved && config?.model === modelId ? config.dimensions : undefined
@@ -120,7 +118,7 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
   const discoveryAuth = preset.discoveryAuth
   const discoveryKey = discoveryAuth === 'none' ? '' : apiKey.trim()
   const canDiscover =
-    !locked('model') && (!baseUrlEditable || isHttpUrl(effectiveBaseUrl)) &&
+    (!baseUrlEditable || isHttpUrl(effectiveBaseUrl)) &&
     (discoveryAuth !== 'required' || Boolean(discoveryKey) || hasStoredKey)
 
   useEffect(() => {
@@ -194,7 +192,7 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
     setBusy('test')
     try {
       const result = await testAIModel({ data: modelInput() })
-      if (result.status === 'passed' && kind === 'embedding' && result.dimensions && !locked('dimensions')) {
+      if (result.status === 'passed' && kind === 'embedding' && result.dimensions) {
         setDimensions(String(result.dimensions))
       }
       notify(
@@ -238,7 +236,6 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
     dimensions: `${formId}-dimensions`,
     apiKey: `${formId}-api-key`,
   }
-  const providerLocked = locked('driver') || locked('endpoint')
 
   return (
     <Card>
@@ -250,12 +247,6 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
             {kind === 'embedding' && <CardDescription>{t('settings.aiSearchSubtitle')}</CardDescription>}
           </div>
         </div>
-        {config?.envDetected && (
-          <Badge variant="secondary" className="gap-1">
-            <Lock className="size-3" aria-hidden="true" />
-            <span>{t('common.lockedByEnv')}</span>
-          </Badge>
-        )}
       </CardHeader>
       <CardContent className="pt-5">
         <form onSubmit={handleSave} className="space-y-3.5 max-w-lg" aria-busy={busy !== null || undefined}>
@@ -265,7 +256,7 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
               <Select
                 value={provider}
                 onValueChange={(value) => selectProvider(value as AIProviderId)}
-                disabled={providerLocked || busy !== null}
+                disabled={busy !== null}
               >
                 <SelectTrigger id={ids.provider}>
                   <SelectValue>{providerOption(provider)}</SelectValue>
@@ -288,7 +279,7 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
                     setCustomDriver(value as AICustomDriver)
                     setApiKey('')
                   }}
-                  disabled={providerLocked || busy !== null}
+                  disabled={busy !== null}
                 >
                   <SelectTrigger id={ids.driver}>
                     <SelectValue />
@@ -320,7 +311,7 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
                   if (e.target.value.trim() !== effectiveBaseUrl) setApiKey('')
                 }}
                 placeholder={provider === 'cloudflare-workers-ai' ? 'https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai' : undefined}
-                disabled={locked('endpoint') || busy !== null}
+                disabled={busy !== null}
                 required
               />
             </div>
@@ -345,7 +336,7 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
                 value={model}
                 onChange={(e) => selectModel(e.target.value)}
                 placeholder={defaults?.model}
-                disabled={locked('model') || busy !== null}
+                disabled={busy !== null}
                 aria-busy={discovering || undefined}
                 required
               />
@@ -370,7 +361,7 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
                   max={4096}
                   value={dimensions}
                   onChange={(e) => setDimensions(e.target.value)}
-                  disabled={locked('dimensions') || busy !== null}
+                  disabled={busy !== null}
                 />
               </div>
             )}
@@ -386,7 +377,7 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               placeholder={hasStoredKey ? t('common.leaveBlankToKeep') : undefined}
-              disabled={locked('apiKey') || busy !== null}
+              disabled={busy !== null}
               required={preset.requiresApiKey && !hasStoredKey}
             />
           </div>
