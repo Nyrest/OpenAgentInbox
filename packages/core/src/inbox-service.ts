@@ -9,6 +9,7 @@ import {
 import { and, eq, gt, inArray, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import type { AuthzService } from "./authz";
+import type { DomainSetupService } from "./domain-setup";
 import { mailAddressSchema } from "./mail-input";
 import { queueInboxStorageCleanup } from "./storage-cleanup";
 
@@ -137,7 +138,11 @@ function automationView(row: typeof inboxAutomationRules.$inferSelect) {
 }
 
 export class InboxService {
-  constructor(private readonly db: Db, private readonly authz: AuthzService) {}
+  constructor(
+    private readonly db: Db,
+    private readonly authz: AuthzService,
+    private readonly domainSetup?: Pick<DomainSetupService, "syncCloudflareAddresses">,
+  ) {}
 
   list(actor: ActorContext, organizationId?: string) {
     this.authz.requireScope(actor, "inboxes:read");
@@ -171,7 +176,7 @@ export class InboxService {
   async create(actor: ActorContext, organizationId: string, input: z.input<typeof createInboxSchema>) {
     const { localPart, domainId, ...settings } = parseInput(createInboxSchema, input);
     await this.authz.requireOrganization(actor, organizationId, managementRoles, "inboxes:manage");
-    return this.db.transaction(async (tx) => {
+    const inbox = await this.db.transaction(async (tx) => {
       await this.lockOrganization(tx, organizationId);
       await this.authz.requireOrganization(actor, organizationId, managementRoles, "inboxes:manage", tx);
       const domain = await this.requireVerifiedDomain(tx, organizationId, domainId);
@@ -183,11 +188,13 @@ export class InboxService {
       if (!inbox) throw new ConflictError("Email address is already assigned");
       return inbox;
     });
+    if (inbox.active) await this.domainSetup?.syncCloudflareAddresses(organizationId, domainId);
+    return inbox;
   }
 
   async update(actor: ActorContext, inboxId: string, input: z.input<typeof updateInboxSchema>) {
     const { localPart, ...settings } = parseInput(updateInboxSchema, input);
-    return this.withInbox(actor, inboxId, async (tx, current) => {
+    const { updated, activatedDomains } = await this.withInbox(actor, inboxId, async (tx, current) => {
       const domain = await this.requireVerifiedDomain(tx, current.organizationId, current.domainId);
       const email = localPart === undefined ? current.email : inboxAddress(localPart, domain.name);
       if (email !== current.email) await this.reserveEmail(tx, email);
@@ -195,8 +202,18 @@ export class InboxService {
       const [updated] = await tx.update(inboxes).set({ ...settings, email, updatedAt: new Date() })
         .where(and(eq(inboxes.organizationId, current.organizationId), eq(inboxes.id, inboxId))).returning();
       if (!updated) throw new NotFoundError();
-      return updated;
+      const activatedDomains = new Set<string>();
+      if (this.domainSetup && !current.active && updated.active) {
+        activatedDomains.add(updated.domainId);
+        const aliases = await tx.selectDistinct({ domainId: inboxAliases.domainId }).from(inboxAliases).where(and(
+          eq(inboxAliases.organizationId, updated.organizationId), eq(inboxAliases.inboxId, inboxId), eq(inboxAliases.active, true),
+        ));
+        for (const alias of aliases) activatedDomains.add(alias.domainId);
+      }
+      return { updated, activatedDomains };
     });
+    await Promise.all([...activatedDomains].map((domainId) => this.domainSetup?.syncCloudflareAddresses(updated.organizationId, domainId)));
+    return updated;
   }
 
   async remove(actor: ActorContext, inboxId: string): Promise<void> {
@@ -215,15 +232,17 @@ export class InboxService {
 
   async addAlias(actor: ActorContext, inboxId: string, input: z.input<typeof inboxAliasSchema>) {
     const { domainId, localPart } = parseInput(inboxAliasSchema, input);
-    return this.withInbox(actor, inboxId, async (tx, { organizationId }) => {
+    const { alias, organizationId } = await this.withInbox(actor, inboxId, async (tx, { organizationId }) => {
       const domain = await this.requireVerifiedDomain(tx, organizationId, domainId);
       const email = inboxAddress(localPart, domain.name);
       await this.reserveEmail(tx, email);
       const [alias] = await tx.insert(inboxAliases).values({ organizationId, inboxId, domainId, email })
         .onConflictDoNothing().returning(aliasSelection);
       if (!alias) throw new ConflictError("Email address is already assigned");
-      return alias;
+      return { alias, organizationId };
     });
+    await this.domainSetup?.syncCloudflareAddresses(organizationId, domainId);
+    return alias;
   }
 
   async removeAlias(actor: ActorContext, inboxId: string, aliasId: string): Promise<void> {

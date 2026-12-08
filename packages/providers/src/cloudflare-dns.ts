@@ -6,10 +6,11 @@ import { parseObject, ProviderError, textField, type ProviderFetch } from "./com
 
 export type CloudflareDnsRecord = { type: "MX" | "TXT" | "CNAME"; name: string; content: string; ttl?: number; priority?: number };
 export type ExistingDnsRecord = CloudflareDnsRecord & { id: string; modifiedAt?: string };
-export type CloudflareDnsChange =
+export type CloudflareDnsChange = { vendorManaged?: boolean } & (
   | { action: "create"; after: CloudflareDnsRecord }
   | { action: "update"; before: ExistingDnsRecord; after: CloudflareDnsRecord }
-  | { action: "delete"; before: ExistingDnsRecord };
+  | { action: "delete"; before: ExistingDnsRecord }
+);
 
 export type CloudflareDnsPreview = {
   zoneId: string;
@@ -107,10 +108,15 @@ function diff(existingRecords: ExistingDnsRecord[], wanted: CloudflareDnsRecord[
 }
 
 export class CloudflareDnsService {
-  constructor(private readonly options: { apiToken: string; confirmationSecret: string; fetch?: ProviderFetch }) {}
+  constructor(private readonly options: {
+    apiToken: string; confirmationSecret: string; fetch?: ProviderFetch; zone?: { id: string; name: string };
+  }) {}
 
   async findZone(domain: string): Promise<{ id: string; name: string } | null> {
-    const parts = normalizedName(domain).split(".");
+    const target = normalizedName(domain);
+    const scopedZone = this.options.zone;
+    if (scopedZone) return target === scopedZone.name || target.endsWith(`.${scopedZone.name}`) ? scopedZone : null;
+    const parts = target.split(".");
     while (parts.length > 1) {
       const name = parts.join(".");
       const payload = await this.call(`/zones?name=${encodeURIComponent(name)}&status=active`);
@@ -162,8 +168,8 @@ export class CloudflareDnsService {
     const current = (await Promise.all(names.map((name) => this.listAtName(zoneId, name)))).flat();
     const changes = diff(current, desiredRecords);
     const requiresConfirmation = changes.some((change) => {
-      if (change.action !== "create") return change.before.type === "MX" || spf(change.before);
-      return change.after.type === "MX" && current.some((record) => record.name === change.after.name && record.type === "MX");
+      const record = change.action === "create" ? change.after : change.before;
+      return record.type === "MX" || spf(record);
     });
     const preview = { zoneId, changes, desiredRecords, requiresConfirmation, expiresAt };
     return {

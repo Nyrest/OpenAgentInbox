@@ -1,6 +1,116 @@
 import type { TranslationCatalog } from "./en";
 
 export const es: TranslationCatalog = {
+  onboarding: {
+    steps: {
+      domain: "Dominio",
+      plan: "Plan",
+      connect: "Conectar",
+      dns: "DNS",
+      test: "Prueba"
+    },
+    domain: {
+      title: "¿Qué dominio usarán tus agentes?"
+    },
+    plan: {
+      found: "Lo que encontramos",
+      dnsHost: "El DNS se gestiona en {{host}}",
+      unknownDnsHost: "No pudimos detectar dónde se gestiona el DNS",
+      mailHost: "El correo llega actualmente a {{host}}",
+      noMailHost: "Este dominio aún no recibe correo",
+      addressChoice: "Elige una dirección",
+      useAddress: "Usar {{domain}}",
+      subdomainHint: "Tu buzón actual seguirá funcionando. Los agentes usarán direcciones como agent@{{sub}}.",
+      prefix: "Prefijo del subdominio",
+      invalidPrefix: "Usa entre 1 y 40 letras minúsculas, números o guiones.",
+      movesMail: "Mueve tu correo",
+      apexHint: "El correo entrante de todo el dominio pasará a llegar aquí. Tu buzón actual dejará de recibir mensajes nuevos.",
+      services: "Servicios de correo",
+      receiving: "Recibir correo con",
+      sending: "Enviar correo con",
+      noReceive: "No recibir",
+      noSend: "No enviar",
+      cloudflareDns: "Disponible cuando Cloudflare gestiona el DNS de este dominio.",
+      reuse: "Usará tu cuenta conectada {{name}}."
+    },
+    connect: {
+      title: "Conectar {{provider}}",
+      reusedAll: "Tus cuentas conectadas están listas para usar.",
+      action: "Conectar",
+      connected: "Conectado",
+      connecting: "Conectando y configurando {{provider}}…",
+      cloudflareInstructions: "Crea un token API con los permisos de abajo. Añade manualmente en el formulario de Cloudflare los que aparecen marcados.",
+      resendInstructions: "Crea una clave API con acceso completo (Full access).",
+      openResendKeys: "Abrir claves de Resend",
+      sesInstructions: "Crea una clave de acceso para un usuario de IAM con la política de abajo.",
+      pasteToken: "Pega tu token API",
+      pasteKey: "Pega tu clave API",
+      addManually: "Añadir manualmente",
+      moreOptions: "Más opciones",
+      optionalSessionToken: "Token de sesión (opcional)",
+      invalidCredentials: "Esta clave no funcionó. Comprueba que la copiaste completa.",
+      missingPermissions: "A este token le faltan estos permisos:",
+      editToken: "Actualiza el token en Cloudflare y vuelve a intentarlo.",
+      zoneNotFound: "Este token no tiene acceso a {{domain}}. Asegúrate de incluir esta zona en el token.",
+      vendorError: "No pudimos conectar con este servicio. Vuelve a intentarlo.",
+      stepFailed: "Este paso no se pudo completar. Vuelve a intentarlo.",
+      instructionsUnavailable: "No pudimos cargar las instrucciones de configuración.",
+      permissions: {
+        workersScripts: "Account · Workers Scripts: Edit",
+        zone: "Zone · Zone: Read",
+        zoneSettings: "Zone · Zone Settings: Edit",
+        dns: "Zone · DNS: Edit",
+        emailRoutingRules: "Zone · Email Routing Rules: Edit",
+        emailSending: "Zone · Email Sending: Edit"
+      }
+    },
+    dns: {
+      keepChecking: "Puedes cerrar esta página. Seguiremos comprobando y te avisaremos cuando el dominio esté listo.",
+      continueLater: "Seguir más tarde"
+    },
+    test: {
+      createInbox: "Crea tu primera bandeja",
+      defaultLocalPart: "agent",
+      defaultDisplayName: "Agente",
+      domainSuffix: "@{{domain}}",
+      openInbox: "Abrir bandeja",
+      recipient: "Enviar prueba a",
+      send: "Enviar correo de prueba",
+      sent: "Envío",
+      received: "Recepción",
+      accepted: "Aceptado por {{provider}}",
+      waiting: "Esperando",
+      waitingForMail: "Esperando correo…",
+      arrived: "Recibido {{relativeTime}}",
+      notReceived: "Aún no ha llegado",
+      dnsDelay: "Es posible que el DNS aún se esté actualizando. Inténtalo de nuevo en unos minutos.",
+      receiveOnly: "Envía un correo a {{address}} desde cualquier buzón. Esperaremos a que llegue aquí.",
+      statusUnavailable: "No pudimos comprobar el estado de la prueba."
+    },
+    domainReady: "{{domain}} está listo",
+    addAnotherDomain: "Añadir otro dominio"
+  },
+  dnsTable: {
+    downloadZoneFile: "Descargar archivo zone",
+    status: "Estado",
+    group: {
+      verification: "Verificación",
+      sending: "Envío",
+      receiving: "Recepción"
+    },
+    help: {
+      verification: "Demuestra que este dominio es tuyo.",
+      sending: "Permite que las bandejas de destino confíen en tu correo.",
+      receiving: "Dirige el correo entrante a OpenAgentInbox."
+    },
+    priority: "Prioridad {{n}}",
+    current: "Actual: {{values}}",
+    state: {
+      ok: "Verificado",
+      missing: "En espera",
+      update: "Requiere actualización"
+    }
+  },
   app: {
     name: "Open Agent Inbox",
     tagline: "Bandejas de correo programables para personas y agentes de IA",
@@ -123,6 +233,7 @@ export const es: TranslationCatalog = {
     resetPasswordBody: "Envía este enlace al usuario. Funciona una sola vez y caduca en 1 hora.",
   },
   notifications: {
+    domainReady: { title: "{{domain}} está listo para el correo" },
     title: "Notificaciones",
     markAllRead: "Marcar todas como leídas",
     empty: "Estás al día.",
@@ -488,8 +599,6 @@ export const es: TranslationCatalog = {
       records: "Registros DNS",
     },
     name: {
-      title: "¿Qué dominio quieres usar?",
-      label: "Dominio",
       placeholder: "example.com",
       hint: "Es la parte que va después de la @. Si tu dirección será hola@example.com, escribe example.com.",
     },
@@ -520,22 +629,7 @@ export const es: TranslationCatalog = {
       openHost: "Abrir {{host}}",
       manualTitle: "Registros que debes añadir",
       manualTitleWithAutomation: "¿Prefieres añadirlos tú?",
-      doneTitle: "Ya configurados",
-      purpose: {
-        ownership: "Demuestra que el dominio es tuyo",
-        receiving: "Entrega el correo entrante a {{provider}}",
-        signing: "Firma tu correo para que los destinatarios confíen en él",
-        senderPolicy: "Permite que {{provider}} envíe correo en nombre de tu dominio",
-        dmarc: "Protege tu dominio contra suplantaciones",
-      },
       recommended: "Recomendado",
-      state: {
-        ok: "Listo",
-        missing: "Añade este registro",
-        update: "Cambia el registro existente a este valor",
-        replace: "Elimina los demás registros de correo de aquí y luego añade este",
-      },
-      currentValues: "Valor actual:",
       fields: {
         type: "Tipo",
         host: "Nombre",
@@ -580,9 +674,12 @@ export const es: TranslationCatalog = {
       delete: "Eliminar",
       movesMail: "El correo entrante dejará de llegar a {{host}} y llegará aquí.",
       confirm: "Entendido. Aplica estos cambios.",
+      vendorManaged: "Añadido por Cloudflare",
       apply: "Aplicar cambios",
     },
     service: {
+      cloudflareSendingPermission: "Añade el permiso Email Sending a tu token API de Cloudflare y vuelve a comprobar.",
+      cloudflareAwaitingAddresses: "Crea un buzón en este dominio y Cloudflare enviará su dirección aquí automáticamente.",
       receiving: "Recepción",
       sending: "Envío",
       ready: "Listo",
@@ -607,6 +704,8 @@ export const es: TranslationCatalog = {
     },
   },
   providers: {
+    advancedSettings: "Ajustes avanzados",
+    enterSettingsManually: "Configurar manualmente",
     title: "Proveedores e integraciones",
     subtitle: "Conecta servicios de correo para tus dominios.",
     addProvider: "Añadir proveedor",
@@ -726,10 +825,7 @@ export const es: TranslationCatalog = {
     },
     cloudflare: {
       title: "Conectar Cloudflare",
-      createTokenStep: "Abre Cloudflare y crea un token. La mayoría de los permisos ya vienen marcados.",
       createTokenButton: "Crear token en Cloudflare",
-      addPermissionStep: "Antes de guardarlo, haz clic en «+ Añadir más» y agrega este permiso:",
-      sendingPermission: "¿Quieres enviar correo también con Cloudflare? Agrega además {{permission}}.",
       routingTitle: "¿Qué direcciones?",
       routingAll: "Todas las direcciones",
       routingAddresses: "Solo mis bandejas",
@@ -739,17 +835,11 @@ export const es: TranslationCatalog = {
       catchAllBody: "Ahora, el correo a direcciones sin regla propia va a {{target}}. A partir de ahora irá a OpenAgentInbox.",
       confirmReplace: "Entendido, hacer el cambio",
       start: "Configurar Cloudflare",
-      permissions: {
-        emailRoutingRules: "Zone · Email Routing Rules · Edit",
-        sending: "Account · Email Sending · Edit"
-      },
     },
     ses: {
       title: "Conectar Amazon SES",
-      createKeyStep: "En la consola de AWS, crea un usuario de IAM con los permisos de abajo y genera una clave de acceso para él.",
       openIam: "Abrir AWS IAM",
       policyToggle: "Ver los permisos necesarios",
-      policyHint: "Crea una política con este JSON y asígnala al usuario.",
       invalidKeys: "Revisa el ID de clave de acceso, la clave de acceso secreta y el token de sesión, si usas uno.",
       accessDenied: "AWS no aceptó estas claves o al usuario le faltan permisos. Revisa las claves y asigna los permisos de abajo.",
       sandbox: "Tu cuenta de SES está en el entorno de pruebas (sandbox). Solo puedes enviar a direcciones verificadas hasta que AWS conceda el acceso de producción.",
@@ -984,7 +1074,7 @@ export const es: TranslationCatalog = {
     resumeLater: "Guardar y abrir la app",
     steps: {
       ai: {
-        title: "Búsqueda IA (opcional)",
+        title: "Búsqueda con IA",
       },
       embedding: {
         title: "Embeddings de IA (opcional)",
@@ -994,10 +1084,7 @@ export const es: TranslationCatalog = {
         title: "Reranker de IA (opcional)",
         description: "Afina el orden de resultados de la búsqueda mejorada.",
       },
-      mail: {
-        title: "Servicio de correo",
-        description: "Elige un proveedor para enviar o recibir correo."
-      },
+      email: { title: "Correo" },
     },
     guide: {
       title: "Instrucciones paso a paso",

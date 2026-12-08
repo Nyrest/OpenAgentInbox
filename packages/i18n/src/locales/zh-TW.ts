@@ -1,6 +1,116 @@
 import type { TranslationCatalog } from "./en";
 
 export const zhTW: TranslationCatalog = {
+  onboarding: {
+    steps: {
+      domain: "網域",
+      plan: "方案",
+      connect: "連接",
+      dns: "DNS",
+      test: "測試"
+    },
+    domain: {
+      title: "希望代理使用哪個網域？"
+    },
+    plan: {
+      found: "目前偵測結果",
+      dnsHost: "DNS 由 {{host}} 管理",
+      unknownDnsHost: "無法判斷 DNS 由哪裡管理",
+      mailHost: "目前郵件由 {{host}} 接收",
+      noMailHost: "這個網域尚未接收郵件",
+      addressChoice: "選擇地址",
+      useAddress: "使用 {{domain}}",
+      subdomainHint: "你現有的信箱不受影響。代理會使用類似 agent@{{sub}} 的地址。",
+      prefix: "子網域前綴",
+      invalidPrefix: "請使用 1–40 個小寫字母、數字或連字號。",
+      movesMail: "會轉移來信",
+      apexHint: "寄往整個網域的新郵件都會改到這裡接收。你現有的信箱將不再收到新郵件。",
+      services: "郵件服務",
+      receiving: "收信服務",
+      sending: "寄信服務",
+      noReceive: "不收信",
+      noSend: "不寄信",
+      cloudflareDns: "僅於此網域的 DNS 由 Cloudflare 管理時可用。",
+      reuse: "將沿用已連接的帳號 {{name}}。"
+    },
+    connect: {
+      title: "連接 {{provider}}",
+      reusedAll: "已連接的帳號可以直接使用。",
+      action: "連接",
+      connected: "已連接",
+      connecting: "正在驗證並自動設定 {{provider}}…",
+      cloudflareInstructions: "建立一個包含以下權限的 API 權杖。標有「需手動新增」的權限請在 Cloudflare 表單中手動補上。",
+      resendInstructions: "建立一個具有完整存取權限（Full access）的 API 金鑰。",
+      openResendKeys: "開啟 Resend API 金鑰",
+      sesInstructions: "為具備以下原則的 IAM 使用者建立存取金鑰。",
+      pasteToken: "貼上 API 權杖",
+      pasteKey: "貼上 API 金鑰",
+      addManually: "需手動新增",
+      moreOptions: "更多選項",
+      optionalSessionToken: "工作階段權杖（選填）",
+      invalidCredentials: "此金鑰驗證未通過。請確認已完整複製。",
+      missingPermissions: "此權杖缺少以下權限：",
+      editToken: "請在 Cloudflare 中補上權杖權限，然後重試。",
+      zoneNotFound: "此權杖無法存取 {{domain}}。請確認權杖包含此 zone 的權限。",
+      vendorError: "連接此服務時發生錯誤，請重試。",
+      stepFailed: "這一步未能完成，請重試。",
+      instructionsUnavailable: "暫時無法載入設定說明。",
+      permissions: {
+        workersScripts: "Account · Workers Scripts: Edit",
+        zone: "Zone · Zone: Read",
+        zoneSettings: "Zone · Zone Settings: Edit",
+        dns: "Zone · DNS: Edit",
+        emailRoutingRules: "Zone · Email Routing Rules: Edit",
+        emailSending: "Zone · Email Sending: Edit"
+      }
+    },
+    dns: {
+      keepChecking: "你可以先關閉此頁面。我們會在背景持續檢查，網域就緒後通知你。",
+      continueLater: "稍後繼續"
+    },
+    test: {
+      createInbox: "建立你的第一個收件匣",
+      defaultLocalPart: "agent",
+      defaultDisplayName: "代理",
+      domainSuffix: "@{{domain}}",
+      openInbox: "開啟收件匣",
+      recipient: "測試郵件收件人",
+      send: "寄送測試郵件",
+      sent: "寄送",
+      received: "接收",
+      accepted: "{{provider}} 已受理",
+      waiting: "等待中",
+      waitingForMail: "等待收信…",
+      arrived: "已收到（{{relativeTime}}）",
+      notReceived: "尚未收到",
+      dnsDelay: "DNS 可能仍在更新中，請過幾分鐘再試。",
+      receiveOnly: "用任意信箱寄一封郵件到 {{address}}，我們會在這裡等待接收。",
+      statusUnavailable: "暫時無法取得測試狀態。"
+    },
+    domainReady: "{{domain}} 已就緒",
+    addAnotherDomain: "新增其他網域"
+  },
+  dnsTable: {
+    downloadZoneFile: "下載 zone 檔案",
+    status: "狀態",
+    group: {
+      verification: "驗證",
+      sending: "寄信",
+      receiving: "收信"
+    },
+    help: {
+      verification: "證明你擁有這個網域。",
+      sending: "讓收件匣信任你寄出的郵件。",
+      receiving: "將寄往此網域的郵件路由到 OpenAgentInbox。"
+    },
+    priority: "優先順序 {{n}}",
+    current: "目前值：{{values}}",
+    state: {
+      ok: "已驗證",
+      missing: "等待中",
+      update: "需要更新"
+    }
+  },
   app: {
     name: "Open Agent Inbox",
     tagline: "專為團隊與 AI 代理打造的可程式化電子郵件收件匣",
@@ -123,6 +233,7 @@ export const zhTW: TranslationCatalog = {
     resetPasswordBody: "將此連結傳送給該使用者。連結僅限使用一次，並於 1 小時後失效。",
   },
   notifications: {
+    domainReady: { title: "{{domain}} 郵件設定已就緒" },
     title: "通知",
     markAllRead: "全部標為已讀",
     empty: "目前沒有新通知。",
@@ -488,8 +599,6 @@ export const zhTW: TranslationCatalog = {
       records: "DNS 記錄",
     },
     name: {
-      title: "你想使用哪個網域？",
-      label: "網域",
       placeholder: "example.com",
       hint: "就是 @ 後面的部分。如果你的地址是 hello@example.com，這裡填 example.com。",
     },
@@ -520,22 +629,7 @@ export const zhTW: TranslationCatalog = {
       openHost: "開啟 {{host}}",
       manualTitle: "需要新增的記錄",
       manualTitleWithAutomation: "想自己手動新增？",
-      doneTitle: "已完成",
-      purpose: {
-        ownership: "證明這個網域屬於你",
-        receiving: "把收到的郵件交給 {{provider}}",
-        signing: "為你的郵件簽章，讓收件方更信任",
-        senderPolicy: "允許 {{provider}} 代表你的網域寄信",
-        dmarc: "防止他人冒用你的網域",
-      },
       recommended: "建議",
-      state: {
-        ok: "已完成",
-        missing: "新增這筆記錄",
-        update: "把現有記錄改成這個值",
-        replace: "先刪除這裡其他的郵件記錄，再新增這一筆",
-      },
-      currentValues: "目前的值：",
       fields: {
         type: "類型",
         host: "名稱",
@@ -580,9 +674,12 @@ export const zhTW: TranslationCatalog = {
       delete: "刪除",
       movesMail: "收到的郵件將不再寄往 {{host}}，而是改到這裡。",
       confirm: "我已了解，套用這些修改。",
+      vendorManaged: "由 Cloudflare 新增",
       apply: "套用修改",
     },
     service: {
+      cloudflareSendingPermission: "請為 Cloudflare API 權杖新增 Email Sending 權限，然後重新檢查。",
+      cloudflareAwaitingAddresses: "在這個網域下建立收件匣後，Cloudflare 會自動把該地址的郵件轉到這裡。",
       receiving: "收信",
       sending: "寄信",
       ready: "已就緒",
@@ -607,6 +704,8 @@ export const zhTW: TranslationCatalog = {
     },
   },
   providers: {
+    advancedSettings: "進階設定",
+    enterSettingsManually: "手動填寫設定",
     title: "郵件服務商",
     subtitle: "為你的網域連接郵件服務。",
     addProvider: "新增服務商",
@@ -726,10 +825,7 @@ export const zhTW: TranslationCatalog = {
     },
     cloudflare: {
       title: "連接 Cloudflare",
-      createTokenStep: "開啟 Cloudflare 建立權杖，大部分權限已經幫你選好了。",
       createTokenButton: "前往 Cloudflare 建立權杖",
-      addPermissionStep: "儲存前，點選「+ 新增更多」，再加上這一項權限：",
-      sendingPermission: "也想透過 Cloudflare 寄信？再加上 {{permission}}。",
       routingTitle: "接收哪些地址？",
       routingAll: "所有地址",
       routingAddresses: "僅我的收件匣",
@@ -739,17 +835,11 @@ export const zhTW: TranslationCatalog = {
       catchAllBody: "目前，沒有個別規則的地址收到的郵件會轉寄到 {{target}}，之後會改為送到 OpenAgentInbox。",
       confirmReplace: "我已了解，繼續修改",
       start: "開始設定 Cloudflare",
-      permissions: {
-        emailRoutingRules: "Zone · Email Routing Rules · Edit",
-        sending: "Account · Email Sending · Edit"
-      },
     },
     ses: {
       title: "連接 Amazon SES",
-      createKeyStep: "在 AWS 主控台建立一個 IAM 使用者，授予下列權限，再為它建立存取金鑰。",
       openIam: "開啟 AWS IAM",
       policyToggle: "查看需要授予的權限",
-      policyHint: "用這段 JSON 建立一個政策，並附加到該使用者。",
       invalidKeys: "請檢查存取金鑰 ID、私密存取金鑰，以及工作階段權杖（如有）。",
       accessDenied: "AWS 沒有接受這組金鑰，或該使用者缺少權限。請檢查金鑰，並附加下列權限。",
       sandbox: "你的 SES 帳號仍在沙盒模式，在 AWS 開通正式存取前，只能寄信給已驗證的地址。",
@@ -984,7 +1074,7 @@ export const zhTW: TranslationCatalog = {
     resumeLater: "儲存並進入應用",
     steps: {
       ai: {
-        title: "AI 搜尋（選填）",
+        title: "AI 搜尋",
       },
       embedding: {
         title: "AI 向量模型（選填）",
@@ -994,10 +1084,7 @@ export const zhTW: TranslationCatalog = {
         title: "AI 重排模型（選填）",
         description: "使用重排模型進一步提升增強搜尋準確度。",
       },
-      mail: {
-        title: "郵件服務",
-        description: "選擇一個用來收發郵件的服務商。"
-      },
+      email: { title: "郵件" },
     },
     guide: {
       title: "逐步設定指南",

@@ -6,17 +6,14 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
-  ExternalLink,
   Globe,
-  KeyRound,
   Loader2,
   MailPlus,
   XCircle,
 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useContext, useId, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ProviderBrandIcon } from '@/components/brand-icons'
-import { CopyButton } from '@/components/copy-button'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -33,7 +30,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
-import { useWorkspace } from '@/lib/workspace'
+import { WorkspaceContext, useWorkspace } from '@/lib/workspace'
 import {
   getProviderSetupEnvironment,
   inspectAwsAccount,
@@ -47,12 +44,13 @@ export function errorText(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback
 }
 
-function useSetupEnvironment() {
-  const { organizationId } = useWorkspace()
+export function useSetupEnvironment(organizationId?: string | null) {
+  const workspace = useContext(WorkspaceContext)
+  const id = organizationId ?? workspace?.organizationId
   return useQuery({
-    queryKey: ['provider-setup-environment', organizationId],
-    enabled: Boolean(organizationId),
-    queryFn: () => getProviderSetupEnvironment({ data: { organizationId: organizationId! } }),
+    queryKey: ['provider-setup-environment', id],
+    enabled: Boolean(id),
+    queryFn: () => getProviderSetupEnvironment({ data: { organizationId: id! } }),
   })
 }
 
@@ -102,7 +100,7 @@ export function NumberedStep({ n, children }: { n: number; children: ReactNode }
   )
 }
 
-function StepResults({ steps }: { steps: SetupStepResult[] }) {
+export function StepResults({ steps }: { steps: SetupStepResult[] }) {
   const { t } = useTranslation()
   return (
     <ul className="divide-y divide-border/70 rounded-xl border border-border/80">
@@ -132,7 +130,6 @@ function StepResults({ steps }: { steps: SetupStepResult[] }) {
 /** Blocks vendor setup until the server has an address the internet can reach, and lets admins fix it in place. */
 function PublicAddressGate({ children }: { children: ReactNode }) {
   const { t } = useTranslation()
-  const { isPlatformAdmin } = useWorkspace()
   const environment = useSetupEnvironment()
 
   if (environment.isLoading) {
@@ -146,6 +143,17 @@ function PublicAddressGate({ children }: { children: ReactNode }) {
   if (!environment.data) return <p role="alert">{errorText(environment.error, t('common.unexpectedError'))}</p>
   const env = environment.data
   if (!env.publicOriginProblem) return <>{children}</>
+  return <PublicAddressWarning problem={env.publicOriginProblem} origin={env.publicOrigin} />
+}
+
+export function PublicAddressWarning({ problem, origin, isPlatformAdmin }: {
+  problem: 'notHttps' | 'notPublic'
+  origin: string
+  isPlatformAdmin?: boolean
+}) {
+  const { t } = useTranslation()
+  const workspace = useContext(WorkspaceContext)
+  const canConfigure = isPlatformAdmin ?? workspace?.isPlatformAdmin
 
   return (
     <div className="space-y-4">
@@ -153,12 +161,12 @@ function PublicAddressGate({ children }: { children: ReactNode }) {
         <Globe />
         <AlertTitle>{t('providerSetup.publicAddress.title')}</AlertTitle>
         <AlertDescription>
-          {env.publicOriginProblem === 'notHttps'
-            ? t('providerSetup.publicAddress.notHttps', { origin: env.publicOrigin })
-            : t('providerSetup.publicAddress.notPublic', { origin: env.publicOrigin })}
+          {problem === 'notHttps'
+            ? t('providerSetup.publicAddress.notHttps', { origin })
+            : t('providerSetup.publicAddress.notPublic', { origin })}
         </AlertDescription>
       </Alert>
-      {isPlatformAdmin ? (
+      {canConfigure ? (
         <PublicAddressSetting required />
       ) : (
         <p className="text-xs text-muted-foreground">{t('providerSetup.publicAddress.askAdmin')}</p>
@@ -170,6 +178,7 @@ function PublicAddressGate({ children }: { children: ReactNode }) {
 /** Settings row for the public address vendors use to deliver mail and events. */
 export function PublicAddressSetting({ required = false }: { required?: boolean } = {}) {
   const { t } = useTranslation()
+  const id = useId()
   const queryClient = useQueryClient()
   const settings = useQuery(systemSettingsQuery)
   const [value, setValue] = useState<string | null>(null)
@@ -192,10 +201,10 @@ export function PublicAddressSetting({ required = false }: { required?: boolean 
         if (!required || draft.trim()) save.mutate(draft)
       }}
     >
-      {required && <Label htmlFor="public-address">{t('providerSetup.publicAddress.label')}</Label>}
+      {required && <Label htmlFor={id}>{t('providerSetup.publicAddress.label')}</Label>}
       <div className="flex flex-col gap-2 sm:flex-row">
         <Input
-          id="public-address"
+          id={required ? id : 'public-address'}
           aria-describedby={required ? undefined : "public-address-description"}
           required={required}
           value={draft}
@@ -218,10 +227,9 @@ export function PublicAddressSetting({ required = false }: { required?: boolean 
 // Chooser
 // ---------------------------------------------------------------------------
 
-export function ProviderChooserGrid({ onChoose, disabled, showAutomatic = true }: {
+export function ProviderChooserGrid({ onChoose, disabled }: {
   onChoose: (choice: MailProviderDriver) => void
   disabled?: boolean
-  showAutomatic?: boolean
 }) {
   const { t } = useTranslation()
   const options: { id: MailProviderDriver; automatic?: boolean; recommended?: boolean }[] = [
@@ -243,7 +251,7 @@ export function ProviderChooserGrid({ onChoose, disabled, showAutomatic = true }
             <ProviderBrandIcon driver={option.id} size="lg" />
             <div className="flex flex-wrap justify-end gap-1">
               {option.recommended && <Badge>{t('providerSetup.recommended')}</Badge>}
-              {showAutomatic && option.automatic && <Badge variant="success">{t('providerSetup.automatic')}</Badge>}
+              {option.automatic && <Badge variant="success">{t('providerSetup.automatic')}</Badge>}
             </div>
           </div>
           <div className="space-y-1">
@@ -278,42 +286,7 @@ export function ProviderChooserDialog({
   )
 }
 
-
 type AutomaticDriver = Exclude<MailProviderDriver, 'resend'>
-
-export function AccountSetupHelp({ driver }: { driver: AutomaticDriver }) {
-  const { t } = useTranslation()
-  const environment = useSetupEnvironment()
-  return driver === 'cloudflare' ? (
-    <div className="space-y-2 text-xs">
-      <p>{t('providerSetup.cloudflare.createTokenStep')}</p>
-      <Button asChild size="sm" variant="outline">
-        <a href={environment.data?.cloudflareTokenUrl ?? 'https://dash.cloudflare.com/profile/api-tokens'} target="_blank" rel="noreferrer">
-          <KeyRound className="size-3.5" />{t('providerSetup.cloudflare.createTokenButton')}
-        </a>
-      </Button>
-      <p>{t('providerSetup.cloudflare.addPermissionStep')} {t('providerSetup.cloudflare.permissions.emailRoutingRules')}</p>
-      <p>{t('providerSetup.cloudflare.sendingPermission', { permission: t('providerSetup.cloudflare.permissions.sending') })}</p>
-    </div>
-  ) : (
-    <div className="space-y-2 text-xs">
-      <p>{t('providerSetup.ses.createKeyStep')}</p>
-      <Button asChild size="sm" variant="outline">
-        <a href="https://console.aws.amazon.com/iam/" target="_blank" rel="noreferrer">
-          {t('providerSetup.ses.openIam')}<ExternalLink className="size-3.5" />
-        </a>
-      </Button>
-      {environment.data && (
-        <details>
-          <summary className="cursor-pointer">{t('providerSetup.ses.policyToggle')}</summary>
-          <p className="my-2">{t('providerSetup.ses.policyHint')}</p>
-          <pre className="max-h-56 overflow-auto rounded border p-2">{environment.data.sesPolicy}</pre>
-          <CopyButton value={environment.data.sesPolicy} />
-        </details>
-      )}
-    </div>
-  )
-}
 
 export function AccountSetupDialog({ provider, onClose, onFinished }: {
   provider: { id: string; driver: AutomaticDriver; region?: string }

@@ -1,13 +1,15 @@
+import type { DomainSetupView } from '@openagentinbox/core'
 import type { SetupState } from '@openagentinbox/shared'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { createFileRoute, Link, redirect, useNavigate } from '@tanstack/react-router'
-import { ArrowLeft, ArrowRight, CheckCircle2 } from 'lucide-react'
+import { ArrowLeft, ArrowRight, CheckCircle2, Loader2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { BrandLogo, ProviderBrandIcon } from '@/components/brand-icons'
+import { MailOnboardingFlow } from '@/components/mail-onboarding'
 import { LanguageSwitcher, ThemeSwitcher } from '@/components/preference-controls'
-import { ProviderCreateForm } from '@/components/provider-create-form'
-import { ProviderChooserGrid } from '@/components/provider-setup'
 import { ProviderGuidePanel } from '@/components/provider-guide-panel'
+import { PublicAddressWarning, useSetupEnvironment } from '@/components/provider-setup'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -16,14 +18,15 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useToast } from '@/components/ui/toast'
 import { cn } from '@/lib/utils'
-import { type GuideKey, type MailProviderDriver } from '@/lib/vendor-guides'
 import { getCurrentSession } from '@/server/auth.functions'
+import { listDomainSummaries } from '@/server/domains.functions'
 import { getSetupState, saveSetupStep, skipSetupStep, testSetupConnection } from '@/server/setup.functions'
 
 export const Route = createFileRoute('/setup')({
   beforeLoad: async () => {
     const session = await getCurrentSession()
     if (!session) throw redirect({ to: '/login' })
+    return { session }
   },
   loader: async () => {
     try {
@@ -32,10 +35,10 @@ export const Route = createFileRoute('/setup')({
       return null
     }
   },
-  component: SetupWizardPage,
+  component: SetupWizard,
 })
 
-const WIZARD_TABS = ['mail', 'ai'] as const
+const WIZARD_TABS = ['email', 'ai'] as const
 type WizardTab = (typeof WIZARD_TABS)[number]
 
 const AI_STEP_FIELDS: Record<'embedding' | 'reranker', {
@@ -65,23 +68,39 @@ function cleanFieldRecord(values: Record<string, string>) {
   return out
 }
 
+function SetupWizard() {
+  const [queryClient] = useState(() => new QueryClient())
+  return <QueryClientProvider client={queryClient}><SetupWizardPage /></QueryClientProvider>
+}
+
 function SetupWizardPage() {
   const { t } = useTranslation()
   const { notify } = useToast()
   const navigate = useNavigate()
+  const { session } = Route.useRouteContext()
   const setup = Route.useLoaderData()
   const initial = setup?.state ?? null
   const [setupState, setSetupState] = useState<SetupState | null>(initial)
   const [activeIndex, setActiveIndex] = useState(() => {
     if (!initial) return 0
-    if (initial.steps.mail.status === 'pending') return 0
+    if (initial.steps.domain.status === 'pending' && initial.steps.mail.status !== 'skipped') return 0
     if (initial.steps.embedding.status === 'pending' || initial.steps.reranker.status === 'pending') return 1
     return 0
   })
 
   const tab = WIZARD_TABS[activeIndex]!
-  const [driver, setDriver] = useState<MailProviderDriver | null>(null)
+  const organizationId = setupState?.organizationId ?? null
+  const [addingAnotherDomain, setAddingAnotherDomain] = useState(false)
+  const [finishedDomainName, setFinishedDomainName] = useState<string | null>(null)
+  const [emailSkipped, setEmailSkipped] = useState(false)
   const [busy, setBusy] = useState(false)
+  const environment = useSetupEnvironment(organizationId)
+  const domainSummaries = useQuery({
+    queryKey: ['domain-summaries', organizationId],
+    enabled: Boolean(organizationId),
+    queryFn: () => listDomainSummaries({ data: { organizationId: organizationId! } }),
+    refetchOnWindowFocus: false,
+  })
 
   // Combined AI tab state (Embedding + Reranker side-by-side / stacked)
   const [embFields, setEmbFields] = useState<Record<string, string>>(() => ({
@@ -100,11 +119,14 @@ function SetupWizardPage() {
     setRerankFields({ ...(setupState.steps.reranker.fields ?? {}) })
   }, [setupState])
 
-  const guideKey: GuideKey = tab === 'mail' ? driver ?? 'cloudflare' : aiGuideFocus === 'embedding' ? 'aiEmbedding' : 'aiReranker'
+  const guideKey = aiGuideFocus === 'embedding' ? 'aiEmbedding' : 'aiReranker'
 
   function tabSummaryStatus(item: WizardTab): 'completed' | 'skipped' | 'pending' {
     if (!setupState) return 'pending'
-    if (item === 'mail') return setupState.steps.mail.status
+    if (item === 'email') {
+      if (finishedDomainName || setupState.steps.domain.status === 'completed') return 'completed'
+      return emailSkipped || setupState.steps.mail.status === 'skipped' ? 'skipped' : 'pending'
+    }
     const emb = setupState.steps.embedding
     const rer = setupState.steps.reranker
     if (emb.status === 'completed' || rer.status === 'completed') return 'completed'
@@ -112,18 +134,102 @@ function SetupWizardPage() {
     return 'pending'
   }
 
-  async function handleMailSkip() {
+  async function openStep(index: number) {
+    if (index === 0 && activeIndex !== 0 && organizationId) {
+      setBusy(true)
+      await domainSummaries.refetch()
+      setBusy(false)
+    }
+    setActiveIndex(index)
+  }
+
+  async function handleEmailSkip() {
     setBusy(true)
     try {
       const nextState = await skipSetupStep({ data: { step: 'mail' } })
       setSetupState(nextState)
-      setDriver(null)
+      setEmailSkipped(true)
+      setAddingAnotherDomain(false)
       setActiveIndex(1)
     } catch {
       notify(t('common.unexpectedError'), 'error')
     } finally {
       setBusy(false)
     }
+  }
+
+  async function handleEmailFinished(view?: DomainSetupView) {
+    setBusy(true)
+    setAddingAnotherDomain(false)
+    if (view?.ready) setFinishedDomainName(view.domain.name)
+    try {
+      const [{ state }] = await Promise.all([getSetupState(), domainSummaries.refetch()])
+      setSetupState(state)
+    } catch {
+      notify(t('common.unexpectedError'), 'error')
+    } finally {
+      if (!view?.ready) setActiveIndex(1)
+      setBusy(false)
+    }
+  }
+
+  function renderEmailStep() {
+    const domains = domainSummaries.data ?? []
+    const verifiedDomains = domains.filter((domain) => domain.status === 'verified')
+    const readyDomain = verifiedDomains.find((domain) => (domain.receiving || domain.sending)
+      && domain.records.total > 0 && domain.records.verified >= domain.records.total) ?? verifiedDomains[0]
+    const readyDomainName = finishedDomainName ?? readyDomain?.name
+    const showSummary = !addingAnotherDomain && (Boolean(finishedDomainName) || setupState?.steps.domain.status === 'completed')
+    const resumeDomain = addingAnotherDomain ? undefined : domains.find((domain) => domain.receiving || domain.sending)
+
+    return (
+      <div className="space-y-3">
+        {!organizationId || (showSummary && !readyDomainName && domainSummaries.isError) ? (
+          <Alert variant="destructive">
+            <AlertDescription>{t('common.unexpectedError')}</AlertDescription>
+            {organizationId && (
+              <Button variant="outline" size="sm" className="col-start-2 mt-1 justify-self-start" onClick={() => void domainSummaries.refetch()}
+                disabled={domainSummaries.isFetching}>
+                {t('common.retry')}
+              </Button>
+            )}
+          </Alert>
+        ) : showSummary && readyDomainName ? (
+          <Card>
+            <CardContent className="flex items-center gap-2 pt-5 text-sm font-semibold">
+              <CheckCircle2 className="size-4 shrink-0 text-success" aria-hidden="true" />
+              <h2 className="min-w-0 break-words">{t('onboarding.domainReady', { domain: readyDomainName })}</h2>
+            </CardContent>
+            <CardFooter className="flex-wrap justify-between gap-2 border-t pt-4">
+              <Button variant="outline" size="sm" onClick={() => setAddingAnotherDomain(true)} disabled={busy}>
+                {t('onboarding.addAnotherDomain')}
+              </Button>
+              <Button size="sm" onClick={() => setActiveIndex(1)} disabled={busy}>
+                {t('common.continue')}
+                <ArrowRight className="size-3.5" />
+              </Button>
+            </CardFooter>
+          </Card>
+        ) : domainSummaries.isPending ? (
+          <Card>
+            <CardContent className="flex items-center gap-2 pt-5 text-sm text-muted-foreground" role="status">
+              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+              {t('common.loading')}
+            </CardContent>
+          </Card>
+        ) : (
+          <MailOnboardingFlow
+            organizationId={organizationId}
+            variant="page"
+            initialDomain={resumeDomain}
+            onFinished={handleEmailFinished}
+          />
+        )}
+        <Button variant="ghost" size="sm" onClick={() => void handleEmailSkip()} disabled={busy}>
+          {t('common.skip')}
+        </Button>
+      </div>
+    )
   }
 
   async function handleAiTest(aiStep: 'embedding' | 'reranker') {
@@ -279,7 +385,7 @@ function SetupWizardPage() {
       <header className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b bg-background/90 backdrop-blur-md px-4 sm:px-6 h-14">
         <div className="flex items-center gap-2.5 font-semibold text-sm">
           <BrandLogo size="sm" />
-          <span>{t('app.name')}</span>
+          <span className="hidden whitespace-nowrap sm:inline">{t('app.name')}</span>
           <Badge variant="default" className="hidden sm:inline-flex">
             {t('setup.progress', { current: activeIndex + 1, total: WIZARD_TABS.length })}
           </Badge>
@@ -299,6 +405,14 @@ function SetupWizardPage() {
           <p className="text-sm text-muted-foreground max-w-2xl leading-relaxed">{t('setup.subtitle')}</p>
         </div>
 
+        {environment.data?.publicOriginProblem && (
+          <PublicAddressWarning
+            problem={environment.data.publicOriginProblem}
+            origin={environment.data.publicOrigin}
+            isPlatformAdmin={Boolean(session.user.role?.split(',').includes('admin'))}
+          />
+        )}
+
         <nav className="grid grid-cols-1 sm:grid-cols-2 gap-3" aria-label={t('setup.stepperLabel')}>
           {WIZARD_TABS.map((item, idx) => {
             const status = tabSummaryStatus(item)
@@ -309,7 +423,7 @@ function SetupWizardPage() {
                 key={item}
                 type="button"
                 aria-current={active ? 'step' : undefined}
-                onClick={() => setActiveIndex(idx)}
+                onClick={() => void openStep(idx)}
                 disabled={busy}
                 className={cn(
                   'flex items-center gap-3 rounded-lg border px-4 py-3 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -339,62 +453,14 @@ function SetupWizardPage() {
           })}
         </nav>
 
-        <div className="grid gap-6 lg:grid-cols-12 items-start">
-          {/* Left Column: Mail Provider Form OR Combined Embedding + Reranker Cards */}
-          {tab === 'mail' ? (
-            <Card className="lg:col-span-6">
-              <CardHeader>
-                <div className="flex items-center gap-2.5">
-                  {driver && <ProviderBrandIcon driver={driver} size="sm" />}
-                  <CardTitle>{t('setup.steps.mail.title')}</CardTitle>
-                </div>
-                <CardDescription>{t('setup.steps.mail.description')}</CardDescription>
-              </CardHeader>
-
-              {setupState?.organizationId && driver && setupState.steps.mail.status !== 'completed' ? (
-                <ProviderCreateForm
-                  key={driver}
-                  organizationId={setupState.organizationId}
-                  driver={driver}
-                  mode="card"
-                  disabled={busy}
-                  onCancel={() => setDriver(null)}
-                  onSkip={() => void handleMailSkip()}
-                  onCreated={() => {
-                    setSetupState({ ...setupState, steps: { ...setupState.steps, mail: { status: 'completed' } } })
-                    setDriver(null)
-                    setActiveIndex(1)
-                  }}
-                />
-              ) : (
-                <>
-                  {setupState?.organizationId && setupState.steps.mail.status !== 'completed' && (
-                    <CardContent>
-                      <ProviderChooserGrid onChoose={setDriver} disabled={busy} showAutomatic={false} />
-                    </CardContent>
-                  )}
-                  <CardFooter className="flex-wrap justify-between gap-2 border-t pt-4">
-                    {setupState?.steps.mail.status === 'completed' ? (
-                      <Button size="sm" className="ml-auto" onClick={() => setActiveIndex(1)}>
-                        <span>{t('common.continue')}</span>
-                        <ArrowRight className="size-3.5" />
-                      </Button>
-                    ) : (
-                      <Button variant="ghost" size="sm" onClick={() => void handleMailSkip()} disabled={busy}>
-                        {t('common.skip')}
-                      </Button>
-                    )}
-                  </CardFooter>
-                </>
-              )}
-            </Card>
-          ) : (
+        {tab === 'email' ? renderEmailStep() : (
+          <div className="grid gap-6 lg:grid-cols-12 items-start">
             <div className="lg:col-span-6 space-y-5">
               {renderAiSectionCard('embedding')}
               {renderAiSectionCard('reranker')}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border/80 bg-card card-elevated px-4 py-3">
                 <div className="flex items-center gap-1.5">
-                  <Button variant="ghost" size="sm" onClick={() => setActiveIndex(activeIndex - 1)} disabled={busy}>
+                  <Button variant="ghost" size="sm" onClick={() => void openStep(0)} disabled={busy}>
                     <ArrowLeft className="size-3.5" />
                     <span>{t('common.back')}</span>
                   </Button>
@@ -410,11 +476,8 @@ function SetupWizardPage() {
                 </Button>
               </div>
             </div>
-          )}
 
-          {/* Right Column: Guided Setup Instructions */}
-          <div className="lg:col-span-6 space-y-3">
-            {tab === 'ai' && (
+            <div className="lg:col-span-6 space-y-3">
               <div className="inline-flex rounded-lg bg-muted p-1 gap-1">
                 {(['embedding', 'reranker'] as const).map((focusKey) => (
                   <button
@@ -434,10 +497,10 @@ function SetupWizardPage() {
                   </button>
                 ))}
               </div>
-            )}
-            <ProviderGuidePanel guideKey={guideKey} />
+              <ProviderGuidePanel guideKey={guideKey} />
+            </div>
           </div>
-        </div>
+        )}
       </main>
     </div>
   )

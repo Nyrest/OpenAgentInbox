@@ -6,6 +6,7 @@ import type { ClaimedJob, JobHandler } from "./runner";
 
 export const WEBHOOK_DISPATCH_JOB = "webhook.dispatch";
 export const METRICS_RECONCILE_JOB = "metrics_reconcile";
+export const DOMAINS_RECHECK_JOB = "domains.recheck";
 const WORKFLOW_RETENTION_JOB = "workflow.retention";
 const INBOUND_STAGING_SWEEP_JOB = "storage.inbound-staging.sweep";
 const STORAGE_CACHE_SWEEP_JOB = "storage.cache.sweep";
@@ -15,6 +16,7 @@ const hourMs = 60 * 60_000;
 export async function ensurePlatformJobs(db: Db): Promise<void> {
   await db.insert(backgroundJobs).values([
     { jobType: WEBHOOK_DISPATCH_JOB, idempotencyKey: "outbox", payload: {} },
+    { jobType: DOMAINS_RECHECK_JOB, idempotencyKey: "pending-domains", payload: {} },
     { jobType: SEARCH_BACKFILL_JOB, idempotencyKey: "embeddings", payload: {} },
     { jobType: WORKFLOW_RETENTION_JOB, idempotencyKey: "retention", payload: {} },
     { jobType: INBOUND_STAGING_SWEEP_JOB, idempotencyKey: "staging", payload: {} },

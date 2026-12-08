@@ -1,4 +1,4 @@
-import { aiProviderConfigs, decryptSecret, encryptSecret, getPlatformAdminOrganizationId, platformSettings, providerConnections, setupState, type Db } from "@openagentinbox/db";
+import { aiProviderConfigs, decryptSecret, domains, encryptSecret, getPlatformAdminOrganizationId, inboxes, platformSettings, providerConnections, setupState, type Db } from "@openagentinbox/db";
 import {
   providerSettingsInputSchema,
   AI_SETUP_STEPS,
@@ -263,12 +263,18 @@ export class ConfigService {
 
   private async readSetup(db: SetupReader): Promise<SetupState> {
     const organizationId = this.initialOrganizationId ?? await getPlatformAdminOrganizationId(db);
-    const [rows, providers] = await Promise.all([
+    const [rows, providers, verifiedDomains, activeInboxes] = await Promise.all([
       db.select({ steps: setupState.steps, key: platformSettings.key, value: platformSettings.value })
         .from(setupState).leftJoin(platformSettings, inArray(platformSettings.key, settingsKeys))
         .where(eq(setupState.id, platformId)),
       organizationId ? db.select({ id: providerConnections.id }).from(providerConnections).where(and(
         eq(providerConnections.organizationId, organizationId), isNull(providerConnections.archivedAt),
+      )).limit(1) : [],
+      organizationId ? db.select({ id: domains.id }).from(domains).where(and(
+        eq(domains.organizationId, organizationId), eq(domains.status, "verified"),
+      )).limit(1) : [],
+      organizationId ? db.select({ id: inboxes.id }).from(inboxes).where(and(
+        eq(inboxes.organizationId, organizationId), eq(inboxes.active, true),
       )).limit(1) : [],
     ]);
     const statuses = rows[0]?.steps ?? {};
@@ -283,6 +289,13 @@ export class ConfigService {
       return setupStepView(selected, ready, statuses[step]);
     };
     const [embedding, reranker] = await Promise.all([readAI("embedding"), readAI("reranker")]);
-    return { organizationId, steps: { mail, embedding, reranker } };
+    return {
+      organizationId,
+      steps: {
+        mail, embedding, reranker,
+        domain: { status: verifiedDomains.length ? "completed" : "pending" },
+        inbox: { status: activeInboxes.length ? "completed" : "pending" },
+      },
+    };
   }
 }

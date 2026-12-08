@@ -1,0 +1,1 @@
+ALTER TABLE "domains" ADD COLUMN "setup_checked_at" timestamp with time zone;

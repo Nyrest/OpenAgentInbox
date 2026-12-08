@@ -5,7 +5,6 @@ import { useTranslation } from 'react-i18next'
 import { ProviderFields } from '@/components/provider-fields'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { CardContent, CardFooter } from '@/components/ui/card'
 import { DialogBody, DialogFooter } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -46,33 +45,24 @@ export function ProviderTestResult({ result }: { result: TestResult | null }) {
 }
 
 export function ProviderCreateForm({
-  organizationId, driver, onCreated, onCancel, onSkip, disabled, mode = 'dialog', guide, children, accountOnly,
+  organizationId, driver, onCreated, onCancel, guide,
 }: {
   organizationId: string
   driver: MailProviderDriver
   onCreated: (provider: Awaited<ReturnType<typeof createProviderConnection>>) => void | Promise<void>
   onCancel: () => void
-  onSkip?: () => void
-  disabled?: boolean
-  mode?: 'dialog' | 'card'
   guide?: ReactNode
-  accountOnly?: boolean
-  children?: ReactNode
 }) {
   const { t } = useTranslation()
   const { notify } = useToast()
   const id = useId()
-  const [name, setName] = useState('')
+  const [name, setName] = useState<string>(() => t(`providers.drivers.${driver}`))
   const [fields, setFields] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [testResult, setTestResult] = useState<TestResult | null>(null)
-  const blocked = disabled || busy
-  const Body = mode === 'dialog' ? DialogBody : CardContent
-  const Footer = mode === 'dialog' ? DialogFooter : CardFooter
   function cleanFields() {
     const values: Record<string, string> = {}
     for (const group of MAIL_PROVIDER_FIELD_GROUPS[driver]) {
-      if (accountOnly && group.key !== 'account') continue
       for (const { key } of group.fields) {
         const value = fields[key]?.trim()
         if (value) values[key] = value
@@ -98,7 +88,7 @@ export function ProviderCreateForm({
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!name.trim() || blocked) return
+    if (!name.trim() || busy) return
     setBusy(true)
     try {
       const provider = await createProviderConnection({
@@ -114,14 +104,13 @@ export function ProviderCreateForm({
   }
 
   return (
-    <form onSubmit={save} className={mode === 'dialog' ? 'flex flex-col min-h-0 flex-1' : 'space-y-4'}>
-      <Body>
+    <form onSubmit={save} className="flex flex-col min-h-0 flex-1">
+      <DialogBody>
         <div className="space-y-3.5 rounded-xl border border-border/80 bg-muted/35 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold">{t('providers.configureCredentials')}</span>
             {guide}
           </div>
-          {children && <fieldset className="min-w-0" disabled={blocked}>{children}</fieldset>}
           <div className="space-y-1.5">
             <Label htmlFor={id}>{t('providers.connectionName')}</Label>
             <Input
@@ -129,13 +118,12 @@ export function ProviderCreateForm({
               value={name}
               onChange={(event) => setName(event.target.value)}
               placeholder={t('providers.connectionNamePlaceholder')}
-              disabled={blocked}
+              disabled={busy}
               required
               maxLength={120}
             />
           </div>
           <ProviderFields
-            accountOnly={accountOnly}
             driver={driver}
             values={fields}
             onChange={(key, value) => {
@@ -143,29 +131,28 @@ export function ProviderCreateForm({
               setTestResult(null)
             }}
             idPrefix={id}
-            disabled={blocked}
-            twoColumns={mode === 'dialog'}
+            disabled={busy}
+            twoColumns
           />
           <ProviderTestResult result={testResult} />
         </div>
-      </Body>
-      <Footer className={mode === 'dialog' ? 'border-t border-border/70 bg-muted/35 px-6 py-3.5' : 'border-t pt-4'}>
+      </DialogBody>
+      <DialogFooter className="border-t border-border/70 bg-muted/35 px-6 py-3.5">
         <div className="flex flex-wrap items-center justify-between w-full gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={() => void test()} disabled={blocked}>
+          <Button type="button" variant="outline" size="sm" onClick={() => void test()} disabled={busy}>
             <Sparkles className="size-3.5 text-primary" />
             <span>{t('providers.testConnection')}</span>
           </Button>
           <div className="flex flex-wrap items-center gap-2">
-            {onSkip && <Button type="button" variant="ghost" size="sm" onClick={onSkip} disabled={blocked}>{t('common.skip')}</Button>}
-            <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={blocked}>
-              {t(mode === 'dialog' ? 'common.cancel' : 'common.back')}
+            <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={busy}>
+              {t('common.cancel')}
             </Button>
-            <Button type="submit" size="sm" disabled={blocked}>
-              {busy ? t('common.saving') : t(accountOnly ? 'common.continue' : 'common.save')}
+            <Button type="submit" size="sm" disabled={busy}>
+              {busy ? t('common.saving') : t('common.save')}
             </Button>
           </div>
         </div>
-      </Footer>
+      </DialogFooter>
     </form>
   )
 }

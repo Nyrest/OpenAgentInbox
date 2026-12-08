@@ -1,7 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import {
   aiProviderConfigs, createDbClient, deliveryEvents, domains, drafts, encryptSecret, inboxAliases, inboxes,
-  inboxFilters, inboxMembers, member, platformSettings, providerConnections, runMigrations, scheduledMessages, setupState, user,
+  inboxFilters, inboxMembers, member, organization, platformSettings, providerConnections, runMigrations, scheduledMessages, setupState, user,
 } from "@openagentinbox/db";
 import {
   ConflictError, ForbiddenError, NotFoundError, UnauthorizedError, ValidationError, type ActorContext,
@@ -152,6 +152,26 @@ describe("ConfigService", () => {
     await providers.remove(admin, alphaId, existing.id);
     expect((await setup.getSetup(admin)).steps.mail.status).toBe("skipped");
     await providers.remove(outsider, betaId, unrelated.id);
+  });
+
+  test("derives domain and inbox progress only from the initial workspace", async () => {
+    const organizationId = "setup-progress";
+    await db.insert(organization).values({ id: organizationId, name: "Setup progress", slug: "setup-progress" });
+    const setup = new ConfigService(db, authz, { initialOrganizationId: organizationId });
+    const progress = async () => {
+      const { domain, inbox } = (await setup.getSetup(admin)).steps;
+      return [domain.status, inbox.status];
+    };
+    expect(await progress()).toEqual(["pending", "pending"]);
+    await db.insert(domains).values({ id: "setup-domain", organizationId, name: "setup.example.org" });
+    await db.insert(inboxes).values({
+      id: "setup-inbox", organizationId, domainId: "setup-domain", email: "mail@setup.example.org", active: false,
+    });
+    expect(await progress()).toEqual(["pending", "pending"]);
+    await db.update(domains).set({ status: "verified" }).where(eq(domains.id, "setup-domain"));
+    expect(await progress()).toEqual(["completed", "pending"]);
+    await db.update(inboxes).set({ active: true }).where(eq(inboxes.id, "setup-inbox"));
+    expect(await progress()).toEqual(["completed", "completed"]);
   });
 
   test("tests unsaved settings with pinned addresses and keeps network errors private", async () => {

@@ -14,6 +14,7 @@ export * from "./cloudflare-setup";
 export * from "./aws-setup";
 export * from "./dns-hosts";
 export * from "./resend-domains";
+export * from "./resend-webhooks";
 
 export function createInboundProvider(driver: ProviderDriver, fields: ProviderFields, options?: SesOptions): InboundProvider {
   switch (driver) {

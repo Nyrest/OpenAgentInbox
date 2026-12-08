@@ -1,13 +1,14 @@
 import { isIP } from "node:net";
 import {
   AwsSetupClient, AwsSetupError, CloudflareSetupClient, cloudflareTokenTemplateUrl,
-  generateCloudflareEmailWorker, ProviderError, sesSetupPolicy, validateAwsCredentials,
+  generateCloudflareEmailWorker, sesSetupPolicy, validateAwsCredentials,
   type AwsCredentials, type ProviderFetch,
 } from "@openagentinbox/providers";
-import { AppError, NotFoundError, ValidationError, type ActorContext } from "@openagentinbox/shared";
+import { NotFoundError, ValidationError, type ActorContext } from "@openagentinbox/shared";
 import { z } from "zod";
 import type { AuthzService } from "./authz";
 import { providerWebhookUrl, type ProviderService } from "./provider-service";
+import { connectionSecrets, vendorMessage } from "./vendor-message";
 
 const managers = ["owner", "admin"] as const;
 const connection = z.strictObject({ connectionId: z.string().min(1).max(128) });
@@ -50,11 +51,6 @@ export function publicOriginProblem(origin: string): "notHttps" | "notPublic" | 
   return url.protocol === "https:" ? null : "notHttps";
 }
 
-function vendorMessage(error: unknown): string {
-  if (error instanceof AppError || error instanceof ProviderError) return error.message;
-  return "Something went wrong while talking to the provider";
-}
-
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
   const result = schema.safeParse(input);
   if (!result.success) throw new ValidationError("Some setup details are missing or invalid");
@@ -88,43 +84,50 @@ export class ProviderSetupService {
       await client.uploadWorker(accountId, workerName, generateCloudflareEmailWorker({ endpoint }), webhookSecret);
       return { connectionId, status: "completed" as const, steps: [{ id: "worker", status: "done" }] satisfies SetupStepResult[] };
     } catch (error) {
-      return { connectionId, status: "partial" as const, steps: [{ id: "worker", status: "failed", message: vendorMessage(error) }] satisfies SetupStepResult[] };
+      return { connectionId, status: "partial" as const, steps: [{ id: "worker", status: "failed", message: vendorMessage(error, [apiToken, webhookSecret]) }] satisfies SetupStepResult[] };
     }
   }
 
-  async awsInspect(actor: ActorContext, organizationId: string, input: unknown) {
+  async awsInspect(actor: ActorContext, organizationId: string, input: unknown, createClient?: ProviderSetupOptions["createAwsClient"]) {
     const { connectionId } = parse(connection, input);
     const provider = await this.providers.readStoredFields(actor, organizationId, connectionId);
     if (provider.driver !== "ses") throw new NotFoundError();
     let client: AwsSetupClient;
     try {
-      client = this.awsClient(provider.fields);
+      client = this.awsClient(provider.fields, createClient);
     } catch {
       return { ok: false as const, problem: "invalidKeys" as const };
     }
     try {
       return { ok: true as const, ...await client.account(), receivingSupported: client.receivingSupported };
     } catch (error) {
-      if (error instanceof AwsSetupError && error.isPermissionError) return { ok: false as const, problem: "accessDenied" as const };
-      return { ok: false as const, problem: "vendor" as const, message: vendorMessage(error) };
+      if (error instanceof AwsSetupError) {
+        if (error.status === 401 || ["UnrecognizedClientException", "InvalidClientTokenId", "SignatureDoesNotMatch",
+          "InvalidAccessKeyId", "ExpiredToken", "ExpiredTokenException", "InvalidSignatureException"].includes(error.code ?? "")) {
+          return { ok: false as const, problem: "invalidKeys" as const };
+        }
+        if (error.isPermissionError) return { ok: false as const, problem: "accessDenied" as const };
+      }
+      return { ok: false as const, problem: "vendor" as const, message: vendorMessage(error, connectionSecrets("ses", provider.fields)) };
     } finally {
       client.close();
     }
   }
 
-  async awsConnect(actor: ActorContext, organizationId: string, input: unknown) {
+  async awsConnect(actor: ActorContext, organizationId: string, input: unknown, createClient?: ProviderSetupOptions["createAwsClient"]) {
     const { connectionId, sending, receiving } = parse(awsSetup, input);
     const provider = await this.providers.readStoredFields(actor, organizationId, connectionId);
     if (provider.driver !== "ses") throw new NotFoundError();
     const endpoint = providerWebhookUrl(await this.requirePublicOrigin(), connectionId);
-    const client = this.awsClient(provider.fields);
+    const client = this.awsClient(provider.fields, createClient);
     const steps: SetupStepResult[] = [];
+    const secrets = connectionSecrets("ses", provider.fields);
     const subscribe = async (topic: string) => {
       try {
         await client.subscribe(topic, endpoint);
         steps.push({ id: "subscription", status: "done" });
       } catch (error) {
-        steps.push({ id: "subscription", status: "failed", message: vendorMessage(error) });
+        steps.push({ id: "subscription", status: "failed", message: vendorMessage(error, secrets) });
       }
     };
     try {
@@ -137,7 +140,7 @@ export class ProviderSetupService {
           steps.push({ id: "events", status: "done" });
           await subscribe(topicArn);
         } catch (error) {
-          steps.push({ id: "events", status: "failed", message: vendorMessage(error) });
+          steps.push({ id: "events", status: "failed", message: vendorMessage(error, secrets) });
         }
       }
       if (receiving) {
@@ -149,7 +152,7 @@ export class ProviderSetupService {
           steps.push({ id: "storage", status: "done" });
           await subscribe(topicArn);
         } catch (error) {
-          steps.push({ id: "storage", status: "failed", message: vendorMessage(error) });
+          steps.push({ id: "storage", status: "failed", message: vendorMessage(error, secrets) });
         }
       }
     } finally {
@@ -158,9 +161,9 @@ export class ProviderSetupService {
     return { connectionId, status: steps.some((step) => step.status === "failed") ? "partial" as const : "completed" as const, steps };
   }
 
-  private awsClient(fields: Record<string, string>) {
+  private awsClient(fields: Record<string, string>, createClient = this.options.createAwsClient) {
     const credentials = validateAwsCredentials({ ...fields, region: fields.region ?? "" });
-    return this.options.createAwsClient?.(credentials) ?? new AwsSetupClient(credentials);
+    return createClient?.(credentials) ?? new AwsSetupClient(credentials);
   }
 
   private async requirePublicOrigin(): Promise<string> {

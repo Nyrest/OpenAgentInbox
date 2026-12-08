@@ -89,10 +89,15 @@ export function NotificationMenu() {
         else notify(t('invitation.unavailable'), 'error')
       } else {
         if (item.organizationId) setOrganizationId(item.organizationId)
-        await navigate({
-          to: '/inbox',
-          search: { view: 'sent', inboxId: item.data.inboxId, messageId: item.data.messageId },
-        })
+        if (item.kind === 'domain.ready') {
+          void queryClient.invalidateQueries({ queryKey: ['domain-summaries'] })
+          await navigate({ to: '/domains' })
+        } else {
+          await navigate({
+            to: '/inbox',
+            search: { view: 'sent', inboxId: item.data.inboxId, messageId: item.data.messageId },
+          })
+        }
       }
     } catch {
       notify(t('common.unexpectedError'), 'error')
@@ -139,16 +144,20 @@ export function NotificationMenu() {
       ) : items.map((item) => {
         const title = item.kind === 'organization.invitation'
           ? t('notifications.invitation.title', { inviter: item.data.inviterName, organization: item.data.organizationName })
-          : t('notifications.deliveryFailed.title')
+          : item.kind === 'domain.ready'
+            ? t('notifications.domainReady.title', { domain: item.data.domainName })
+            : t('notifications.deliveryFailed.title')
         const body = item.kind === 'organization.invitation'
           ? t('notifications.invitation.body', { role: t(`settings.roles.${item.data.role}`) })
-          : t('notifications.deliveryFailed.body', { recipient: item.data.recipient ?? t('common.unknown'), subject: item.data.subject })
+          : item.kind === 'message.delivery_failed'
+            ? t('notifications.deliveryFailed.body', { recipient: item.data.recipient ?? t('common.unknown'), subject: item.data.subject })
+            : null
         const content = (
           <>
             <span aria-hidden="true" className={cn('mt-1.5 size-2 shrink-0 rounded-full', !item.readAt && 'bg-primary')} />
             <span className="min-w-0 flex-1 space-y-0.5">
               <span className="block break-words text-sm font-medium">{title}</span>
-              <span className="block truncate text-xs text-muted-foreground">{body}</span>
+              {body && <span className="block truncate text-xs text-muted-foreground">{body}</span>}
               <time className="block text-xs text-muted-foreground" dateTime={item.createdAt.toISOString()}>
                 {relativeTime(item.createdAt, locale)}
               </time>

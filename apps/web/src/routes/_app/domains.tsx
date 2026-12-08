@@ -5,9 +5,11 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ProviderMark, StatusPulse, TintedIcon } from '@/components/brand-icons'
 import { DomainSetupDialog } from '@/components/domain-setup'
+import { MailOnboardingFlow } from '@/components/mail-onboarding'
 import { EmptyState, PageHeader } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useToast } from '@/components/ui/toast'
 import { useWorkspace } from '@/lib/workspace'
@@ -43,6 +45,11 @@ function DomainsPage() {
     void queryClient.invalidateQueries({ queryKey: ['domain-summaries', organizationId] })
     void queryClient.invalidateQueries({ queryKey: ['domains', organizationId] })
     void queryClient.invalidateQueries({ queryKey: ['providers', organizationId] })
+  }
+
+  function closeAdd() {
+    setDialog({ open: false, domainId: null })
+    refresh()
   }
 
   async function remove(domain: DomainSummary) {
@@ -83,12 +90,35 @@ function DomainsPage() {
         </div>
       )}
 
-      <DomainSetupDialog
-        open={dialog.open}
-        domainId={dialog.domainId}
-        onOpenChange={(open) => setDialog((current) => ({ ...current, open }))}
-        onChanged={refresh}
-      />
+      {organizationId && (
+        dialog.domainId ? (
+          <DomainSetupDialog
+            key={`${organizationId}-${dialog.domainId}`}
+            open={dialog.open}
+            domainId={dialog.domainId}
+            onOpenChange={(open) => setDialog((current) => ({ ...current, open }))}
+            onChanged={refresh}
+          />
+        ) : (
+          <Dialog open={dialog.open} onOpenChange={(open) => { if (!open) closeAdd() }}>
+            <DialogContent padded={false} className="max-w-3xl">
+              <DialogHeader className="border-b border-border/70 px-6 py-4">
+                <DialogTitle>{t('domains.addDomain')}</DialogTitle>
+                <DialogDescription>{t('domains.subtitle')}</DialogDescription>
+              </DialogHeader>
+              {dialog.open && (
+                <MailOnboardingFlow
+                  key={organizationId}
+                  organizationId={organizationId}
+                  variant="dialog"
+                  onFinished={closeAdd}
+                  onCancel={closeAdd}
+                />
+              )}
+            </DialogContent>
+          </Dialog>
+        )
+      )}
     </div>
   )
 }

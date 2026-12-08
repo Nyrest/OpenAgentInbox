@@ -9,7 +9,7 @@ import {
 } from "@aws-sdk/client-ses";
 import {
   CreateConfigurationSetCommand, CreateConfigurationSetEventDestinationCommand, CreateEmailIdentityCommand, GetAccountCommand,
-  GetEmailIdentityCommand, SESv2Client, UpdateConfigurationSetEventDestinationCommand,
+  GetEmailIdentityCommand, PutEmailIdentityMailFromAttributesCommand, SESv2Client, UpdateConfigurationSetEventDestinationCommand,
 } from "@aws-sdk/client-sesv2";
 import { CreateTopicCommand, SetTopicAttributesCommand, SNSClient, SubscribeCommand } from "@aws-sdk/client-sns";
 import { ValidationError } from "@openagentinbox/shared";
@@ -29,7 +29,7 @@ export const sesSetupPolicy = {
     Sid: "OpenAgentInbox",
     Effect: "Allow",
     Action: [
-      "ses:GetAccount", "ses:GetEmailIdentity", "ses:CreateEmailIdentity",
+      "ses:GetAccount", "ses:GetEmailIdentity", "ses:CreateEmailIdentity", "ses:PutEmailIdentityMailFromAttributes",
       "ses:SendEmail", "ses:SendRawEmail",
       "ses:CreateConfigurationSet", "ses:CreateConfigurationSetEventDestination", "ses:UpdateConfigurationSetEventDestination",
       "ses:DescribeActiveReceiptRuleSet", "ses:CreateReceiptRuleSet", "ses:SetActiveReceiptRuleSet",
@@ -46,6 +46,7 @@ export type AwsCredentials = { region: string; accessKeyId: string; secretAccess
 type Sender = { send(command: unknown, options?: { abortSignal?: AbortSignal }): Promise<unknown> };
 export type AwsSetupClients = { sesv2: Sender; ses: Sender; sns: Sender; s3: Sender; destroy?: () => void };
 export type DnsRecordHint = { type: "CNAME" | "MX"; name: string; value: string; priority?: number };
+type MailFromStatus = "PENDING" | "SUCCESS" | "FAILED" | "TEMPORARY_FAILURE";
 
 export class AwsSetupError extends ProviderError {
   constructor(message: string, readonly code: string | undefined, readonly status: number | undefined) {
@@ -91,6 +92,14 @@ export function sesInboundMxRecord(region: string, domain: string): DnsRecordHin
   return { type: "MX", name: normalizedDomain(domain), value: `inbound-smtp.${region}.amazonaws.com`, priority: 10 };
 }
 
+export function sesMailFromRecords(region: string, mailFromDomain: string) {
+  const name = normalizedDomain(mailFromDomain);
+  return [
+    { type: "MX" as const, name, value: `feedback-smtp.${region}.amazonses.com`, priority: 10 },
+    { type: "TXT" as const, name, value: "v=spf1 include:amazonses.com ~all" },
+  ];
+}
+
 export class AwsSetupClient {
   readonly region: string;
 
@@ -112,9 +121,17 @@ export class AwsSetupClient {
   }
 
   /** Adds the domain to SES if needed and returns its verification state and DKIM records. */
-  async domainIdentity(domainInput: string, create: boolean): Promise<{ domain: string; verified: boolean; status: string | null; records: DnsRecordHint[] }> {
+  async domainIdentity(domainInput: string, create: boolean): Promise<{
+    domain: string; verified: boolean; status: string | null; records: DnsRecordHint[];
+    mailFrom: { domain: string | null; status: MailFromStatus | null };
+  }> {
     const domain = normalizedDomain(domainInput);
-    type Identity = { VerificationStatus?: string; VerifiedForSendingStatus?: boolean; DkimAttributes?: { Tokens?: string[]; SigningHostedZone?: string } };
+    type Identity = {
+      VerificationStatus?: string;
+      VerifiedForSendingStatus?: boolean;
+      DkimAttributes?: { Tokens?: string[]; SigningHostedZone?: string };
+      MailFromAttributes?: { MailFromDomain?: string; MailFromDomainStatus?: string };
+    };
     let identity: Identity | null = null;
     try {
       identity = await this.send<Identity>(this.clients.sesv2, new GetEmailIdentityCommand({ EmailIdentity: domain }));
@@ -130,7 +147,26 @@ export class AwsSetupClient {
       type: "CNAME" as const, name: `${token}._domainkey.${domain}`, value: `${token}.${zone}`,
     }));
     const verified = identity.VerificationStatus === "SUCCESS" || identity.VerifiedForSendingStatus === true;
-    return { domain, verified, status: identity.VerificationStatus ?? null, records };
+    const mailFromStatus = identity.MailFromAttributes?.MailFromDomainStatus;
+    return {
+      domain, verified, status: identity.VerificationStatus ?? null, records,
+      mailFrom: {
+        domain: identity.MailFromAttributes?.MailFromDomain ?? null,
+        status: mailFromStatus === "PENDING" || mailFromStatus === "SUCCESS" || mailFromStatus === "FAILED"
+          || mailFromStatus === "TEMPORARY_FAILURE" ? mailFromStatus : null,
+      },
+    };
+  }
+
+  async ensureMailFrom(domain: string, mailFromDomain: string): Promise<void> {
+    const wanted = normalizedDomain(mailFromDomain);
+    const identity = await this.domainIdentity(domain, false);
+    if (identity.mailFrom.domain?.toLowerCase().replace(/\.$/, "") === wanted) return;
+    await this.send(this.clients.sesv2, new PutEmailIdentityMailFromAttributesCommand({
+      EmailIdentity: identity.domain,
+      MailFromDomain: wanted,
+      BehaviorOnMxFailure: "USE_DEFAULT_VALUE",
+    }));
   }
 
   /** Creates the configuration set and SNS topic used for delivery, bounce, and complaint tracking. */
@@ -302,7 +338,7 @@ export class AwsSetupClient {
       if (error instanceof AwsSetupError) throw error;
       const details = error as { name?: string; Code?: string; message?: string; $metadata?: { httpStatusCode?: number } };
       const code = details.Code ?? details.name;
-      const message = typeof details.message === "string" && details.message ? details.message.slice(0, 300) : "AWS rejected the request";
+      const message = typeof details.message === "string" && details.message ? details.message : "AWS rejected the request";
       throw new AwsSetupError(message, code, details.$metadata?.httpStatusCode);
     }
   }

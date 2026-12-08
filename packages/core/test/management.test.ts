@@ -349,6 +349,12 @@ test("Cloudflare applies exactly the confirmed MX preview and rejects stale and 
   expect(preview.requiresConfirmation).toBe(true);
   expect(preview.confirmationToken).toBeTruthy();
   await expect(service.applyCloudflare(owner, "org-a", domain.id, proposed)).rejects.toBeInstanceOf(ConflictError);
+  const spf = [{ type: "TXT" as const, name: "@", content: "v=spf1 include:example.net ~all" }];
+  const spfPreview = await service.previewCloudflare(owner, "org-a", domain.id, spf);
+  expect(spfPreview.requiresConfirmation).toBe(true);
+  await expect(service.applyCloudflare(owner, "org-a", domain.id, spf)).rejects.toBeInstanceOf(ConflictError);
+  await expect(service.applyCloudflare(owner, "org-a", domain.id, spf, preview.confirmationToken, preview.expiresAt))
+    .rejects.toBeInstanceOf(ConflictError);
   currentMx = "changed.example.com";
   await expect(service.applyCloudflare(owner, "org-a", domain.id, proposed, preview.confirmationToken, preview.expiresAt))
     .rejects.toBeInstanceOf(ConflictError);

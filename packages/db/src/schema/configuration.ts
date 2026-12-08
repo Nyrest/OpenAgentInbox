@@ -51,6 +51,7 @@ export const domains = pgTable("domains", {
   /** Encrypted DNS API credentials the user connected for one-click record setup. Never returned to clients. */
   dnsCredentials: jsonb("dns_credentials").$type<{ encrypted: string }>(),
   lastVerifiedAt: time("last_verified_at"),
+  setupCheckedAt: time("setup_checked_at"),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, (table) => [

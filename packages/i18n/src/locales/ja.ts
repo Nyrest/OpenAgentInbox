@@ -1,6 +1,116 @@
 import type { TranslationCatalog } from "./en";
 
 export const ja: TranslationCatalog = {
+  onboarding: {
+    steps: {
+      domain: "ドメイン",
+      plan: "構成",
+      connect: "接続",
+      dns: "DNS",
+      test: "テスト"
+    },
+    domain: {
+      title: "どのドメインをエージェントに使いますか？"
+    },
+    plan: {
+      found: "確認できた内容",
+      dnsHost: "DNS は {{host}} で管理されています",
+      unknownDnsHost: "DNS の管理元を特定できませんでした",
+      mailHost: "メールは現在 {{host}} に届いています",
+      noMailHost: "このドメインではまだメールを受信していません",
+      addressChoice: "使用するアドレス",
+      useAddress: "{{domain}} を使う",
+      subdomainHint: "現在のメールボックスはそのまま使えます。エージェントには agent@{{sub}} のようなアドレスが割り当てられます。",
+      prefix: "サブドメイン名",
+      invalidPrefix: "1〜40 文字の小文字英数字とハイフンで入力してください。",
+      movesMail: "受信先を移行",
+      apexHint: "このドメイン宛ての新しいメールはすべてここに届きます。現在のメールボックスには届かなくなります。",
+      services: "メールサービス",
+      receiving: "受信に使うサービス",
+      sending: "送信に使うサービス",
+      noReceive: "受信しない",
+      noSend: "送信しない",
+      cloudflareDns: "このドメインの DNS が Cloudflare で管理されている場合に利用できます。",
+      reuse: "接続済みのアカウント {{name}} をそのまま使います。"
+    },
+    connect: {
+      title: "{{provider}} を接続",
+      reusedAll: "接続済みのアカウントをそのまま使えます。",
+      action: "接続する",
+      connected: "接続済み",
+      connecting: "{{provider}} に接続して設定しています…",
+      cloudflareInstructions: "以下の権限を付けた API トークンを作成してください。「手動で追加」と表示された権限は Cloudflare の画面で手動追加してください。",
+      resendInstructions: "フルアクセス（Full access）の API キーを作成してください。",
+      openResendKeys: "Resend の API キーを開く",
+      sesInstructions: "以下のポリシーを付与した IAM ユーザーのアクセスキーを作成してください。",
+      pasteToken: "API トークンを貼り付け",
+      pasteKey: "API キーを貼り付け",
+      addManually: "手動で追加",
+      moreOptions: "その他のオプション",
+      optionalSessionToken: "セッショントークン（任意）",
+      invalidCredentials: "このキーでは接続できませんでした。すべてコピーできているか確認してください。",
+      missingPermissions: "このトークンには以下の権限が不足しています：",
+      editToken: "Cloudflare でトークンの権限を追加してから、もう一度お試しください。",
+      zoneNotFound: "このトークンでは {{domain}} を参照できません。トークンの対象にこのゾーンを含めてください。",
+      vendorError: "サービスへの接続に失敗しました。もう一度お試しください。",
+      stepFailed: "この手順を完了できませんでした。もう一度お試しください。",
+      instructionsUnavailable: "設定手順を読み込めませんでした。",
+      permissions: {
+        workersScripts: "Account · Workers Scripts: Edit",
+        zone: "Zone · Zone: Read",
+        zoneSettings: "Zone · Zone Settings: Edit",
+        dns: "Zone · DNS: Edit",
+        emailRoutingRules: "Zone · Email Routing Rules: Edit",
+        emailSending: "Zone · Email Sending: Edit"
+      }
+    },
+    dns: {
+      keepChecking: "このページは閉じてかまいません。確認を続け、ドメインの準備ができたら通知します。",
+      continueLater: "あとで続ける"
+    },
+    test: {
+      createInbox: "最初の受信箱を作成",
+      defaultLocalPart: "agent",
+      defaultDisplayName: "エージェント",
+      domainSuffix: "@{{domain}}",
+      openInbox: "受信箱を開く",
+      recipient: "テストメールの宛先",
+      send: "テストメールを送信",
+      sent: "送信",
+      received: "受信",
+      accepted: "{{provider}} が受付済み",
+      waiting: "待機中",
+      waitingForMail: "到着待ち…",
+      arrived: "受信済み（{{relativeTime}}）",
+      notReceived: "まだ届いていません",
+      dnsDelay: "DNS の反映に時間がかかっている場合があります。数分後にもう一度お試しください。",
+      receiveOnly: "お使いのメールボックスから {{address}} 宛てにメールを送ってください。届き次第ここに表示されます。",
+      statusUnavailable: "テストの状況を確認できませんでした。"
+    },
+    domainReady: "{{domain}} の準備が整いました",
+    addAnotherDomain: "別のドメインを追加"
+  },
+  dnsTable: {
+    downloadZoneFile: "ゾーンファイルを保存",
+    status: "ステータス",
+    group: {
+      verification: "認証",
+      sending: "送信",
+      receiving: "受信"
+    },
+    help: {
+      verification: "このドメインの所有権を証明します。",
+      sending: "送信したメールが受信側のメールボックスで信頼されるようにします。",
+      receiving: "このドメイン宛てのメールを OpenAgentInbox にルーティングします。"
+    },
+    priority: "優先度 {{n}}",
+    current: "現在の値：{{values}}",
+    state: {
+      ok: "確認済み",
+      missing: "待機中",
+      update: "要更新"
+    }
+  },
   app: {
     name: "Open Agent Inbox",
     tagline: "人と AI エージェントのためのプログラマブルなメール受信箱",
@@ -123,6 +233,7 @@ export const ja: TranslationCatalog = {
     resetPasswordBody: "このリンクをユーザーに送ってください。リンクは 1 回限り有効で、1 時間後に期限切れになります。",
   },
   notifications: {
+    domainReady: { title: "{{domain}} のメール設定が完了しました" },
     title: "通知",
     markAllRead: "すべて既読にする",
     empty: "新しい通知はありません。",
@@ -488,8 +599,6 @@ export const ja: TranslationCatalog = {
       records: "DNS レコード",
     },
     name: {
-      title: "どのドメインを使いますか？",
-      label: "ドメイン",
       placeholder: "example.com",
       hint: "@ の後ろの部分です。アドレスが hello@example.com なら example.com と入力します。",
     },
@@ -520,22 +629,7 @@ export const ja: TranslationCatalog = {
       openHost: "{{host}} を開く",
       manualTitle: "追加するレコード",
       manualTitleWithAutomation: "自分で追加する場合はこちら",
-      doneTitle: "設定済み",
-      purpose: {
-        ownership: "このドメインの所有を証明します",
-        receiving: "受信メールを {{provider}} に届けます",
-        signing: "メールに署名し、受信側からの信頼を高めます",
-        senderPolicy: "{{provider}} がこのドメインで送信できるようにします",
-        dmarc: "ドメインのなりすましを防ぎます",
-      },
       recommended: "推奨",
-      state: {
-        ok: "設定済み",
-        missing: "このレコードを追加してください",
-        update: "既存のレコードをこの値に変更してください",
-        replace: "ここにある他のメール用レコードを削除してから、これを追加してください",
-      },
-      currentValues: "現在の値：",
       fields: {
         type: "タイプ",
         host: "名前",
@@ -580,9 +674,12 @@ export const ja: TranslationCatalog = {
       delete: "削除",
       movesMail: "受信メールは {{host}} ではなく、ここに届くようになります。",
       confirm: "内容を理解しました。変更を適用します。",
+      vendorManaged: "Cloudflare が追加",
       apply: "変更を適用",
     },
     service: {
+      cloudflareSendingPermission: "Cloudflare の API トークンに Email Sending 権限を追加してから、もう一度確認してください。",
+      cloudflareAwaitingAddresses: "このドメインで受信トレイを作成すると、Cloudflare がそのアドレス宛てのメールを自動でここに届けます。",
       receiving: "受信",
       sending: "送信",
       ready: "準備完了",
@@ -607,6 +704,8 @@ export const ja: TranslationCatalog = {
     },
   },
   providers: {
+    advancedSettings: "詳細設定",
+    enterSettingsManually: "手動で設定を入力",
     title: "メールプロバイダー",
     subtitle: "ドメインで使うメールサービスを接続します。",
     addProvider: "プロバイダーを追加",
@@ -726,10 +825,7 @@ export const ja: TranslationCatalog = {
     },
     cloudflare: {
       title: "Cloudflare を接続",
-      createTokenStep: "Cloudflare を開いてトークンを作成します。ほとんどの権限は入力済みです。",
       createTokenButton: "Cloudflare でトークンを作成",
-      addPermissionStep: "保存する前に「+ さらに追加」をクリックし、次の権限を 1 つ追加してください：",
-      sendingPermission: "Cloudflare から送信もしたい場合は、{{permission}} も追加してください。",
       routingTitle: "どのアドレスを受信しますか？",
       routingAll: "すべてのアドレス",
       routingAddresses: "自分の受信箱のみ",
@@ -739,17 +835,11 @@ export const ja: TranslationCatalog = {
       catchAllBody: "現在、個別ルールのないアドレス宛てのメールは {{target}} に転送されています。今後は OpenAgentInbox に届くようになります。",
       confirmReplace: "内容を理解したうえで変更する",
       start: "Cloudflare を設定",
-      permissions: {
-        emailRoutingRules: "Zone · Email Routing Rules · Edit",
-        sending: "Account · Email Sending · Edit"
-      },
     },
     ses: {
       title: "Amazon SES を接続",
-      createKeyStep: "AWS コンソールで下の権限を持つ IAM ユーザーを作成し、そのユーザーのアクセスキーを作成します。",
       openIam: "AWS IAM を開く",
       policyToggle: "付与する権限を表示",
-      policyHint: "この JSON でポリシーを作成し、ユーザーにアタッチしてください。",
       invalidKeys: "アクセスキー ID とシークレットアクセスキー、使用している場合はセッショントークンを確認してください。",
       accessDenied: "AWS がこのキーを受け付けなかったか、ユーザーの権限が不足しています。キーを確認し、下の権限をアタッチしてください。",
       sandbox: "SES アカウントはサンドボックスにあります。AWS で本番アクセスが許可されるまでは、検証済みのアドレスにしか送信できません。",
@@ -984,7 +1074,7 @@ export const ja: TranslationCatalog = {
     resumeLater: "保存してアプリを開く",
     steps: {
       ai: {
-        title: "AI 検索（任意）",
+        title: "AI 検索",
       },
       embedding: {
         title: "AI 埋め込みモデル（任意）",
@@ -994,10 +1084,7 @@ export const ja: TranslationCatalog = {
         title: "AI リランカー（任意）",
         description: "拡張検索の結果順位をさらに精緻化します。",
       },
-      mail: {
-        title: "メールサービス",
-        description: "メールの送受信に使うプロバイダーを選びます。"
-      },
+      email: { title: "メール" },
     },
     guide: {
       title: "セットアップ手順ガイド",

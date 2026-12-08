@@ -1,3 +1,4 @@
+import type { DomainSetupView, ServiceLink } from '@openagentinbox/core'
 import { formatTime } from '@openagentinbox/i18n'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
@@ -6,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   CircleDashed,
+  Download,
   ExternalLink,
   Globe,
   KeyRound,
@@ -19,7 +21,7 @@ import {
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ProviderBrandIcon } from '@/components/brand-icons'
-import { CopyButton } from '@/components/copy-button'
+import { DnsRecordsTable } from '@/components/dns-records-table'
 import {
   errorText,
   NumberedStep,
@@ -28,6 +30,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { CardContent, CardFooter } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
@@ -48,16 +51,14 @@ import {
   autoConfigureDomain,
   checkDomainSetup,
   connectDomainCloudflare,
-  createDomain,
   disconnectDomainDns,
+  exportDomainZoneFile,
   getDomain,
   linkDomainServices,
   updateDomain,
 } from '@/server/domains.functions'
 
-export type DomainSetupView = Awaited<ReturnType<typeof checkDomainSetup>>
-type SetupRecord = DomainSetupView['records'][number]
-type ServiceLink = NonNullable<DomainSetupView['services']['receiving']>
+export type { DomainSetupView }
 type Connection = DomainSetupView['connections'][number]
 type AutoResult = Awaited<ReturnType<typeof autoConfigureDomain>>
 type Review = Extract<AutoResult, { status: 'needsConfirmation' }>
@@ -73,58 +74,40 @@ function useDriverName() {
 // Dialog
 // ---------------------------------------------------------------------------
 
-/** Adds a domain (domainId null) or continues setting one up, step by step. */
+/** Continues setup for a domain already in the workspace. */
 export function DomainSetupDialog({
   open, onOpenChange, domainId, onChanged,
-}: { open: boolean; onOpenChange: (open: boolean) => void; domainId: string | null; onChanged: () => void }) {
+}: { open: boolean; onOpenChange: (open: boolean) => void; domainId: string; onChanged: () => void }) {
   const { t } = useTranslation()
   const { organizationId } = useWorkspace()
-  const [step, setStep] = useState(0)
-  const [currentId, setCurrentId] = useState<string | null>(domainId)
+  const [step, setStep] = useState(2)
   const [view, setView] = useState<DomainSetupView | null>(null)
-  const [name, setName] = useState('')
   const [checkedAt, setCheckedAt] = useState<Date | null>(null)
 
+  function updateView(data: DomainSetupView) {
+    setView(data)
+    setCheckedAt(new Date())
+    onChanged()
+  }
+
   const check = useMutation({
-    mutationFn: ({ id, routing }: { id: string; routing?: RoutingChoice }) =>
-      checkDomainSetup({ data: { organizationId: organizationId!, domainId: id, routing } }),
-    onSuccess: (data) => {
-      setView(data)
-      setCheckedAt(new Date())
-      onChanged()
-    },
+    mutationFn: (routing?: RoutingChoice) =>
+      checkDomainSetup({ data: { organizationId: organizationId!, domainId, routing } }),
+    onSuccess: updateView,
   })
 
   useEffect(() => {
-    if (!open) return
-    setCurrentId(domainId)
+    if (!open || !organizationId) return
     setView(null)
-    setName('')
     setCheckedAt(null)
-    create.reset()
     check.reset()
-    if (domainId) {
-      setStep(2)
-      check.mutate({ id: domainId }, {
-        onSuccess: (data) => setStep(data.services.receiving || data.services.sending ? 2 : 1),
-      })
-    } else {
-      setStep(0)
-    }
+    setStep(2)
+    check.mutate(undefined, { onSuccess: (data) => setStep(data.services.receiving || data.services.sending ? 2 : 1) })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, domainId])
-
-  const create = useMutation({
-    mutationFn: (value: string) => createDomain({ data: { organizationId: organizationId!, domain: { name: value.trim() } } }),
-    onSuccess: (created) => {
-      setCurrentId(created.id)
-      onChanged()
-      check.mutate({ id: created.id }, { onSuccess: () => setStep(1) })
-    },
-  })
+  }, [open, organizationId, domainId])
 
   const labels = [t('domains.steps.domain'), t('domains.steps.services'), t('domains.steps.records')]
-  const title = view?.domain.name ?? (domainId ? t('common.loading') : t('domains.addDomain'))
+  const title = view?.domain.name ?? t('common.loading')
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -138,18 +121,7 @@ export function DomainSetupDialog({
           <Stepper labels={labels} current={step} />
         </DialogHeader>
 
-        {step === 0 && (
-          <NameStep
-            value={name}
-            onChange={setName}
-            busy={create.isPending || check.isPending}
-            error={create.isError ? errorText(create.error, t('common.unexpectedError')) : null}
-            onSubmit={() => create.mutate(name)}
-            onCancel={() => onOpenChange(false)}
-          />
-        )}
-
-        {step > 0 && !view && (
+        {!view && (
           <DialogBody>
             {check.isError ? (
               <Alert variant="destructive">
@@ -168,19 +140,17 @@ export function DomainSetupDialog({
         {step === 1 && view && (
           <ServicesStep
             view={view}
-            onSaved={(next) => { setView(next); setCheckedAt(new Date()); onChanged(); setStep(2) }}
-            onRefresh={(routing) => currentId && check.mutate({ id: currentId, routing })}
-            onBack={domainId ? undefined : () => setStep(0)}
+            onSaved={(next) => { updateView(next); setStep(2) }}
+            onRefresh={(routing) => check.mutate(routing)}
           />
         )}
 
-        {step === 2 && view && currentId && (
+        {step === 2 && view && organizationId && (
           <RecordsStep
+            organizationId={organizationId}
             view={view}
-            onView={(next) => { setView(next); setCheckedAt(new Date()); onChanged() }}
-            checking={check.isPending}
+            onView={updateView}
             checkedAt={checkedAt}
-            onCheck={(routing) => check.mutate({ id: currentId, routing })}
             onChangeServices={() => setStep(1)}
             onClose={() => onOpenChange(false)}
           />
@@ -190,56 +160,8 @@ export function DomainSetupDialog({
   )
 }
 
-// ---------------------------------------------------------------------------
-// Step 1: domain name
-// ---------------------------------------------------------------------------
-
-function NameStep({
-  value, onChange, busy, error, onSubmit, onCancel,
-}: { value: string; onChange: (value: string) => void; busy: boolean; error: string | null; onSubmit: () => void; onCancel: () => void }) {
-  const { t } = useTranslation()
-  const cleaned = value.trim().replace(/^https?:\/\//i, '').replace(/^.*@/, '').replace(/\/.*$/, '')
-  return (
-    <form
-      onSubmit={(event: FormEvent) => {
-        event.preventDefault()
-        if (cleaned !== value) onChange(cleaned)
-        onSubmit()
-      }}
-    >
-      <DialogBody className="space-y-4">
-        <p className="text-sm font-semibold">{t('domains.name.title')}</p>
-        <div className="space-y-1.5">
-          <Label htmlFor="domain-name">{t('domains.name.label')}</Label>
-          <Input
-            id="domain-name"
-            className="font-mono"
-            value={value}
-            onChange={(event) => onChange(event.target.value)}
-            placeholder={t('domains.name.placeholder')}
-            autoFocus
-            autoComplete="off"
-            spellCheck={false}
-            inputMode="url"
-          />
-          <p className="text-xs text-muted-foreground leading-relaxed">{t('domains.name.hint')}</p>
-        </div>
-        {error && (
-          <Alert variant="destructive">
-            <XCircle />
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
-      </DialogBody>
-      <DialogFooter className="border-t border-border/70 bg-muted/30 px-6 py-3.5">
-        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>{t('common.cancel')}</Button>
-        <Button type="submit" size="sm" disabled={busy || cleaned.length < 3}>
-          {busy && <Loader2 className="size-3.5 animate-spin" />}
-          <span>{t('common.continue')}</span>
-        </Button>
-      </DialogFooter>
-    </form>
-  )
+export function cleanDomainName(value: string) {
+  return value.trim().replace(/^https?:\/\//i, '').replace(/[/?#].*$/, '').replace(/^.*@/, '').toLowerCase()
 }
 
 // ---------------------------------------------------------------------------
@@ -247,8 +169,8 @@ function NameStep({
 // ---------------------------------------------------------------------------
 
 function ServicesStep({
-  view, onSaved, onRefresh, onBack,
-}: { view: DomainSetupView; onSaved: (view: DomainSetupView) => void; onRefresh: (routing?: RoutingChoice) => void; onBack?: () => void }) {
+  view, onSaved, onRefresh,
+}: { view: DomainSetupView; onSaved: (view: DomainSetupView) => void; onRefresh: (routing?: RoutingChoice) => void }) {
   const { t } = useTranslation()
   const { organizationId } = useWorkspace()
   const [receiving, setReceiving] = useState(view.domain.receiveProviderId)
@@ -315,8 +237,7 @@ function ServicesStep({
           </Alert>
         )}
       </DialogBody>
-      <DialogFooter className="border-t border-border/70 bg-muted/30 px-6 py-3.5 sm:justify-between">
-        {onBack ? <Button variant="ghost" size="sm" onClick={onBack}>{t('common.back')}</Button> : <span />}
+      <DialogFooter className="border-t border-border/70 bg-muted/30 px-6 py-3.5">
         <Button size="sm" onClick={() => save.mutate()} disabled={save.isPending}>
           {save.isPending && <Loader2 className="size-3.5 animate-spin" />}
           <span>{t('common.continue')}</span>
@@ -392,138 +313,167 @@ export function ServiceChoice({
 // Step 3: DNS records
 // ---------------------------------------------------------------------------
 
-function RecordsStep({
-  view, onView, checking, checkedAt, onCheck, onChangeServices, onClose,
+export function RecordsStep({
+  organizationId, view, onView, variant = 'dialog', checkedAt, onContinue, onChangeServices, onClose,
 }: {
+  organizationId: string
   view: DomainSetupView
   onView: (view: DomainSetupView) => void
-  checking: boolean
-  checkedAt: Date | null
-  onCheck: (routing?: RoutingChoice) => void
-  onChangeServices: () => void
+  variant?: 'page' | 'dialog'
+  checkedAt?: Date | null
+  onContinue?: () => void
+  onChangeServices?: () => void
   onClose: () => void
 }) {
   const { t } = useTranslation()
   const { locale, timezone } = usePreferences()
+  const domainId = view.domain.id
   const domain = view.domain.name
-  const pending = view.records.filter((record) => record.state !== 'ok')
-  const done = view.records.filter((record) => record.state === 'ok')
+  const pending = view.records.some((record) => record.state !== 'ok')
   const required = view.records.filter((record) => !record.optional)
   const requiredDone = required.filter((record) => record.state === 'ok').length
-  const [showDone, setShowDone] = useState(false)
+  const [lastCheck, setLastCheck] = useState(checkedAt ?? null)
   const automationReady = view.automation?.state === 'ready'
+  const sending = view.services.sending
+  const canContinue = view.ready || (view.services.receiving?.reason === 'cloudflareAwaitingAddresses'
+    && view.domain.status === 'verified' && requiredDone === required.length
+    && (!sending || sending.status === 'ready' || sending.status === 'info'))
+  const canAutomate = Boolean(view.automation) && (pending || view.services.receiving?.reason === 'cloudflareRoutingOff'
+    || (sending?.status === 'pending' && sending.reason === 'cloudflareManagesSending'))
+  const updateView = (next: DomainSetupView) => {
+    setLastCheck(new Date())
+    onView(next)
+  }
 
-  // Keep checking in the background while records are still on their way.
-  const onCheckRef = useRef(onCheck)
-  onCheckRef.current = onCheck
+  const { mutate: check, isPending: checking, error: checkError } = useMutation({
+    mutationFn: (routing?: RoutingChoice) => checkDomainSetup({ data: { organizationId, domainId, routing } }),
+    onSuccess: updateView,
+  })
+  const download = useMutation({
+    mutationFn: () => exportDomainZoneFile({ data: { organizationId, domainId } }),
+    onSuccess: ({ filename, content }) => {
+      const url = URL.createObjectURL(new Blob([content], { type: 'text/plain' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      document.body.append(link)
+      link.click()
+      link.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 0)
+    },
+  })
+
   useEffect(() => {
-    if (view.ready) return
-    const timer = setInterval(() => onCheckRef.current(), 30_000)
+    if (view.ready || checking) return
+    const timer = setInterval(() => check(undefined), 30_000)
     return () => clearInterval(timer)
-  }, [view.ready])
+  }, [check, checking, view.ready])
+
+  const onCheck = (routing?: RoutingChoice) => {
+    if (!checking) check(routing)
+  }
+  const Body = variant === 'page' ? CardContent : DialogBody
+  const Footer = variant === 'page' ? CardFooter : DialogFooter
+  const error = checkError ?? download.error
 
   return (
     <>
-      <DialogBody className="space-y-5">
+      <Body className="space-y-5">
         {view.ready ? (
           <div className="flex items-start gap-3 rounded-xl border border-success-border bg-success-soft p-4">
             <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-success" />
             <div className="min-w-0 space-y-2">
               <p className="text-sm font-semibold text-success-soft-foreground">{t('domains.records.readyTitle', { domain })}</p>
-              <p className="text-xs text-success-soft-foreground/90 leading-relaxed">{t('domains.records.readyHint')}</p>
-              <Button asChild size="sm">
-                <Link to="/inboxes">{t('domains.records.createInbox')}</Link>
-              </Button>
+              {!onContinue && (
+                <>
+                  <p className="text-xs text-success-soft-foreground/90 leading-relaxed">{t('domains.records.readyHint')}</p>
+                  <Button asChild size="sm">
+                    <Link to="/inboxes">{t('domains.records.createInbox')}</Link>
+                  </Button>
+                </>
+              )}
             </div>
           </div>
-        ) : required.length > 0 && (
+        ) : (
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium">{t('domains.records.progress', { done: requiredDone, total: required.length })}</span>
-            </div>
-            <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-              <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${(requiredDone / required.length) * 100}%` }} />
-            </div>
+            {required.length > 0 && (
+              <>
+                <p className="text-xs font-medium">{t('domains.records.progress', { done: requiredDone, total: required.length })}</p>
+                <div className="h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar"
+                  aria-label={t('domains.steps.records')} aria-valuenow={requiredDone} aria-valuemax={required.length}>
+                  <div className="h-full rounded-full bg-primary" style={{ width: `${(requiredDone / required.length) * 100}%` }} />
+                </div>
+              </>
+            )}
+            {onContinue && !canContinue && <p className="text-xs text-muted-foreground leading-relaxed">{t('onboarding.dns.keepChecking')}</p>}
           </div>
         )}
 
         <ServicesStatus view={view} onCheck={onCheck} />
 
-        {(pending.length > 0 || view.services.receiving?.reason === 'cloudflareRoutingOff') && <Automation view={view} onView={onView} />}
+        {canAutomate && <Automation organizationId={organizationId} view={view} onView={updateView} />}
 
-        {pending.length > 0 && (
+        {view.records.length > 0 && (
           <section className="space-y-3">
-            <div className="space-y-1">
-              <p className="text-sm font-semibold">
-                {automationReady ? t('domains.records.manualTitleWithAutomation') : t('domains.records.manualTitle')}
-              </p>
-              {!automationReady && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="text-xs text-muted-foreground leading-relaxed">
-                    {view.dnsHost
-                      ? t('domains.records.dnsHostKnown', { domain, host: view.dnsHost.name })
-                      : t('domains.records.dnsHostUnknown')}
-                  </p>
-                  {view.dnsHost?.url && (
-                    <Button asChild variant="outline" size="sm" className="h-7">
-                      <a href={view.dnsHost.url} target="_blank" rel="noreferrer">
-                        <span>{t('domains.records.openHost', { host: view.dnsHost.name })}</span>
-                        <ExternalLink className="size-3" />
-                      </a>
-                    </Button>
-                  )}
-                </div>
-              )}
-            </div>
-            <div className="space-y-2">
-              {pending.map((record) => <RecordCard key={record.id} record={record} domain={domain} />)}
-            </div>
-          </section>
-        )}
-
-        {done.length > 0 && (
-          <section className="space-y-2">
-            <button
-              type="button"
-              className="flex w-full items-center justify-between rounded-lg px-1 py-1 text-left text-sm font-semibold hover:text-primary cursor-pointer"
-              onClick={() => setShowDone((value) => !value)}
-              aria-expanded={showDone}
-            >
-              <span className="flex items-center gap-2">
-                <CheckCircle2 className="size-4 text-success" />
-                {t('domains.records.doneTitle')} · {done.length}
-              </span>
-              <ChevronDown className={cn('size-4 transition-transform', showDone && 'rotate-180')} />
-            </button>
-            {showDone && (
-              <div className="space-y-2">
-                {done.map((record) => <RecordCard key={record.id} record={record} domain={domain} />)}
+            {pending && (
+              <div className="space-y-1">
+                <p className="text-sm font-semibold">
+                  {automationReady ? t('domains.records.manualTitleWithAutomation') : t('domains.records.manualTitle')}
+                </p>
+                {!automationReady && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      {view.dnsHost
+                        ? t('domains.records.dnsHostKnown', { domain, host: view.dnsHost.name })
+                        : t('domains.records.dnsHostUnknown')}
+                    </p>
+                    {view.dnsHost?.url && (
+                      <Button asChild variant="outline" size="sm" className="h-7">
+                        <a href={view.dnsHost.url} target="_blank" rel="noreferrer">
+                          <span>{t('domains.records.openHost', { host: view.dnsHost.name })}</span>
+                          <ExternalLink className="size-3" />
+                        </a>
+                      </Button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
+            <DnsRecordsTable records={view.records} domain={domain} services={view.services} />
           </section>
         )}
 
-        <CustomRecords domainId={view.domain.id} domain={domain} />
+        <CustomRecords organizationId={organizationId} domainId={domainId} domain={domain} />
 
-        {!view.ready && <p className="text-2xs text-muted-foreground leading-relaxed">{t('domains.records.propagation')}</p>}
-      </DialogBody>
-      <DialogFooter className="border-t border-border/70 bg-muted/30 px-6 py-3.5 sm:justify-between">
+        {!view.ready && !onContinue && <p className="text-2xs text-muted-foreground leading-relaxed">{t('domains.records.propagation')}</p>}
+        {error && <Alert variant="destructive"><XCircle /><AlertDescription>{errorText(error, t('common.unexpectedError'))}</AlertDescription></Alert>}
+      </Body>
+      <Footer className="flex-wrap gap-2 border-t border-border/70 bg-muted/30 px-6 py-3.5 sm:justify-between">
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="ghost" size="sm" onClick={onChangeServices}>{t('domains.services.changeServices')}</Button>
-          {checkedAt && (
+          {onChangeServices && <Button variant="ghost" size="sm" onClick={onChangeServices}>{t('domains.services.changeServices')}</Button>}
+          {onContinue && <Button variant="ghost" size="sm" onClick={onClose}>{t('onboarding.dns.continueLater')}</Button>}
+          {lastCheck && (
             <span className="text-2xs text-muted-foreground">
-              {t('domains.records.lastChecked', { time: formatTime(checkedAt, locale, timezone) })}
+              {t('domains.records.lastChecked', { time: formatTime(lastCheck, locale, timezone) })}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => download.mutate()} disabled={download.isPending}>
+            {download.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
+            <span>{t('dnsTable.downloadZoneFile')}</span>
+          </Button>
           <Button variant="outline" size="sm" onClick={() => onCheck()} disabled={checking}>
-            <RefreshCw className={cn('size-3.5', checking && 'animate-spin')} />
+            {checking ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
             <span>{checking ? t('domains.records.checking') : t('domains.records.check')}</span>
           </Button>
-          <Button size="sm" onClick={onClose}>{t('common.close')}</Button>
+          {onContinue ? (
+            <Button size="sm" onClick={onContinue} disabled={!canContinue}>{t('common.continue')}</Button>
+          ) : (
+            <Button size="sm" onClick={onClose}>{t('common.close')}</Button>
+          )}
         </div>
-      </DialogFooter>
+      </Footer>
     </>
   )
 }
@@ -577,7 +527,7 @@ function ServiceRow({ service, domain, onCheck }: { service: ServiceLink; domain
             </div>
           </div>
         )}
-        {(service.reason === 'cloudflareManagesSending' || service.reason === 'cloudflareRoutingOff') && (
+        {(service.reason === 'cloudflareManagesSending' || service.reason === 'cloudflareSendingPermission' || service.reason === 'cloudflareRoutingOff') && (
           <Button asChild size="sm" variant="outline" className="h-7">
             <a href="https://dash.cloudflare.com/" target="_blank" rel="noreferrer">
               <span>{t('domains.service.openCloudflare')}</span>
@@ -600,9 +550,12 @@ function ServiceRow({ service, domain, onCheck }: { service: ServiceLink; domain
   )
 }
 
-function Automation({ view, onView }: { view: DomainSetupView; onView: (view: DomainSetupView) => void }) {
+function Automation({ organizationId, view, onView }: {
+  organizationId: string
+  view: DomainSetupView
+  onView: (view: DomainSetupView) => void
+}) {
   const { t } = useTranslation()
-  const { organizationId } = useWorkspace()
   const domain = view.domain.name
   const [notice, setNotice] = useState<{ tone: 'success' | 'warning'; text: string } | null>(null)
   const [review, setReview] = useState<Review | null>(null)
@@ -610,7 +563,7 @@ function Automation({ view, onView }: { view: DomainSetupView; onView: (view: Do
 
   const run = useMutation({
     mutationFn: (input: { confirmationToken?: string; expiresAt?: string }) =>
-      autoConfigureDomain({ data: { organizationId: organizationId!, domainId: view.domain.id, input } }),
+      autoConfigureDomain({ data: { organizationId, domainId: view.domain.id, input } }),
     onSuccess: (result) => {
       setReview(null)
       setConfirmed(false)
@@ -637,12 +590,12 @@ function Automation({ view, onView }: { view: DomainSetupView; onView: (view: Do
   })
 
   const disconnect = useMutation({
-    mutationFn: () => disconnectDomainDns({ data: { organizationId: organizationId!, domainId: view.domain.id } }),
+    mutationFn: () => disconnectDomainDns({ data: { organizationId, domainId: view.domain.id } }),
     onSuccess: onView,
   })
 
   if (!view.automation) return null
-  if (view.automation.state === 'needsToken') return <ConnectCloudflare view={view} onView={onView} />
+  if (view.automation.state === 'needsToken') return <ConnectCloudflare organizationId={organizationId} view={view} onView={onView} />
 
   if (review) {
     return (
@@ -668,7 +621,8 @@ function Automation({ view, onView }: { view: DomainSetupView; onView: (view: Do
                 <span className="min-w-0 font-mono break-all">
                   {record.type} {record.name}
                   {change.action === 'update' && <span className="text-muted-foreground line-through"> {change.before.content}</span>}
-                  {' → '}{record.priority !== undefined ? `${record.priority} ` : ''}{record.content}
+                  {' â†’ '}{record.priority !== undefined ? `${record.priority} ` : ''}{record.content}
+                  {change.vendorManaged && <Badge variant="outline" className="ms-2 font-sans">{t('domains.review.vendorManaged')}</Badge>}
                 </span>
               </li>
             )
@@ -678,6 +632,7 @@ function Automation({ view, onView }: { view: DomainSetupView; onView: (view: Do
           <Checkbox checked={confirmed} onCheckedChange={(value) => setConfirmed(value === true)} className="mt-0.5" />
           <span>{t('domains.review.confirm')}</span>
         </label>
+        {run.isError && <p role="alert" className="text-xs text-destructive">{errorText(run.error, t('common.unexpectedError'))}</p>}
         <div className="flex justify-end gap-2">
           <Button variant="ghost" size="sm" onClick={() => setReview(null)}>{t('common.cancel')}</Button>
           <Button
@@ -722,16 +677,19 @@ function Automation({ view, onView }: { view: DomainSetupView; onView: (view: Do
   )
 }
 
-function ConnectCloudflare({ view, onView }: { view: DomainSetupView; onView: (view: DomainSetupView) => void }) {
+function ConnectCloudflare({ organizationId, view, onView }: {
+  organizationId: string
+  view: DomainSetupView
+  onView: (view: DomainSetupView) => void
+}) {
   const { t } = useTranslation()
-  const { organizationId } = useWorkspace()
   const domain = view.domain.name
   const [token, setToken] = useState('')
   const [problem, setProblem] = useState<string | null>(null)
   const lastChecked = useRef('')
 
   const connect = useMutation({
-    mutationFn: (apiToken: string) => connectDomainCloudflare({ data: { organizationId: organizationId!, domainId: view.domain.id, input: { apiToken } } }),
+    mutationFn: (apiToken: string) => connectDomainCloudflare({ data: { organizationId, domainId: view.domain.id, input: { apiToken } } }),
     onSuccess: (result) => {
       if (result.ok) {
         setProblem(null)
@@ -798,61 +756,6 @@ function ConnectCloudflare({ view, onView }: { view: DomainSetupView; onView: (v
   )
 }
 
-function RecordCard({ record, domain }: { record: SetupRecord; domain: string }) {
-  const { t } = useTranslation()
-  const driverName = useDriverName()
-  const ok = record.state === 'ok'
-  const provider = record.provider ? driverName(record.provider) : ''
-  return (
-    <div className={cn('rounded-xl border p-3.5 space-y-2.5', ok ? 'border-border/70 bg-muted/20' : 'border-border/80 bg-card')}>
-      <div className="flex items-start gap-2.5">
-        {ok ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" />
-          : record.state === 'missing' ? <CircleDashed className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-            : <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />}
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <p className="text-sm font-medium">{t(`domains.records.purpose.${record.purpose}`, { provider })}</p>
-            {record.optional && <Badge variant="outline" className="text-[10px]">{t('domains.records.recommended')}</Badge>}
-          </div>
-          <p className={cn('text-xs', ok ? 'text-success' : 'text-muted-foreground')}>{t(`domains.records.state.${record.state}`)}</p>
-        </div>
-      </div>
-      {!ok && (
-        <div className="space-y-1.5 text-xs">
-          <Field label={t('domains.records.fields.type')} value={record.type} copy={false} />
-          <Field label={t('domains.records.fields.host')} value={record.host} hint={record.host !== record.name ? t('domains.records.fullName', { name: record.name }) : undefined} />
-          {record.type === 'MX' && <Field label={t('domains.records.fields.priority')} value={String(record.priority ?? 10)} />}
-          <Field label={t('domains.records.fields.value')} value={record.value} />
-          {record.current.length > 0 && (
-            <div className="rounded-lg bg-warning-soft/50 px-2.5 py-2 text-warning-soft-foreground">
-              <p className="font-medium">{t('domains.records.currentValues')}</p>
-              <ul className="mt-0.5 space-y-0.5 font-mono break-all">
-                {record.current.map((value) => <li key={value}>{value}</li>)}
-              </ul>
-            </div>
-          )}
-        </div>
-      )}
-      {ok && <p className="truncate font-mono text-2xs text-muted-foreground" title={`${record.type} ${record.name} ${record.value}`}>{record.type} · {record.host === '@' ? domain : record.host}</p>}
-    </div>
-  )
-}
-
-function Field({ label, value, hint, copy = true }: { label: string; value: string; hint?: string; copy?: boolean }) {
-  return (
-    <div className="grid grid-cols-[4.5rem_1fr] items-start gap-2">
-      <span className="pt-1 text-muted-foreground">{label}</span>
-      <div className="min-w-0 space-y-0.5">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <code className="min-w-0 flex-1 break-all rounded-md bg-muted/50 px-2 py-1 font-mono ring-1 ring-border/60">{value}</code>
-          {copy && <CopyButton value={value} size="icon-sm" variant="ghost" />}
-        </div>
-        {hint && <p className="text-2xs text-muted-foreground break-all">{hint}</p>}
-      </div>
-    </div>
-  )
-}
-
 // ---------------------------------------------------------------------------
 // Extra records the user tracks themselves
 // ---------------------------------------------------------------------------
@@ -862,9 +765,8 @@ type CustomInput =
   | { type: 'TXT'; name: string; content: string }
   | { type: 'CNAME'; name: string; content: string }
 
-function CustomRecords({ domainId, domain }: { domainId: string; domain: string }) {
+function CustomRecords({ organizationId, domainId, domain }: { organizationId: string; domainId: string; domain: string }) {
   const { t } = useTranslation()
-  const { organizationId } = useWorkspace()
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [type, setType] = useState<'MX' | 'TXT' | 'CNAME'>('TXT')
@@ -874,8 +776,8 @@ function CustomRecords({ domainId, domain }: { domainId: string; domain: string 
 
   const detail = useQuery({
     queryKey: ['domain-detail', organizationId, domainId],
-    enabled: open && Boolean(organizationId),
-    queryFn: () => getDomain({ data: { organizationId: organizationId!, domainId } }),
+    enabled: open,
+    queryFn: () => getDomain({ data: { organizationId, domainId } }),
   })
   const custom = (detail.data?.dnsRecords ?? []).filter((record) =>
     record.details.source !== 'setup' && !(record.type === 'TXT' && record.name === `_openagentinbox.${domain}`)
@@ -885,7 +787,7 @@ function CustomRecords({ domainId, domain }: { domainId: string; domain: string 
     : { type: record.type as 'TXT' | 'CNAME', name: record.name, content: record.value }
 
   const save = useMutation({
-    mutationFn: (records: CustomInput[]) => updateDomain({ data: { organizationId: organizationId!, domainId, changes: { dnsRecords: records } } }),
+    mutationFn: (records: CustomInput[]) => updateDomain({ data: { organizationId, domainId, changes: { dnsRecords: records } } }),
     onSuccess: (data) => {
       queryClient.setQueryData(['domain-detail', organizationId, domainId], data)
       setHost('')
@@ -928,7 +830,7 @@ function CustomRecords({ domainId, domain }: { domainId: string; domain: string 
                     : record.status === 'failed' ? <AlertTriangle className="size-3.5 shrink-0 text-warning" />
                       : <CircleDashed className="size-3.5 shrink-0 text-muted-foreground" />}
                   <span className="min-w-0 flex-1 truncate font-mono" title={`${record.type} ${record.name} ${record.value}`}>
-                    {record.type} {record.name} → {record.type === 'MX' ? `${record.details.priority ?? 10} ` : ''}{record.value}
+                    {record.type} {record.name} â†’ {record.type === 'MX' ? `${record.details.priority ?? 10} ` : ''}{record.value}
                   </span>
                   <Button
                     variant="ghost"

@@ -41,6 +41,8 @@ export const setupStateSchema = z.object({
   organizationId: z.string().nullable(),
   steps: z.object({
     mail: z.object({ status: setupStepStatusSchema }),
+    domain: z.object({ status: z.enum(["pending", "completed"]) }),
+    inbox: z.object({ status: z.enum(["pending", "completed"]) }),
     embedding: aiSetupStepStateSchema,
     reranker: aiSetupStepStateSchema,
   }),

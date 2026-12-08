@@ -68,10 +68,10 @@ export const updateDomainSchema = z.strictObject({
 });
 
 type Domain = typeof domains.$inferSelect;
-export type PublicDomain = Omit<Domain, "dnsCredentials"> & { dnsConnected: boolean };
+export type PublicDomain = Omit<Domain, "dnsCredentials" | "setupCheckedAt"> & { dnsConnected: boolean };
 
 /** Domain fields that are safe to return. Stored DNS credentials never leave the server. */
-export function publicDomain({ dnsCredentials, ...domain }: Domain): PublicDomain {
+export function publicDomain({ dnsCredentials, setupCheckedAt: _setupCheckedAt, ...domain }: Domain): PublicDomain {
   return { ...domain, dnsConnected: Boolean(dnsCredentials) };
 }
 type RecordRow = typeof domainDnsRecords.$inferSelect;
@@ -227,6 +227,21 @@ export class DomainService {
 
   async verify(actor: ActorContext, organizationId: string, domainId: string) {
     await this.authorize(actor, organizationId);
+    return this.verifyDomain(organizationId, domainId, actor);
+  }
+
+  /** Trusted verification entry point for guided setup and its background checks. */
+  async verifyForSetup(
+    organizationId: string, domainId: string, actor: ActorContext | undefined,
+    finish: (tx: Transaction, domain: Domain) => Promise<void>,
+  ) {
+    return this.verifyDomain(organizationId, domainId, actor, finish);
+  }
+
+  private async verifyDomain(
+    organizationId: string, domainId: string, actor: ActorContext | undefined,
+    finish?: (tx: Transaction, domain: Domain) => Promise<void>,
+  ) {
     const domain = await this.load(organizationId, domainId);
     await this.assertNameAvailable(domain.name, domain.id);
     const existing = await this.records(this.db, domainId);
@@ -265,7 +280,7 @@ export class DomainService {
     const observedMx = mxByName.get(domain.name) ?? [];
 
     return this.db.transaction(async (tx) => {
-      await this.authz.requireOrganization(actor, organizationId, managers, "domains:manage", tx);
+      if (actor) await this.authz.requireOrganization(actor, organizationId, managers, "domains:manage", tx);
       await this.lockDomainName(tx, domain.name, domain.id);
       await this.lock(tx, organizationId, domainId);
       const expected = await this.records(tx, domainId);
@@ -281,6 +296,7 @@ export class DomainService {
         status: ownershipVerified ? "verified" : "failed", lastVerifiedAt: now, updatedAt: now,
       }).where(this.scope(organizationId, domainId)).returning();
       if (!updated) throw new NotFoundError();
+      await finish?.(tx, updated);
       return { ...publicDomain(updated), dnsRecords: await this.records(tx, domainId), observedMx };
     });
   }

@@ -13,6 +13,7 @@ type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 const managers = ["owner", "admin"];
 const invitationKind = "organization.invitation";
 const failureKind = "message.delivery_failed";
+const domainReadyKind = "domain.ready";
 const notificationContent = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal(invitationKind), data: z.object({
     invitationId: z.string(), organizationId: z.string(), organizationName: z.string(),
@@ -21,19 +22,42 @@ const notificationContent = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal(failureKind), data: z.object({
     messageId: z.string(), inboxId: z.string(), recipient: z.string().nullable(), subject: z.string(),
   }) }),
+  z.object({ kind: z.literal(domainReadyKind), data: z.object({ domainName: z.string() }) }),
 ]);
+type NotificationContent = z.infer<typeof notificationContent>;
+type NotificationKind = NotificationContent["kind"];
 export const notificationIdsSchema = z.strictObject({ ids: z.array(z.uuid()).max(100) });
 
 export async function notify(
   db: Pick<Db, "insert">, { userIds, organizationId, kind, data }:
-    z.infer<typeof notificationContent> & { userIds: string[]; organizationId?: string },
+    NotificationContent & { userIds: string[]; organizationId?: string },
 ): Promise<void> {
   const ids = [...new Set(userIds)];
   if (ids.length) await db.insert(notifications).values(ids.map((userId) => ({ userId, organizationId, kind, data })));
 }
 
+async function organizationAdminIds(db: Pick<Db, "select">, organizationId: string): Promise<string[]> {
+  const rows = await db.select({ id: member.userId }).from(member)
+    .innerJoin(user, eq(user.id, member.userId))
+    .where(and(eq(member.organizationId, organizationId), inArray(member.role, managers),
+      or(eq(user.banned, false), isNull(user.banned), lt(user.banExpires, new Date()))));
+  return rows.map(({ id }) => id);
+}
+
+function matchesKind<Kind extends NotificationKind>(notification: NotificationContent, kinds?: readonly Kind[]):
+  notification is Extract<NotificationContent, { kind: Kind }> {
+  return !kinds || (kinds as readonly NotificationKind[]).includes(notification.kind);
+}
+
 export class NotificationService {
   constructor(private readonly db: Db, private readonly authz: AuthzService) {}
+
+  async notifyOrganizationAdmins(
+    organizationId: string, notification: NotificationContent, db: Pick<Db, "insert" | "select"> = this.db,
+  ): Promise<void> {
+    const userIds = await organizationAdminIds(db, organizationId);
+    await notify(db, { ...notification, userIds, organizationId });
+  }
 
   private async visible(actor: ActorContext) {
     const account = await this.authz.requireSessionActor(actor);
@@ -47,13 +71,16 @@ export class NotificationService {
       or(isNull(notifications.organizationId), eq(notifications.kind, invitationKind), exists(membership)));
   }
 
-  async list(actor: ActorContext, input: z.input<typeof paginationSchema>) {
+  async list<Kind extends NotificationKind = NotificationKind>(
+    actor: ActorContext, input: z.input<typeof paginationSchema>, kinds?: readonly Kind[],
+  ) {
     const { cursor, limit } = parseMailInput(paginationSchema, input);
     const after = decodeMailCursor(cursor);
     if (after && !z.uuid().safeParse(after[1]).success) throw new ValidationError("Invalid page cursor");
     const time = sql<Date>`date_trunc('milliseconds', ${notifications.createdAt})`;
     const rows = await this.db.select().from(notifications).where(and(
       await this.visible(actor),
+      kinds ? inArray(notifications.kind, kinds) : undefined,
       after ? or(sql`${time} < ${after[0].toISOString()}::timestamptz`,
         and(sql`${time} = ${after[0].toISOString()}::timestamptz`, lt(notifications.id, after[1]))) : undefined,
     )).orderBy(desc(time), desc(notifications.id)).limit(limit + 1);
@@ -61,15 +88,15 @@ export class NotificationService {
     return {
       items: items.flatMap(({ id, organizationId, createdAt, readAt, kind, data }) => {
         const parsed = notificationContent.safeParse({ kind, data });
-        return parsed.success ? [{ id, organizationId, createdAt, readAt, ...parsed.data }] : [];
+        return parsed.success && matchesKind(parsed.data, kinds) ? [{ id, organizationId, createdAt, readAt, ...parsed.data }] : [];
       }),
       nextCursor,
     };
   }
 
-  async unreadCount(actor: ActorContext): Promise<number> {
+  async unreadCount(actor: ActorContext, kinds?: readonly NotificationKind[]): Promise<number> {
     const [row] = await this.db.select({ count: count() }).from(notifications)
-      .where(and(await this.visible(actor), isNull(notifications.readAt)));
+      .where(and(await this.visible(actor), isNull(notifications.readAt), kinds ? inArray(notifications.kind, kinds) : undefined));
     return row?.count ?? 0;
   }
 
@@ -80,9 +107,9 @@ export class NotificationService {
       .where(and(visible, isNull(notifications.readAt), inArray(notifications.id, input.ids)));
   }
 
-  async markAllRead(actor: ActorContext): Promise<void> {
+  async markAllRead(actor: ActorContext, kinds?: readonly NotificationKind[]): Promise<void> {
     await this.db.update(notifications).set({ readAt: new Date() })
-      .where(and(await this.visible(actor), isNull(notifications.readAt)));
+      .where(and(await this.visible(actor), isNull(notifications.readAt), kinds ? inArray(notifications.kind, kinds) : undefined));
   }
 }
 
@@ -98,12 +125,8 @@ export async function notifyDeliveryFailure(tx: Transaction, event: typeof outbo
   ));
   if (!message) return;
 
-  // Owners and admins already have access to every inbox in their organization.
-  const recipients = await tx.select({ id: member.userId }).from(member)
-    .innerJoin(user, eq(user.id, member.userId))
-    .where(and(eq(member.organizationId, organizationId), inArray(member.role, managers),
-      or(eq(user.banned, false), isNull(user.banned), lt(user.banExpires, new Date()))));
-  if (!recipients.length) return;
+  const userIds = await organizationAdminIds(tx, organizationId);
+  if (!userIds.length) return;
 
   const ids = Array.isArray(deliveryEventIds) ? deliveryEventIds.filter((id): id is string => typeof id === "string") : [];
   const submissionEvidence = typeof attemptId === "string"
@@ -124,7 +147,6 @@ export async function notifyDeliveryFailure(tx: Transaction, event: typeof outbo
     : evidence;
   const uniqueAddresses = new Set(addresses.map(({ recipient }) => recipient));
   if (!uniqueAddresses.size) uniqueAddresses.add(typeof metadata.recipient === "string" ? metadata.recipient : null);
-  const userIds = recipients.map(({ id }) => id);
   for (const recipient of uniqueAddresses) await notify(tx, {
     userIds, organizationId, kind: failureKind, data: { messageId, inboxId, recipient, subject: message.subject },
   });

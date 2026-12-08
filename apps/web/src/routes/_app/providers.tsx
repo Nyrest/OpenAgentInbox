@@ -5,12 +5,13 @@ import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ProviderBrandIcon, StatusPulse } from '@/components/brand-icons'
 import { CopyButton } from '@/components/copy-button'
+import { ConnectAccountCard } from '@/components/mail-onboarding'
 import { EmptyState, PageHeader } from '@/components/page-header'
 import { ProviderCapabilityBadges } from '@/components/provider-capability-badges'
 import { ProviderCreateForm, providerTestLabels, ProviderTestResult, TEST_STATUS } from '@/components/provider-create-form'
 import { ProviderFields } from '@/components/provider-fields'
 import { ProviderGuidePanel } from '@/components/provider-guide-panel'
-import { AccountSetupDialog, AccountSetupHelp, ProviderChooserDialog, ProviderChooserGrid } from '@/components/provider-setup'
+import { AccountSetupDialog, ProviderChooserDialog, ProviderChooserGrid } from '@/components/provider-setup'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardTitle } from '@/components/ui/card'
@@ -65,6 +66,45 @@ function DomainUsage({ names }: { names: string[] }) {
   )
 }
 
+const providerRoles = { receive: true, send: true }
+
+function GuidedProviderCreate({ organizationId, driver, onManual, onConnected, onClose }: {
+  organizationId: string
+  driver: MailProviderDriver
+  onManual: () => void
+  onConnected: () => void
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const [connected, setConnected] = useState(false)
+
+  return (
+    <>
+      <DialogBody>
+        <ConnectAccountCard
+          organizationId={organizationId}
+          driver={driver}
+          roles={providerRoles}
+          onConnected={(connection) => {
+            setConnected(Boolean(connection))
+            if (connection) onConnected()
+          }}
+        />
+        {!connected && (
+          <Button size="sm" variant="link" className="h-auto px-0" onClick={onManual}>
+            {t('providers.enterSettingsManually')}
+          </Button>
+        )}
+      </DialogBody>
+      {connected && (
+        <DialogFooter className="border-t border-border/70 bg-muted/35 px-6 py-3.5">
+          <Button size="sm" onClick={onClose}>{t('providerSetup.done')}</Button>
+        </DialogFooter>
+      )}
+    </>
+  )
+}
+
 function ProvidersPage() {
   const { t, i18n } = useTranslation()
   const { notify } = useToast()
@@ -85,7 +125,7 @@ function ProvidersPage() {
   const [removeOpen, setRemoveOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [guide, setGuide] = useState<{ driver: MailProviderDriver; webhookUrl?: string } | null>(null)
-  const [automatic, setAutomatic] = useState(false)
+  const [manualCreate, setManualCreate] = useState(false)
   const [setup, setSetup] = useState<{ id: string; driver: 'cloudflare' | 'ses'; region?: string } | null>(null)
 
   const providersQuery = useQuery({
@@ -103,8 +143,13 @@ function ProvidersPage() {
 
   function chooseDriver(driver: MailProviderDriver) {
     setChooserOpen(false)
-    setAutomatic(false)
+    setManualCreate(false)
     setCreate(driver)
+  }
+
+  function closeCreate() {
+    setCreate(null)
+    void refreshProviders()
   }
 
   function startSetup(provider: Pick<ProviderRow, 'id' | 'driver' | 'fields'>) {
@@ -549,7 +594,7 @@ function ProvidersPage() {
       </Dialog>
 
       <ProviderChooserDialog open={chooserOpen} onOpenChange={setChooserOpen} onChoose={chooseDriver} />
-      <Dialog open={Boolean(create)} onOpenChange={(open) => !open && setCreate(null)}>
+      <Dialog open={Boolean(create)} onOpenChange={(open) => !open && closeCreate()}>
         <DialogContent padded={false} className="max-w-2xl">
           {create && organizationId && (
             <>
@@ -560,31 +605,31 @@ function ProvidersPage() {
                 <DialogTitle>{t('providers.addProvider')}</DialogTitle>
                 <DialogDescription>{t(`providers.drivers.${create}`)}</DialogDescription>
               </DialogHeader>
-              <ProviderCreateForm
-                organizationId={organizationId}
-                driver={create}
-                onCancel={() => setCreate(null)}
-                onCreated={async (provider) => {
-                  setCreate(null)
-                  setDetailTab('overview')
-                  setSelectedId(provider.id)
-                  setCreatedId(provider.id)
-                  if (automatic) startSetup(provider)
-                  await refreshProviders()
-                }}
-                guide={guideButton(create)}
-                accountOnly={automatic}
-              >
-                {create !== 'resend' && (
-                  <div className="space-y-3">
-                    <div className="flex items-center gap-2">
-                      <Switch id="automatic-setup" checked={automatic} onCheckedChange={setAutomatic} />
-                      <Label htmlFor="automatic-setup">{t('providers.automaticSetup')}</Label>
-                    </div>
-                    {automatic && <AccountSetupHelp driver={create} />}
-                  </div>
-                )}
-              </ProviderCreateForm>
+              {manualCreate ? (
+                <ProviderCreateForm
+                  key={create}
+                  organizationId={organizationId}
+                  driver={create}
+                  onCancel={closeCreate}
+                  onCreated={async (provider) => {
+                    setCreate(null)
+                    setDetailTab('overview')
+                    setSelectedId(provider.id)
+                    setCreatedId(provider.id)
+                    await refreshProviders()
+                  }}
+                  guide={guideButton(create)}
+                />
+              ) : (
+                <GuidedProviderCreate
+                  key={create}
+                  organizationId={organizationId}
+                  driver={create}
+                  onManual={() => setManualCreate(true)}
+                  onConnected={() => void refreshProviders()}
+                  onClose={closeCreate}
+                />
+              )}
             </>
           )}
         </DialogContent>

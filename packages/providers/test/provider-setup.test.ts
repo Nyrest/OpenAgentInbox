@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import {
-  AwsSetupClient, CloudflareSetupClient, cloudflareTokenTemplateUrl, cloudflareWorkerName, getProviderCapabilities,
-  type AwsSetupClients, type ProviderFetch,
+  AwsSetupClient, CloudflareSetupClient, cloudflareTokenTemplateUrl, cloudflareWorkerName, getProviderCapabilities, matchingCloudflareZone,
+  RESEND_WEBHOOK_EVENTS, ResendDomainsClient, ResendWebhooksClient, sesMailFromRecords, sesSetupPolicy, type AwsSetupClients, type ProviderFetch,
 } from "../src";
 
 const token = "cf-test-token-0123456789abcdef";
@@ -89,6 +89,32 @@ test("Cloudflare plan flags MX that would be replaced, SPF changes, a foreign ca
   await expect(new CloudflareSetupClient(token, fetcher).enableRouting(plan)).rejects.toThrow("Review");
 });
 
+test("Cloudflare subdomain plans use the closest zone and ignore routing rules for neighboring domains", async () => {
+  const domain = "agents.example.com";
+  const zones = [zone, { ...zone, id: "child", name: domain }, { ...zone, id: "foreign", name: domain, accountId: "other" }];
+  expect(matchingCloudflareZone(zones, `nested.${domain}`, zone.accountId)?.id).toBe("child");
+  expect(matchingCloudflareZone(zones, "agents.notexample.com")).toBeUndefined();
+  expect(matchingCloudflareZone(zones, domain, "other")?.id).toBe("foreign");
+  const { fetcher, calls } = cloudflareFake({
+    "GET /zones/zone1/email/routing": () => ok({ enabled: true }),
+    "GET /zones/zone1/email/routing/dns": () => ok([
+      { type: "MX", name: "example.com.", content: "route1.mx.cloudflare.net", priority: 10 },
+      { type: "TXT", name: "selector._domainkey.example.com", content: "p=public" },
+    ]),
+    "GET /zones/zone1/dns_records": () => ok([]),
+    "GET /zones/zone1/email/routing/rules": () => ok([{
+      enabled: true, matchers: [{ type: "literal", field: "to", value: "elsewhere@example.com" }],
+      actions: [{ type: "worker", value: ["worker"] }],
+    }]),
+  });
+  const plan = await new CloudflareSetupClient(token, fetcher).plan(zone, "worker", { domain });
+  expect(plan).toMatchObject({ routingEnabled: false, routesAddresses: false, catchAll: null, catchAllConflict: false });
+  expect(plan.requiredRecords.map((record) => record.name)).toEqual([domain, `selector._domainkey.${domain}`]);
+  expect(calls.find((call) => call.path.includes("/routing/dns"))?.path).toBe("/zones/zone1/email/routing/dns");
+  expect(calls.find((call) => call.path.includes("/dns_records"))?.path).toContain(`name.exact=${domain}`);
+  expect(calls.some((call) => call.path.includes("catch_all"))).toBe(false);
+});
+
 test("Cloudflare routes with a changed MX priority or duplicate SPF records require DNS review", async () => {
   const mx = { type: "MX", name: zone.name, content: "route1.mx.cloudflare.net", priority: 10 };
   const spf = { type: "TXT", name: zone.name, content: "v=spf1 include:_spf.mx.cloudflare.net ~all" };
@@ -123,7 +149,7 @@ test("Cloudflare setup uploads the Worker with a secret binding, enables routing
   expect(module.type).toBe("application/javascript+module");
 
   await client.enableRouting({
-    zone, missingPermissions: [], routingEnabled: false, requiredRecords: [],
+    zone, domain: zone.name, missingPermissions: [], routingEnabled: false, requiredRecords: [],
     catchAll: null, routesAddresses: false, catchAllConflict: false, requiresDnsConfirmation: false,
   });
   await client.routeCatchAll("zone1", workerName);
@@ -166,6 +192,50 @@ test("Cloudflare API errors keep the vendor message so the user knows what to fi
   });
   await expect(new CloudflareSetupClient(token, fetcher).listZones()).rejects.toThrow("Invalid request headers");
   expect(() => new CloudflareSetupClient("short")).toThrow();
+});
+
+test("Cloudflare lists accessible accounts across pages and onboards the apex sending domain", async () => {
+  const collection = "/zones/zone1/email/sending/subdomains";
+  let onboarded = false;
+  const { fetcher, calls } = cloudflareFake({
+    "GET /accounts": ({ path }) => {
+      const page = new URL(path, "https://example.com").searchParams.get("page");
+      return ok([{ id: `account${page}`, name: `Account ${page}` }], { result_info: { total_pages: 2 } });
+    },
+    [`GET ${collection}`]: () => ok(onboarded ? [{ name: "example.com", tag: "send1", enabled: true }] : []),
+    [`POST ${collection}`]: ({ body }) => {
+      expect(body).toEqual({ name: "example.com" });
+      onboarded = true;
+      return ok({ name: "example.com", tag: "send1", enabled: true });
+    },
+    [`GET ${collection}/send1/dns`]: () => ok([
+      { type: "MX", name: "cf-bounce.example.com", content: "route1.mx.cloudflare.net", priority: 20 },
+      { type: "TXT", name: "cf-bounce._domainkey", content: "v=DKIM1; p=example" },
+    ]),
+  });
+  const client = new CloudflareSetupClient(token, fetcher);
+  expect(await client.listAccounts()).toEqual([{ id: "account1", name: "Account 1" }, { id: "account2", name: "Account 2" }]);
+  expect(await client.sendingDomain(zone.id, zone.name)).toBeNull();
+  await client.onboardSending(zone.id, "EXAMPLE.COM.");
+  expect(await client.sendingDomain(zone.id, zone.name)).toEqual({ id: "send1", enabled: true, records: [
+    { type: "MX", name: "cf-bounce.example.com", content: "route1.mx.cloudflare.net", priority: 20 },
+    { type: "TXT", name: "cf-bounce._domainkey.example.com", content: "v=DKIM1; p=example" },
+  ] });
+  expect(calls.filter(({ method }) => method === "POST").map(({ path }) => path)).toEqual([collection]);
+});
+
+test("Cloudflare plan reports sending permission errors only when sending is requested", async () => {
+  const { fetcher, calls } = cloudflareFake({
+    "GET /zones/zone1/email/routing": () => ok({ enabled: false }),
+    "GET /zones/zone1/email/routing/dns": () => ok([]),
+    "GET /zones/zone1/dns_records": () => ok([]),
+    "GET /zones/zone1/email/routing/rules/catch_all": () => ok({ enabled: false }),
+    "GET /zones/zone1/email/sending/subdomains": () => ({ status: 403, body: { success: false, errors: [{ code: 10000 }] } }),
+  });
+  const client = new CloudflareSetupClient(token, fetcher);
+  expect((await client.plan(zone, undefined, { sending: false })).missingPermissions).toEqual([]);
+  expect(calls.some(({ path }) => path.includes("email/sending"))).toBe(false);
+  expect((await client.plan(zone, undefined, { sending: true })).missingPermissions).toEqual(["emailSending"]);
 });
 
 function awsFake(handlers: Record<string, (input: Record<string, unknown>) => unknown>) {
@@ -287,5 +357,88 @@ test("SES domain identity returns DKIM CNAME records from the signing zone", asy
   expect(identity).toEqual({
     domain: "example.com", verified: false, status: "PENDING",
     records: [{ type: "CNAME", name: "tok1._domainkey.example.com", value: "tok1.dkim.amazonses.com" }],
+    mailFrom: { domain: null, status: null },
   });
+});
+
+test("SES MAIL FROM records and configuration use the custom bounce hostname", async () => {
+  let mailFromDomain: unknown;
+  const { clients, calls } = awsFake({
+    GetEmailIdentityCommand: () => ({ MailFromAttributes: { MailFromDomain: mailFromDomain, MailFromDomainStatus: "SUCCESS" } }),
+    PutEmailIdentityMailFromAttributesCommand: (input) => { mailFromDomain = input.MailFromDomain; },
+  });
+  const client = new AwsSetupClient(credentials, clients);
+  expect(sesMailFromRecords(credentials.region, "BOUNCE.EXAMPLE.COM.")).toEqual([
+    { type: "MX", name: "bounce.example.com", value: "feedback-smtp.us-west-2.amazonses.com", priority: 10 },
+    { type: "TXT", name: "bounce.example.com", value: "v=spf1 include:amazonses.com ~all" },
+  ]);
+  await client.ensureMailFrom("example.com", "bounce.example.com");
+  await client.ensureMailFrom("EXAMPLE.COM.", "BOUNCE.EXAMPLE.COM.");
+  expect(calls.filter(({ name }) => name === "PutEmailIdentityMailFromAttributesCommand")).toEqual([{
+    name: "PutEmailIdentityMailFromAttributesCommand",
+    input: { EmailIdentity: "example.com", MailFromDomain: "bounce.example.com", BehaviorOnMxFailure: "USE_DEFAULT_VALUE" },
+  }]);
+  expect((await client.domainIdentity("example.com", false)).mailFrom).toEqual({ domain: "bounce.example.com", status: "SUCCESS" });
+  expect(sesSetupPolicy.Statement[0]!.Action).toContain("ses:PutEmailIdentityMailFromAttributes");
+});
+
+test("Resend webhooks create, reuse across pages, and update changed event sets in place", async () => {
+  const endpoint = "https://mail.example.com/webhooks/providers/example";
+  const signingSecret = "whsec_fixture";
+  let registered: { id: string; endpoint: string; events: string[] } | undefined;
+  const calls: string[] = [];
+  const fetcher: ProviderFetch = async (input, init) => {
+    const url = new URL(String(input));
+    expect(url.origin).toBe("https://api.resend.com");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer re_fixture");
+    const call = `${init?.method ?? "GET"} ${url.pathname}${url.search}`;
+    calls.push(call);
+    switch (call) {
+      case "GET /webhooks":
+        return Response.json({ data: [{ id: "other", endpoint: "https://other.example.com/hook" }], has_more: true });
+      case "GET /webhooks?limit=100&after=other":
+        return Response.json({ data: registered ? [registered] : [] });
+      case "POST /webhooks":
+        registered = { id: "hook", ...JSON.parse(String(init?.body)) };
+        return Response.json({ id: registered!.id, signing_secret: signingSecret });
+      case "GET /webhooks/hook":
+        return Response.json({ ...registered, signing_secret: signingSecret });
+      case "PATCH /webhooks/hook":
+        expect(JSON.parse(String(init?.body))).toEqual({ events: RESEND_WEBHOOK_EVENTS });
+        registered!.events = RESEND_WEBHOOK_EVENTS;
+        return Response.json({ id: "hook" });
+      default:
+        throw new Error(`Unexpected Resend call ${call}`);
+    }
+  };
+  const client = new ResendWebhooksClient("re_fixture", fetcher);
+  const initial = ["email.sent", "email.delivered"];
+  expect(await client.ensure(endpoint, initial)).toEqual({ id: "hook", signingSecret, created: true });
+  expect(registered).toEqual({ id: "hook", endpoint, events: initial });
+  expect(await client.ensure(endpoint, [...initial].reverse())).toEqual({ id: "hook", signingSecret, created: false });
+  expect(calls.filter((call) => call.startsWith("PATCH"))).toHaveLength(0);
+  expect(await client.ensure(endpoint, RESEND_WEBHOOK_EVENTS)).toEqual({ id: "hook", signingSecret, created: false });
+  expect(calls.filter((call) => !call.startsWith("GET"))).toEqual(["POST /webhooks", "PATCH /webhooks/hook"]);
+});
+
+test("Resend capabilities PATCH preserves omitted roles and reads the resulting domain records", async () => {
+  const calls: string[] = [];
+  const fetcher: ProviderFetch = async (input, init) => {
+    expect(String(input)).toBe("https://api.resend.com/domains/resend-domain");
+    calls.push(init?.method ?? "GET");
+    if (init?.method === "PATCH") {
+      expect(JSON.parse(String(init.body))).toEqual({ capabilities: { receiving: "enabled" } });
+      return Response.json({ object: "domain", id: "resend-domain" });
+    }
+    return Response.json({ id: "resend-domain", name: "example.com", status: "pending",
+      capabilities: { sending: "disabled", receiving: "enabled" },
+      records: [{ type: "MX", name: "@", value: "inbound.example.net", priority: 10 }],
+    });
+  };
+  const domains = new ResendDomainsClient("re_fixture", fetcher);
+  expect(await domains.updateCapabilities("resend-domain", { receiving: true })).toMatchObject({
+    name: "example.com", sending: false, receiving: true,
+    records: [{ type: "MX", name: "example.com", value: "inbound.example.net", priority: 10 }],
+  });
+  expect(calls).toEqual(["PATCH", "GET"]);
 });

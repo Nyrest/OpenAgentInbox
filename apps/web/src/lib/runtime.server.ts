@@ -51,7 +51,7 @@ async function startWebRuntime({ env = loadServerEnv(), eventResolver, cloudflar
       preferences: new UserPreferenceService(db),
       domains,
       domainSetup,
-      inboxes: new InboxService(db, authz),
+      inboxes: new InboxService(db, authz, domainSetup),
       inboxFilters: new InboxFilterService(db, authz),
       labels: new LabelService(db, authz),
       drafts: new DraftService(db, authz, messages),

@@ -7,11 +7,16 @@ export type { ConnectionVerifier, ProviderTarget, ResolvedProviderSettings } fro
 export * from "./attachment-service";
 export * from "./domain-service";
 export * from "./domain-setup";
+export {
+  deliveryTestStatusInputSchema, startDeliveryTestInputSchema,
+  type DeliveryTestStart, type DeliveryTestStatus, type DeliveryTestStatusInput, type StartDeliveryTestInput,
+} from "./delivery-test";
 export * from "./draft-service";
 export * from "./inbox-filter-input";
 export * from "./inbox-service";
 export * from "./label-service";
 export * from "./mail-input";
+export * from "./mail-onboarding";
 export * from "./message-service";
 export * from "./metrics-service";
 export { MAIL_AUTOMATION_JOB } from "./inbound-mail";

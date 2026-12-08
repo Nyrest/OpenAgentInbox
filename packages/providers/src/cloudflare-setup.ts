@@ -1,5 +1,5 @@
 import { ValidationError } from "@openagentinbox/shared";
-import { parseJson, parseObject, ProviderError, readBytes, textField, timeoutMs, type ProviderFetch } from "./common";
+import { normalizedDomain, parseJson, parseObject, ProviderError, readBytes, textField, timeoutMs, type ProviderFetch } from "./common";
 
 const apiOrigin = "https://api.cloudflare.com/client/v4";
 const workerCompatibilityDate = "2026-11-30";
@@ -13,6 +13,7 @@ export const cloudflareSetupPermissions = [
   { id: "dns", templateKey: "dns", type: "edit" },
   // No documented template key exists for Email Routing Rules, so it must be added on the token form.
   { id: "emailRoutingRules", templateKey: null, type: "edit" },
+  { id: "emailSending", templateKey: null, type: "edit" },
 ] as const;
 export type CloudflarePermissionId = (typeof cloudflareSetupPermissions)[number]["id"];
 
@@ -28,11 +29,26 @@ export function cloudflareTokenTemplateUrl(name = "OpenAgentInbox"): string {
 }
 
 export type CloudflareZone = { id: string; name: string; accountId: string };
-export type CloudflareDnsEntry = { type: "MX" | "TXT"; name: string; content: string; priority?: number };
+
+export function matchingCloudflareZone(zones: CloudflareZone[], domain: string, accountId?: string) {
+  const target = normalizedDomain(domain);
+  return zones.filter((zone) => {
+    const name = zone.name.toLowerCase().replace(/\.$/, "");
+    return (!accountId || zone.accountId === accountId) && (target === name || target.endsWith(`.${name}`));
+  }).sort((a, b) => b.name.length - a.name.length)[0];
+}
+
+export type CloudflareDnsEntry = { type: "MX" | "TXT" | "CNAME"; name: string; content: string; priority?: number };
+export type CloudflareSendingDomain = {
+  id: string;
+  enabled: boolean;
+  records: { type: "MX" | "TXT" | "CNAME"; name: string; content: string; priority?: number }[];
+};
 export type CloudflareCatchAll = { enabled: boolean; action: "drop" | "forward" | "worker" | null; targets: string[] };
 
 export type CloudflareInboundPlan = {
   zone: CloudflareZone;
+  domain: string;
   missingPermissions: CloudflarePermissionId[];
   routingEnabled: boolean;
   /** Records Cloudflare Email Routing needs. Shown so the user knows what changes. */
@@ -103,7 +119,7 @@ export class CloudflareSetupClient {
         const id = textField(zone.id);
         const name = textField(zone.name);
         const accountId = textField(account.id);
-        if (id && name && accountId) zones.push({ id, name, accountId });
+        if (id && name && accountId) zones.push({ id, name: name.toLowerCase().replace(/\.$/, ""), accountId });
       }
       const info = payload.result_info ? parseObject(payload.result_info) : {};
       if (!list.length || (typeof info.total_pages === "number" ? page >= info.total_pages : list.length < perPage)) break;
@@ -111,9 +127,80 @@ export class CloudflareSetupClient {
     return zones.sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  async plan(zone: CloudflareZone, workerName?: string): Promise<CloudflareInboundPlan> {
+  async listAccounts(): Promise<{ id: string; name: string }[]> {
+    const accounts: { id: string; name: string }[] = [];
+    const perPage = 50;
+    for (let page = 1; ; page++) {
+      const payload = await this.call(`/accounts?per_page=${perPage}&page=${page}`);
+      if (!Array.isArray(payload.result)) throw new ProviderError("Cloudflare returned an invalid account list", "temporary");
+      for (const entry of payload.result) {
+        const account = parseObject(entry);
+        const id = textField(account.id);
+        const name = textField(account.name);
+        if (id && name) accounts.push({ id, name });
+      }
+      const info = payload.result_info ? parseObject(payload.result_info) : {};
+      if (!payload.result.length || (typeof info.total_pages === "number" ? page >= info.total_pages : payload.result.length < perPage)) return accounts;
+    }
+  }
+
+  async sendingDomain(zoneId: string, name: string): Promise<CloudflareSendingDomain | null> {
+    const domain = normalizedDomain(name);
+    const path = `/zones/${identifier(zoneId)}/email/sending/subdomains`;
+    const list = await this.call(path);
+    if (!Array.isArray(list.result)) throw new ProviderError("Cloudflare returned an invalid sending domain list", "temporary");
+    const match = list.result.map(parseObject).find((item) => textField(item.name)?.toLowerCase() === domain);
+    if (!match) return null;
+    const id = textField(match.tag);
+    if (!id) throw new ProviderError("Cloudflare returned a sending domain without an ID", "temporary");
+    const dns = await this.call(`${path}/${identifier(id)}/dns`);
+    if (!Array.isArray(dns.result)) throw new ProviderError("Cloudflare returned an invalid sending DNS record list", "temporary");
+    const records: CloudflareSendingDomain["records"] = dns.result.flatMap((item) => {
+      const record = parseObject(item);
+      const { type } = record;
+      if (type !== "MX" && type !== "TXT" && type !== "CNAME") return [];
+      const host = textField(record.name)?.toLowerCase().replace(/\.$/, "");
+      const content = textField(record.content);
+      if (!host || !content) throw new ProviderError("Cloudflare returned an invalid sending DNS record", "temporary");
+      return [{
+        type, content,
+        name: host === "@" ? domain : host === domain || host.endsWith(`.${domain}`) ? host : `${host}.${domain}`,
+        ...(typeof record.priority === "number" ? { priority: record.priority } : {}),
+      }];
+    });
+    return { id, enabled: match.enabled === true, records };
+  }
+
+  async onboardSending(zoneId: string, name: string): Promise<void> {
+    await this.call(`/zones/${identifier(zoneId)}/email/sending/subdomains`, {
+      method: "POST",
+      body: JSON.stringify({ name: normalizedDomain(name) }),
+    });
+  }
+
+  async requiredRoutingRecords(zone: CloudflareZone, domain: string): Promise<CloudflareDnsEntry[]> {
+    if (!matchingCloudflareZone([zone], domain)) throw new ValidationError("Domain is outside the Cloudflare zone");
+    // GET returns zone-relative requirements. Its deprecated subdomain query has no stable response schema.
+    const required = await this.call(`/zones/${identifier(zone.id)}/email/routing/dns`);
+    if (!Array.isArray(required.result)) throw new ProviderError("Cloudflare returned an invalid routing DNS record list", "temporary");
+    return required.result.flatMap((item) => {
+      const record = parseObject(item);
+      const type = textField(record.type);
+      const content = textField(record.content);
+      if (!content || (type !== "MX" && type !== "TXT")) return [];
+      const owner = textField(record.name)?.toLowerCase().replace(/\.$/, "");
+      const prefix = !owner || owner === "@" || owner === zone.name ? ""
+        : owner.endsWith(`.${zone.name}`) ? owner.slice(0, -zone.name.length - 1) : owner;
+      return [{ type, content, name: prefix ? `${prefix}.${domain}` : domain,
+        priority: typeof record.priority === "number" ? record.priority : undefined }];
+    });
+  }
+
+  async plan(zone: CloudflareZone, workerName?: string, options?: { sending?: boolean; domain?: string }): Promise<CloudflareInboundPlan> {
     identifier(zone.id);
     identifier(zone.accountId);
+    const domain = normalizedDomain(options?.domain ?? zone.name);
+    const apex = domain === zone.name;
     const missing = new Set<CloudflarePermissionId>();
     const probe = async <T>(permission: CloudflarePermissionId, run: () => Promise<T>): Promise<T | null> => {
       try {
@@ -129,24 +216,13 @@ export class CloudflareSetupClient {
 
     const settings = await probe("zoneSettings", () => this.call(`/zones/${zone.id}/email/routing`));
     const settingsResult = settings?.result ? parseObject(settings.result) : null;
-    const routingEnabled = settingsResult?.enabled === true;
-    const required = await probe("zoneSettings", () => this.call(`/zones/${zone.id}/email/routing/dns`));
-    const requiredRecords: CloudflareDnsEntry[] = (Array.isArray(required?.result) ? required.result : []).flatMap((item) => {
-      const record = parseObject(item);
-      const type = textField(record.type);
-      const content = textField(record.content);
-      if (!type || !content || (type !== "MX" && type !== "TXT")) return [];
-      const name = textField(record.name)?.toLowerCase().replace(/\.$/, "");
-      return [{
-        type, content, name: !name || name === "@" ? zone.name : name === zone.name || name.endsWith(`.${zone.name}`) ? name : `${name}.${zone.name}`,
-        priority: typeof record.priority === "number" ? record.priority : undefined,
-      }];
-    });
-    const existing = await probe("dns", () => this.listRecords(zone.id, zone.name));
-    const catchAll = await probe("emailRoutingRules", () => this.getCatchAll(zone.id));
+    const requiredRecords = await probe("zoneSettings", () => this.requiredRoutingRecords(zone, domain)) ?? [];
+    const existing = await probe("dns", () => this.listRecords(zone.id, domain));
+    const catchAll = apex ? await probe("emailRoutingRules", () => this.getCatchAll(zone.id)) : null;
     const rules = workerName ? await probe("emailRoutingRules", () => this.addressRules(zone.id)) : [];
+    if (options?.sending) await probe("emailSending", () => this.sendingDomain(zone.id, domain));
     const routesAddresses = Boolean(workerName && rules?.some((rule) => rule.enabled === true
-      && routesToWorker(rule, workerName) && literalAddresses(rule).length));
+      && routesToWorker(rule, workerName) && literalAddresses(rule).some((email) => email.endsWith(`@${domain}`))));
 
     const mxSet = (records: CloudflareDnsEntry[]) => records.filter((r) => r.type === "MX")
       .map((r) => `${r.priority ?? 10} ${r.content.toLowerCase().replace(/\.$/, "")}`).sort();
@@ -155,11 +231,13 @@ export class CloudflareSetupClient {
     const spf = (existing ?? []).filter((r) => r.type === "TXT" && /^v=spf1(?:\s|$)/i.test(r.content.replace(/^"|"$/g, "").trim()));
     const changesMx = currentMx.length > 0 && JSON.stringify(currentMx) !== JSON.stringify(wantedMx);
     const changesSpf = spf.length > 1 || spf.some((r) => !r.content.replace(/^"|"$/g, "").toLowerCase().split(/\s+/).includes(cloudflareSpfInclude));
+    const routingEnabled = settingsResult?.enabled === true
+      && (apex || (currentMx.length > 0 && !changesMx && spf.length === 1 && !changesSpf));
     const requiresDnsConfirmation = !routingEnabled && (changesMx || changesSpf);
     const catchAllConflict = Boolean(catchAll?.enabled && catchAll.action !== "drop"
       && !(catchAll.action === "worker" && workerName && catchAll.targets.includes(workerName)));
     return {
-      zone,
+      zone, domain,
       missingPermissions: cloudflareSetupPermissions.map(({ id }) => id).filter((id) => missing.has(id)),
       routingEnabled,
       requiredRecords,
@@ -185,7 +263,7 @@ export class CloudflareSetupClient {
   /** Conflicting DNS records must first be reviewed and applied via the domain DNS preview. */
   async enableRouting(plan: CloudflareInboundPlan): Promise<void> {
     if (plan.requiresDnsConfirmation || plan.missingPermissions.length) throw new ValidationError("Review the Cloudflare DNS configuration before enabling Email Routing");
-    await this.call(`/zones/${identifier(plan.zone.id)}/email/routing/dns`, { method: "POST", body: JSON.stringify({ name: plan.zone.name }) });
+    await this.call(`/zones/${identifier(plan.zone.id)}/email/routing/dns`, { method: "POST", body: JSON.stringify({ name: plan.domain }) });
   }
 
   async routeCatchAll(zoneId: string, workerName: string): Promise<void> {
@@ -237,16 +315,17 @@ export class CloudflareSetupClient {
     return { enabled: rule.enabled === true, action: type, targets };
   }
 
-  private async listRecords(zoneId: string, name: string): Promise<CloudflareDnsEntry[]> {
+  async listRecords(zoneId: string, name: string): Promise<CloudflareDnsEntry[]> {
+    const zone = identifier(zoneId);
     const records: CloudflareDnsEntry[] = [];
     for (let page = 1; ; page++) {
-      const payload = await this.call(`/zones/${zoneId}/dns_records?name.exact=${encodeURIComponent(name)}&per_page=100&page=${page}`);
+      const payload = await this.call(`/zones/${zone}/dns_records?name.exact=${encodeURIComponent(name)}&per_page=100&page=${page}`);
       if (!Array.isArray(payload.result)) throw new ProviderError("Cloudflare returned an invalid DNS record list", "temporary");
       for (const item of payload.result) {
         const { type, content, priority } = parseObject(item);
-        if ((type === "MX" || type === "TXT") && typeof content === "string") {
-          records.push({ type, content, name, priority: typeof priority === "number" ? priority : undefined });
-        }
+        if (type !== "MX" && type !== "TXT" && type !== "CNAME") continue;
+        if (typeof content !== "string") throw new ProviderError("Cloudflare returned an invalid DNS record", "temporary");
+        records.push({ type, content, name, priority: typeof priority === "number" ? priority : undefined });
       }
       const info = payload.result_info ? parseObject(payload.result_info) : {};
       if (!payload.result.length || (typeof info.total_pages === "number" ? page >= info.total_pages : payload.result.length < 100)) return records;
@@ -272,7 +351,7 @@ export class CloudflareSetupClient {
       const errors = Array.isArray(payload.errors) ? payload.errors.map((item) => parseObject(item)) : [];
       const codes = errors.flatMap((error) => typeof error.code === "number" ? [error.code] : []);
       const message = errors.map((error) => textField(error.message)).filter(Boolean).join("; ") || "Cloudflare rejected the request";
-      throw new CloudflareApiError(message.slice(0, 300), response.ok ? 400 : response.status, codes);
+      throw new CloudflareApiError(message, response.ok ? 400 : response.status, codes);
     }
     return payload;
   }

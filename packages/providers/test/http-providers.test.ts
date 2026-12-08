@@ -285,4 +285,13 @@ test("Cloudflare DNS lists parent zones and binds MX/SPF confirmation to the cur
   records[0]!.content = "mx.changed.example.com";
   await expect(service.apply(preview, preview.confirmationToken)).rejects.toThrow("records changed");
   expect(mutations).toHaveLength(1);
+
+  records.length = 0;
+  for (const record of proposed.slice(0, 2)) {
+    const addition = await service.preview("zone1", [record]);
+    expect(addition.changes).toEqual([{ action: "create", after: record }]);
+    expect(addition.requiresConfirmation).toBe(true);
+    await expect(service.apply(addition)).rejects.toThrow("explicit confirmation");
+  }
+  expect(mutations).toHaveLength(1);
 });

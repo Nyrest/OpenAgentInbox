@@ -96,6 +96,20 @@ export class ResendDomainsClient {
     return parseDomain(created, domain);
   }
 
+  async updateCapabilities(id: string, capabilities: { sending?: boolean; receiving?: boolean }): Promise<ResendDomain> {
+    if (!/^[\w-]{1,128}$/.test(id)) throw new ValidationError("Invalid Resend domain");
+    const path = `/domains/${encodeURIComponent(id)}`;
+    await this.call(path, {
+      method: "PATCH",
+      body: JSON.stringify({ capabilities: {
+        sending: capabilities.sending === undefined ? undefined : capabilities.sending ? "enabled" : "disabled",
+        receiving: capabilities.receiving === undefined ? undefined : capabilities.receiving ? "enabled" : "disabled",
+      } }),
+    });
+    // PATCH only returns the ID. Read the details, including the updated DNS records.
+    return parseDomain(await this.call(path), "");
+  }
+
   /** Asks Resend to check the DNS records again. Resend checks in the background. */
   async verify(id: string): Promise<void> {
     if (!/^[\w-]{1,128}$/.test(id)) throw new ValidationError("Invalid Resend domain");

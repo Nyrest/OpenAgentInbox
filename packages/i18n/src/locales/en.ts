@@ -1,4 +1,114 @@
 export const en = {
+  onboarding: {
+    steps: {
+      domain: "Domain",
+      plan: "Plan",
+      connect: "Connect",
+      dns: "DNS",
+      test: "Test"
+    },
+    domain: {
+      title: "Which domain should your agents use?"
+    },
+    plan: {
+      found: "What we found",
+      dnsHost: "DNS is managed by {{host}}",
+      unknownDnsHost: "We couldn't detect where DNS is managed",
+      mailHost: "Mail currently goes to {{host}}",
+      noMailHost: "This domain doesn't receive mail yet",
+      addressChoice: "Choose an address",
+      useAddress: "Use {{domain}}",
+      subdomainHint: "Your current mailbox keeps working. Agents get addresses like agent@{{sub}}.",
+      prefix: "Subdomain prefix",
+      invalidPrefix: "Use 1–40 lowercase letters, numbers, or hyphens.",
+      movesMail: "Moves incoming mail",
+      apexHint: "Incoming mail for this domain moves here. Your current mailbox stops receiving new mail.",
+      services: "Mail services",
+      receiving: "Receive mail with",
+      sending: "Send mail with",
+      noReceive: "Don't receive",
+      noSend: "Don't send",
+      cloudflareDns: "Available when Cloudflare manages this domain's DNS.",
+      reuse: "Uses your connected account {{name}}."
+    },
+    connect: {
+      title: "Connect {{provider}}",
+      reusedAll: "Your connected accounts are ready to use.",
+      action: "Connect",
+      connected: "Connected",
+      connecting: "Connecting and setting up {{provider}}…",
+      cloudflareInstructions: "Create an API token with the permissions below. Add the ones marked “Add manually” yourself on Cloudflare's form.",
+      resendInstructions: "Create an API key with full access.",
+      openResendKeys: "Open Resend API keys",
+      sesInstructions: "Create an access key for an IAM user with the policy below.",
+      pasteToken: "Paste your API token",
+      pasteKey: "Paste your API key",
+      addManually: "Add manually",
+      moreOptions: "More options",
+      optionalSessionToken: "Session token (optional)",
+      invalidCredentials: "This key didn't work. Check that you copied all of it.",
+      missingPermissions: "This token is missing these permissions:",
+      editToken: "Update the token in Cloudflare, then try again.",
+      zoneNotFound: "This token can't see {{domain}}. Make sure the token includes this zone.",
+      vendorError: "We couldn't connect to this service. Try again.",
+      stepFailed: "This step didn't finish. Try again to rerun it.",
+      instructionsUnavailable: "We couldn't load the setup instructions.",
+      permissions: {
+        workersScripts: "Account · Workers Scripts: Edit",
+        zone: "Zone · Zone: Read",
+        zoneSettings: "Zone · Zone Settings: Edit",
+        dns: "Zone · DNS: Edit",
+        emailRoutingRules: "Zone · Email Routing Rules: Edit",
+        emailSending: "Zone · Email Sending: Edit"
+      }
+    },
+    dns: {
+      keepChecking: "You can close this page. We'll keep checking and notify you when the domain is ready.",
+      continueLater: "Continue later"
+    },
+    test: {
+      createInbox: "Create your first inbox",
+      defaultLocalPart: "agent",
+      defaultDisplayName: "Agent",
+      domainSuffix: "@{{domain}}",
+      openInbox: "Open inbox",
+      recipient: "Send test email to",
+      send: "Send test email",
+      sent: "Sent",
+      received: "Received",
+      accepted: "Accepted by {{provider}}",
+      waiting: "Waiting",
+      waitingForMail: "Waiting for mail…",
+      arrived: "Arrived {{relativeTime}}",
+      notReceived: "Not received yet",
+      dnsDelay: "DNS may still be updating. Try again in a few minutes.",
+      receiveOnly: "Send an email to {{address}} from any mailbox. We'll watch for it here.",
+      statusUnavailable: "We couldn't check the test status."
+    },
+    domainReady: "{{domain}} is ready",
+    addAnotherDomain: "Add another domain"
+  },
+  dnsTable: {
+    downloadZoneFile: "Download zone file",
+    status: "Status",
+    group: {
+      verification: "Verification",
+      sending: "Sending",
+      receiving: "Receiving"
+    },
+    help: {
+      verification: "Proves you own this domain.",
+      sending: "Lets inboxes trust your mail.",
+      receiving: "Routes incoming mail to OpenAgentInbox."
+    },
+    priority: "Priority {{n}}",
+    current: "Currently: {{values}}",
+    state: {
+      ok: "Verified",
+      missing: "Waiting",
+      update: "Needs update"
+    }
+  },
   app: {
     name: "Open Agent Inbox",
     tagline: "Programmable email inboxes for people and AI agents",
@@ -121,6 +231,7 @@ export const en = {
     resetPasswordBody: "Send this link to the user. It works once and expires in 1 hour.",
   },
   notifications: {
+    domainReady: { title: "{{domain}} is ready for mail" },
     title: "Notifications",
     markAllRead: "Mark all as read",
     empty: "You're all caught up.",
@@ -486,8 +597,6 @@ export const en = {
       records: "DNS records",
     },
     name: {
-      title: "Which domain do you want to use?",
-      label: "Domain",
       placeholder: "example.com",
       hint: "This is the part after the @. If your address will be hello@example.com, enter example.com.",
     },
@@ -518,22 +627,7 @@ export const en = {
       openHost: "Open {{host}}",
       manualTitle: "Records to add",
       manualTitleWithAutomation: "Prefer to add them yourself?",
-      doneTitle: "Already in place",
-      purpose: {
-        ownership: "Proves this domain is yours",
-        receiving: "Delivers incoming mail to {{provider}}",
-        signing: "Signs your mail so inboxes trust it",
-        senderPolicy: "Lets {{provider}} send mail for your domain",
-        dmarc: "Protects your domain from spoofing",
-      },
       recommended: "Recommended",
-      state: {
-        ok: "In place",
-        missing: "Add this record",
-        update: "Change the existing record to this value",
-        replace: "Remove the other mail records here, then add this one",
-      },
-      currentValues: "Right now:",
       fields: {
         type: "Type",
         host: "Name",
@@ -578,9 +672,12 @@ export const en = {
       delete: "Remove",
       movesMail: "Incoming mail will stop going to {{host}} and arrive here instead.",
       confirm: "I understand. Apply these changes.",
+      vendorManaged: "Added by Cloudflare",
       apply: "Apply changes",
     },
     service: {
+      cloudflareSendingPermission: "Add Email Sending permission to your Cloudflare API token, then check again.",
+      cloudflareAwaitingAddresses: "Create an inbox on this domain and Cloudflare will route its address here automatically.",
       receiving: "Receiving",
       sending: "Sending",
       ready: "Ready",
@@ -605,6 +702,8 @@ export const en = {
     },
   },
   providers: {
+    advancedSettings: "Advanced settings",
+    enterSettingsManually: "Enter settings manually",
     title: "Providers & Integrations",
     subtitle: "Connect mail services for your domains.",
     addProvider: "Add provider",
@@ -724,10 +823,7 @@ export const en = {
     },
     cloudflare: {
       title: "Connect Cloudflare",
-      createTokenStep: "Open Cloudflare and create a token. Most permissions are already filled in for you.",
       createTokenButton: "Create token on Cloudflare",
-      addPermissionStep: "Before you save it, click “+ Add more” and add one more permission:",
-      sendingPermission: "Want to send mail through Cloudflare too? Also add {{permission}}.",
       routingTitle: "Which addresses?",
       routingAll: "Every address",
       routingAddresses: "Only my inboxes",
@@ -737,17 +833,11 @@ export const en = {
       catchAllBody: "Right now, mail to addresses without their own rule goes to {{target}}. It will go to OpenAgentInbox instead.",
       confirmReplace: "I understand, make the change",
       start: "Set up Cloudflare",
-      permissions: {
-        emailRoutingRules: "Zone · Email Routing Rules · Edit",
-        sending: "Account · Email Sending · Edit"
-      },
     },
     ses: {
       title: "Connect Amazon SES",
-      createKeyStep: "In the AWS console, create an IAM user with the permissions below and create an access key for it.",
       openIam: "Open AWS IAM",
       policyToggle: "Show the permissions to attach",
-      policyHint: "Create a policy with this JSON and attach it to the user.",
       invalidKeys: "Check your access key ID, secret access key, and session token if you use one.",
       accessDenied: "AWS didn't accept these keys, or the user is missing permissions. Check the keys and attach the permissions below.",
       sandbox: "Your SES account is in the sandbox. You can only send to addresses you've verified until AWS grants production access.",
@@ -982,7 +1072,7 @@ export const en = {
     resumeLater: "Save & exit to app",
     steps: {
       ai: {
-        title: "AI Search (optional)",
+        title: "AI search",
       },
       embedding: {
         title: "AI Embeddings (optional)",
@@ -992,10 +1082,7 @@ export const en = {
         title: "AI Reranker (optional)",
         description: "Refine Enhanced Search relevance with a reranking model.",
       },
-      mail: {
-        title: "Mail service",
-        description: "Choose a provider to send or receive mail."
-      },
+      email: { title: "Email" },
     },
     guide: {
       title: "Guided setup instructions",

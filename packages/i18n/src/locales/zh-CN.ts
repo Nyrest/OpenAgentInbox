@@ -1,6 +1,116 @@
 import type { TranslationCatalog } from "./en";
 
 export const zhCN: TranslationCatalog = {
+  onboarding: {
+    steps: {
+      domain: "域名",
+      plan: "方案",
+      connect: "连接",
+      dns: "DNS",
+      test: "测试"
+    },
+    domain: {
+      title: "希望智能体使用哪个域名？"
+    },
+    plan: {
+      found: "当前检测结果",
+      dnsHost: "DNS 由 {{host}} 管理",
+      unknownDnsHost: "无法判断 DNS 由哪里管理",
+      mailHost: "当前邮件由 {{host}} 接收",
+      noMailHost: "这个域名尚未接收邮件",
+      addressChoice: "选择地址",
+      useAddress: "使用 {{domain}}",
+      subdomainHint: "你现有的邮箱不受影响。智能体会使用类似 agent@{{sub}} 的地址。",
+      prefix: "子域名前缀",
+      invalidPrefix: "请使用 1–40 位小写字母、数字或连字符。",
+      movesMail: "会转移来信",
+      apexHint: "发往整个域名的新邮件都会改到这里接收。你现有的邮箱将不再收到新邮件。",
+      services: "邮件服务",
+      receiving: "收信服务",
+      sending: "发信服务",
+      noReceive: "不收信",
+      noSend: "不发信",
+      cloudflareDns: "仅当该域名的 DNS 由 Cloudflare 管理时可用。",
+      reuse: "将复用已连接的账号 {{name}}。"
+    },
+    connect: {
+      title: "连接 {{provider}}",
+      reusedAll: "已连接的账号可以直接使用。",
+      action: "连接",
+      connected: "已连接",
+      connecting: "正在验证并自动配置 {{provider}}…",
+      cloudflareInstructions: "创建一个包含以下权限的 API 令牌。标有“需手动添加”的权限请在 Cloudflare 页面中手动补充。",
+      resendInstructions: "创建一个具有完全访问权限（Full access）的 API 密钥。",
+      openResendKeys: "打开 Resend API 密钥",
+      sesInstructions: "为拥有以下策略的 IAM 用户创建访问密钥。",
+      pasteToken: "粘贴 API 令牌",
+      pasteKey: "粘贴 API 密钥",
+      addManually: "需手动添加",
+      moreOptions: "更多选项",
+      optionalSessionToken: "会话令牌（可选）",
+      invalidCredentials: "此密钥验证未通过。请确认已完整复制。",
+      missingPermissions: "此令牌缺少以下权限：",
+      editToken: "请在 Cloudflare 中补充令牌权限，然后重试。",
+      zoneNotFound: "此令牌无法访问 {{domain}}。请确认令牌包含该 zone 的权限。",
+      vendorError: "连接该服务时出错，请重试。",
+      stepFailed: "这一步未能完成，请重试。",
+      instructionsUnavailable: "暂时无法加载配置说明。",
+      permissions: {
+        workersScripts: "Account · Workers Scripts: Edit",
+        zone: "Zone · Zone: Read",
+        zoneSettings: "Zone · Zone Settings: Edit",
+        dns: "Zone · DNS: Edit",
+        emailRoutingRules: "Zone · Email Routing Rules: Edit",
+        emailSending: "Zone · Email Sending: Edit"
+      }
+    },
+    dns: {
+      keepChecking: "你可以先关闭此页面。我们会在后台继续检查，域名就绪后通知你。",
+      continueLater: "稍后继续"
+    },
+    test: {
+      createInbox: "创建你的第一个收件箱",
+      defaultLocalPart: "agent",
+      defaultDisplayName: "智能体",
+      domainSuffix: "@{{domain}}",
+      openInbox: "打开收件箱",
+      recipient: "测试邮件收件人",
+      send: "发送测试邮件",
+      sent: "发送",
+      received: "接收",
+      accepted: "{{provider}} 已受理",
+      waiting: "等待中",
+      waitingForMail: "等待收信…",
+      arrived: "已收到（{{relativeTime}}）",
+      notReceived: "暂未收到",
+      dnsDelay: "DNS 可能仍在生效中，请过几分钟再试。",
+      receiveOnly: "用任意邮箱给 {{address}} 发一封邮件，我们会在这里等待接收。",
+      statusUnavailable: "暂时无法获取测试状态。"
+    },
+    domainReady: "{{domain}} 已就绪",
+    addAnotherDomain: "添加其他域名"
+  },
+  dnsTable: {
+    downloadZoneFile: "下载 zone 文件",
+    status: "状态",
+    group: {
+      verification: "验证",
+      sending: "发信",
+      receiving: "收信"
+    },
+    help: {
+      verification: "证明你拥有这个域名。",
+      sending: "让收件箱信任你发出的邮件。",
+      receiving: "将发往该域名的邮件路由到 OpenAgentInbox。"
+    },
+    priority: "优先级 {{n}}",
+    current: "当前值：{{values}}",
+    state: {
+      ok: "已验证",
+      missing: "等待中",
+      update: "需要更新"
+    }
+  },
   app: {
     name: "Open Agent Inbox",
     tagline: "面向人类与 AI 智能体的可编程邮件收件箱",
@@ -123,6 +233,7 @@ export const zhCN: TranslationCatalog = {
     resetPasswordBody: "将此链接发送给该用户。链接仅限使用一次，1 小时后失效。",
   },
   notifications: {
+    domainReady: { title: "{{domain}} 邮件配置已就绪" },
     title: "通知",
     markAllRead: "全部标为已读",
     empty: "暂无新通知。",
@@ -488,8 +599,6 @@ export const zhCN: TranslationCatalog = {
       records: "DNS 记录",
     },
     name: {
-      title: "你想使用哪个域名？",
-      label: "域名",
       placeholder: "example.com",
       hint: "就是 @ 后面的部分。如果你的地址是 hello@example.com，这里填 example.com。",
     },
@@ -520,22 +629,7 @@ export const zhCN: TranslationCatalog = {
       openHost: "打开 {{host}}",
       manualTitle: "需要添加的记录",
       manualTitleWithAutomation: "想自己手动添加？",
-      doneTitle: "已完成",
-      purpose: {
-        ownership: "证明这个域名属于你",
-        receiving: "把收到的邮件交给 {{provider}}",
-        signing: "为你的邮件签名，让收件方更信任",
-        senderPolicy: "允许 {{provider}} 代表你的域名发信",
-        dmarc: "防止他人冒用你的域名",
-      },
       recommended: "推荐",
-      state: {
-        ok: "已完成",
-        missing: "添加这条记录",
-        update: "把现有记录改成这个值",
-        replace: "先删除这里其他的邮件记录，再添加这一条",
-      },
-      currentValues: "当前值：",
       fields: {
         type: "类型",
         host: "名称",
@@ -580,9 +674,12 @@ export const zhCN: TranslationCatalog = {
       delete: "删除",
       movesMail: "收到的邮件将不再发往 {{host}}，而是改到这里。",
       confirm: "我已了解，应用这些修改。",
+      vendorManaged: "由 Cloudflare 添加",
       apply: "应用修改",
     },
     service: {
+      cloudflareSendingPermission: "请为 Cloudflare API 令牌添加 Email Sending 权限，然后重新检查。",
+      cloudflareAwaitingAddresses: "在这个域名下创建收件箱后，Cloudflare 会自动把该地址的邮件转到这里。",
       receiving: "收信",
       sending: "发信",
       ready: "已就绪",
@@ -607,6 +704,8 @@ export const zhCN: TranslationCatalog = {
     },
   },
   providers: {
+    advancedSettings: "高级设置",
+    enterSettingsManually: "手动填写配置",
     title: "邮件服务商",
     subtitle: "为你的域名连接邮件服务。",
     addProvider: "添加服务商",
@@ -726,10 +825,7 @@ export const zhCN: TranslationCatalog = {
     },
     cloudflare: {
       title: "连接 Cloudflare",
-      createTokenStep: "打开 Cloudflare 创建令牌，大部分权限已经帮你选好了。",
       createTokenButton: "去 Cloudflare 创建令牌",
-      addPermissionStep: "保存前，点击“+ 添加更多”，再加上这一项权限：",
-      sendingPermission: "也想通过 Cloudflare 发信？再加上 {{permission}}。",
       routingTitle: "接收哪些地址？",
       routingAll: "所有地址",
       routingAddresses: "仅我的收件箱",
@@ -739,17 +835,11 @@ export const zhCN: TranslationCatalog = {
       catchAllBody: "目前，没有单独规则的地址收到的邮件会转发到 {{target}}，之后会改为送到 OpenAgentInbox。",
       confirmReplace: "我已了解，继续修改",
       start: "开始配置 Cloudflare",
-      permissions: {
-        emailRoutingRules: "Zone · Email Routing Rules · Edit",
-        sending: "Account · Email Sending · Edit"
-      },
     },
     ses: {
       title: "连接 Amazon SES",
-      createKeyStep: "在 AWS 控制台创建一个 IAM 用户，授予下面的权限，再为它创建访问密钥。",
       openIam: "打开 AWS IAM",
       policyToggle: "查看需要授予的权限",
-      policyHint: "用这段 JSON 创建一个策略，并附加到该用户。",
       invalidKeys: "请检查访问密钥 ID、私有访问密钥，以及会话令牌（如有）。",
       accessDenied: "AWS 没有接受这组密钥，或该用户缺少权限。请检查密钥，并附加下面的权限。",
       sandbox: "你的 SES 账号仍处于沙盒模式，在 AWS 开通正式访问前，只能发信给已验证的地址。",
@@ -984,7 +1074,7 @@ export const zhCN: TranslationCatalog = {
     resumeLater: "保存并进入应用",
     steps: {
       ai: {
-        title: "AI 搜索（可选）",
+        title: "AI 搜索",
       },
       embedding: {
         title: "AI 向量模型（可选）",
@@ -994,10 +1084,7 @@ export const zhCN: TranslationCatalog = {
         title: "AI 重排模型（可选）",
         description: "进一步优化增强搜索的结果排序质量。",
       },
-      mail: {
-        title: "邮件服务",
-        description: "选择一个用来收发邮件的服务商。"
-      },
+      email: { title: "邮件" },
     },
     guide: {
       title: "配置步骤指南",

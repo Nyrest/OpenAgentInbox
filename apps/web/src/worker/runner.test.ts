@@ -6,7 +6,7 @@ import {
 } from "@openagentinbox/db";
 import { eq, inArray } from "drizzle-orm";
 import { handleClaim, retryBackoff, runJobs } from "./runner";
-import { ensureMetricsJob, ensurePlatformJobs, METRICS_RECONCILE_JOB, WEBHOOK_DISPATCH_JOB } from "./platform-jobs";
+import { DOMAINS_RECHECK_JOB, ensureMetricsJob, ensurePlatformJobs, METRICS_RECONCILE_JOB, WEBHOOK_DISPATCH_JOB } from "./platform-jobs";
 
 const { db, close } = createDbClient({ pglite: new PGlite() });
 beforeAll(() => runMigrations(db));
@@ -82,14 +82,14 @@ test("discovers one delivery reconciliation job and restarts completed or cooled
   expect((await read())[0]).toMatchObject({ id, status: "pending", attempts: 0, lastError: null });
 });
 
-test("restarts only failed platform dispatch and backfill jobs after the cooldown", async () => {
-  const recurringTypes = [WEBHOOK_DISPATCH_JOB, SEARCH_BACKFILL_JOB];
+test("restarts only failed platform jobs after the cooldown", async () => {
+  const recurringTypes = [DOMAINS_RECHECK_JOB, WEBHOOK_DISPATCH_JOB, SEARCH_BACKFILL_JOB];
   const individualTypes = [WEBHOOK_DELIVERY_JOB, SEARCH_INDEX_JOB];
   const read = (jobTypes: string[]) => db.select().from(backgroundJobs).where(inArray(backgroundJobs.jobType, jobTypes))
     .orderBy(backgroundJobs.jobType);
   await ensurePlatformJobs(db);
   const recurring = await read(recurringTypes);
-  expect(recurring).toHaveLength(2);
+  expect(recurring).toHaveLength(recurringTypes.length);
   await db.update(backgroundJobs).set({ maxAttempts: 1 }).where(inArray(backgroundJobs.jobType, recurringTypes));
 
   for (const jobType of recurringTypes) {
@@ -106,15 +106,13 @@ test("restarts only failed platform dispatch and backfill jobs after the cooldow
     jobType, idempotencyKey: "individual", payload: {}, status: "failed" as const, attempts: 5, updatedAt: expired,
   })));
   await ensurePlatformJobs(db);
-  expect((await read(recurringTypes)).map(({ status }) => status)).toEqual(["failed", "failed"]);
+  expect((await read(recurringTypes)).every(({ status }) => status === "failed")).toBe(true);
 
   await db.update(backgroundJobs).set({ updatedAt: expired }).where(inArray(backgroundJobs.jobType, recurringTypes));
   await Promise.all([ensurePlatformJobs(db), ensurePlatformJobs(db)]);
   const restarted = await read(recurringTypes);
   expect(restarted.map(({ id }) => id)).toEqual(recurring.map(({ id }) => id));
-  expect(restarted.map(({ status, attempts, lastError }) => ({ status, attempts, lastError }))).toEqual([
-    { status: "pending", attempts: 0, lastError: null },
-    { status: "pending", attempts: 0, lastError: null },
-  ]);
+  expect(restarted.map(({ status, attempts, lastError }) => ({ status, attempts, lastError })))
+    .toEqual(recurringTypes.map(() => ({ status: "pending", attempts: 0, lastError: null })));
   expect((await read(individualTypes)).map(({ status }) => status)).toEqual(["failed", "failed"]);
 });

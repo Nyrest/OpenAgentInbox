@@ -1,14 +1,14 @@
 import { hostname } from "node:os";
 import {
-  ATTACHMENT_EXTRACT_JOB, AuthzService, MAIL_AUTOMATION_JOB, MAIL_SEND_JOB, SEARCH_BACKFILL_JOB, SEARCH_INDEX_JOB, STORAGE_DELETE_JOB,
-  WEBHOOK_DELIVERY_JOB, WebhookDeliveryService,
+  ATTACHMENT_EXTRACT_JOB, AuthzService, DomainService, DomainSetupService, MAIL_AUTOMATION_JOB, MAIL_SEND_JOB,
+  SEARCH_BACKFILL_JOB, SEARCH_INDEX_JOB, STORAGE_DELETE_JOB, WEBHOOK_DELIVERY_JOB, WebhookDeliveryService,
 } from "@openagentinbox/core";
 import { workerHeartbeats, type Db } from "@openagentinbox/db";
 import { createOutboundProvider, type ProviderOptions } from "@openagentinbox/providers";
 import type { S3AttachmentStorage } from "@openagentinbox/storage";
 import { eq, sql } from "drizzle-orm";
 import { createServices } from "../lib/services.server";
-import { createMaintenanceHandlers, ensureMetricsJob, ensurePlatformJobs, METRICS_RECONCILE_JOB, WEBHOOK_DISPATCH_JOB } from "./platform-jobs";
+import { createMaintenanceHandlers, DOMAINS_RECHECK_JOB, ensureMetricsJob, ensurePlatformJobs, METRICS_RECONCILE_JOB, WEBHOOK_DISPATCH_JOB } from "./platform-jobs";
 import { runJobs, wait, type JobHandler } from "./runner";
 
 const noExternalCredentials = {
@@ -32,6 +32,9 @@ export async function runWorker({
 }: WorkerOptions) {
   const authz = new AuthzService(db, noExternalCredentials);
   const { config, providers, messages, attachments, metrics, search } = createServices({ db, storage, authz, encryptionKey });
+  const domainSetup = new DomainSetupService(db, authz, providers, new DomainService(db, authz), {
+    confirmationSecret: encryptionKey, encryptionKey,
+  });
   await config.initialize();
   if (signal.aborted) return;
 
@@ -78,6 +81,12 @@ export async function runWorker({
         }, signal),
       }],
       [1, { [MAIL_AUTOMATION_JOB]: (job) => messages.processAutomation(job) }],
+      [1, {
+        [DOMAINS_RECHECK_JOB]: async () => {
+          await domainSetup.recheckPending();
+          return { repeatAt: new Date(Date.now() + 10 * 60_000) };
+        },
+      }],
       [2, { [ATTACHMENT_EXTRACT_JOB]: (job, signal) => attachments.processExtraction(job, signal) }],
       [1, {
         ...createMaintenanceHandlers(db, storage),

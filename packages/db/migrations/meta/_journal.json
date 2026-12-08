@@ -29,6 +29,13 @@
       "when": 1796628935835,
       "tag": "0003_thankful_the_order",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796698131049,
+      "tag": "0004_sweet_wolfsbane",
+      "breakpoints": true
     }
   ]
 }
