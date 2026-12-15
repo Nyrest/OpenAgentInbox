@@ -55,6 +55,8 @@ export const es: TranslationCatalog = {
       vendorError: "No pudimos conectar con este servicio. Vuelve a intentarlo.",
       stepFailed: "Este paso no se pudo completar. Vuelve a intentarlo.",
       instructionsUnavailable: "No pudimos cargar las instrucciones de configuración.",
+      automaticHint: "Introduce las credenciales de tu proveedor y OpenAgentInbox configurará el correo automáticamente.",
+      manualHint: "Configura el correo en tu proveedor y OpenAgentInbox lo verificará.",
       permissions: {
         workersScripts: "Account · Workers Scripts: Edit",
         zone: "Zone · Zone: Read",
@@ -85,6 +87,8 @@ export const es: TranslationCatalog = {
       notReceived: "Aún no ha llegado",
       dnsDelay: "Es posible que el DNS aún se esté actualizando. Inténtalo de nuevo en unos minutos.",
       receiveOnly: "Envía un correo a {{address}} desde cualquier buzón. Esperaremos a que llegue aquí.",
+      exactSubject: "Envía un correo desde otro buzón a {{address}} usando el asunto exacto que aparece abajo.",
+      confirmed: "Recibimos un mensaje coincidente.",
       statusUnavailable: "No pudimos comprobar el estado de la prueba."
     },
     domainReady: "{{domain}} está listo",
@@ -687,6 +691,8 @@ export const es: TranslationCatalog = {
     service: {
       cloudflareSendingPermission: "Añade el permiso Email Sending a tu token API de Cloudflare y vuelve a comprobar.",
       cloudflareAwaitingAddresses: "Crea un buzón en este dominio y Cloudflare enviará su dirección aquí automáticamente.",
+      awaitingInboundTest: "La configuración del proveedor está lista. Envía un correo de prueba a una bandeja de este dominio para verificar la recepción (crea una si hace falta).",
+      manualRoutingCheck: "Si el correo no llega, revisa los registros MX de Cloudflare Email Routing, confirma que la ruta apunte al Worker correcto y comprueba la URL del webhook y el secreto de firma.",
       receiving: "Recepción",
       sending: "Envío",
       ready: "Listo",

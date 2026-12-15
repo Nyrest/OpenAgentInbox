@@ -68,11 +68,13 @@ export const updateDomainSchema = z.strictObject({
 });
 
 type Domain = typeof domains.$inferSelect;
-export type PublicDomain = Omit<Domain, "dnsCredentials" | "setupCheckedAt"> & { dnsConnected: boolean };
+export type PublicDomain = Omit<Domain, "dnsCredentials" | "setupCheckedAt"> & { dnsConnected: boolean; providerId: string | null };
 
 /** Domain fields that are safe to return. Stored DNS credentials never leave the server. */
 export function publicDomain({ dnsCredentials, setupCheckedAt: _setupCheckedAt, ...domain }: Domain): PublicDomain {
-  return { ...domain, dnsConnected: Boolean(dnsCredentials) };
+  const { receiveProviderId, sendProviderId } = domain;
+  const split = receiveProviderId && sendProviderId && receiveProviderId !== sendProviderId;
+  return { ...domain, providerId: split ? null : receiveProviderId ?? sendProviderId, dnsConnected: Boolean(dnsCredentials) };
 }
 type RecordRow = typeof domainDnsRecords.$inferSelect;
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];

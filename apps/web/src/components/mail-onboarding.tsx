@@ -24,11 +24,12 @@ import { WorkspaceContext } from '@/lib/workspace'
 import { getCurrentSession } from '@/server/auth.functions'
 import { checkDomainSetup, getDomain } from '@/server/domains.functions'
 import { createInbox, listInboxes } from '@/server/inboxes.functions'
-import { listInboxMessages } from '@/server/messages.functions'
+import { listProviderConnections } from '@/server/providers.functions'
+import { ProviderCreateForm } from '@/components/provider-create-form'
+import { ProviderGuidePanel } from '@/components/provider-guide-panel'
 import { connectMailAccount, detectMailDomain, getDeliveryTestStatus, startDeliveryTest, startMailDomain } from '@/server/onboarding.functions'
 
 const drivers = ['cloudflare', 'resend', 'ses'] as const
-const roles = ['receiving', 'sending'] as const
 const stepLabels = ['domain', 'plan', 'connect', 'dns', 'test'] as const
 const selectedClass = 'border-primary/50 ring-1 ring-primary/30'
 const mutedText = 'text-xs text-muted-foreground leading-relaxed'
@@ -43,8 +44,6 @@ const sesRegions = [
 
 type Variant = 'page' | 'dialog'
 type InitialDomain = string | { id: string; name?: string }
-type ServiceRole = (typeof roles)[number]
-type Services = MailDomainDetection['recommendation']
 type Connection = Extract<ConnectMailAccountResult, { ok: true }>['connection']
 type ConnectionRoles = ConnectMailAccountInput['roles']
 type Inbox = Awaited<ReturnType<typeof listInboxes>>[number]
@@ -67,8 +66,10 @@ export function MailOnboardingFlow({
   const [detection, setDetection] = useState<MailDomainDetection | null>(null)
   const [useSubdomain, setUseSubdomain] = useState(false)
   const [prefix, setPrefix] = useState('agents')
-  const [services, setServices] = useState<Services>({ receiving: null, sending: null })
-  const [connections, setConnections] = useState<Partial<Record<MailProviderDriver, Connection>>>({})
+  const [service, setService] = useState<MailProviderDriver>('resend')
+  const [manual, setManual] = useState(false)
+  const [accountId, setAccountId] = useState<string>()
+  const [connected, setConnected] = useState<Connection | null>(null)
   const [view, setView] = useState<DomainSetupView | null>(null)
   const initialId = typeof initialDomain === 'object' ? initialDomain.id : undefined
   const initialName = typeof initialDomain === 'string' ? cleanDomainName(initialDomain) : undefined
@@ -120,21 +121,19 @@ export function MailOnboardingFlow({
         setStep(3)
         return
       }
+      setManual(false)
       setDetection(result)
       setUseSubdomain(result.hasExistingMail)
       setPrefix(result.suggestedSubdomain.split('.')[0]!)
-      const recommended = ({ receiving, sending }: Services) => ({
-        receiving: receiving === 'cloudflare' && result.dnsHost?.id !== 'cloudflare' ? 'resend' : receiving,
-        sending: sending === 'cloudflare' && result.dnsHost?.id !== 'cloudflare' ? 'resend' : sending,
-      } satisfies Services)
-      setServices(recommended(result.recommendation))
-      setConnections({})
+      setService(result.recommendation === 'cloudflare' && result.dnsHost?.id !== 'cloudflare' ? 'resend' : result.recommendation)
+      setAccountId(undefined)
+      setConnected(null)
       setStep(1)
     },
   })
 
   const start = useMutation({
-    mutationFn: (input: { domain: string; receiving: string | null; sending: string | null }) =>
+    mutationFn: (input: { domain: string; providerId: string; manual?: boolean }) =>
       startMailDomain({ data: { organizationId, input } }),
     onSuccess: (next) => {
       setView(next)
@@ -142,22 +141,20 @@ export function MailOnboardingFlow({
     },
   })
 
-  function reusable(role: ServiceRole) {
-    const driver = services[role]
-    return detection?.connections.find((connection) => connection.driver === driver
-      && connection.capabilities[role === 'receiving' ? 'receive' : 'send']
-      && (driver !== 'cloudflare' || connection.canManageZone))
+  const accounts = detection?.connections.filter((connection) => connection.driver === service
+    && (connection.capabilities.receive || connection.capabilities.send)
+    && (manual || service !== 'cloudflare' || connection.canManageZone)) ?? []
+  const reusable = accountId === undefined && accounts.length === 1 ? accounts[0] : accounts.find((account) => account.id === accountId)
+  const addNew = accountId === ''
+
+  async function finishTest() {
+    if (!view || view.ready) return onFinished(view ?? undefined)
+    const checked = await checkDomainSetup({ data: { organizationId, domainId: view.domain.id } })
+    await onFinished(checked)
   }
 
-  const receiving = reusable('receiving')
-  const sending = reusable('sending')
-  const missingReceive = receiving ? null : services.receiving
-  const missingSend = sending ? null : services.sending
-  const missingDrivers = [...new Set([missingReceive, missingSend].filter((driver) => driver !== null))]
-  const canStart = missingDrivers.every((driver) => connections[driver])
-
   async function openInbox(inbox: Inbox) {
-    await onFinished(view ?? undefined)
+    await finishTest()
     if (workspace) workspace.setOrganizationId(organizationId)
     else window.localStorage.setItem('oai_org_id', organizationId)
     await navigate({ to: '/inbox', search: { view: 'inbox', inboxId: inbox.id } })
@@ -202,44 +199,72 @@ export function MailOnboardingFlow({
       {step === 1 && detection && (
         <>
           <Body {...bodyProps}>
-            <MailPlanStep detection={detection} useSubdomain={useSubdomain} onAddressChange={setUseSubdomain}
-              prefix={prefix} onPrefixChange={setPrefix} services={services} onServiceChange={(role, driver) => {
-                setServices((previous) => ({ ...previous, [role]: driver }))
-              }} reusable={{ receiving, sending }} />
+            <fieldset disabled={start.isPending} className="min-w-0 space-y-4">
+              <SetupModeChoice manual={manual} disabled={start.isPending} onChange={(next) => {
+                setManual(next)
+                setAccountId(undefined)
+                setConnected(null)
+                start.reset()
+              }} />
+              <MailPlanStep manual={manual} detection={detection} useSubdomain={useSubdomain} onAddressChange={setUseSubdomain}
+                prefix={prefix} onPrefixChange={setPrefix} service={service} onServiceChange={(driver) => {
+                  setService(driver)
+                  setAccountId(undefined)
+                  start.reset()
+                }} accounts={accounts} accountId={addNew ? '' : reusable?.id} onAccountChange={setAccountId} />
+            </fieldset>
+            {start.isError && <FlowError>{errorText(start.error, t('common.unexpectedError'))}</FlowError>}
           </Body>
           <Footer className={footerStyle}>
-            <Button variant="outline" size="sm" onClick={() => setStep(0)}>{t('common.back')}</Button>
-            <Button size="sm" disabled={(useSubdomain && !prefixValid) || (!services.receiving && !services.sending)}
+            <Button variant="outline" size="sm" disabled={start.isPending} onClick={() => setStep(0)}>{t('common.back')}</Button>
+            <Button size="sm" disabled={start.isPending || (useSubdomain && !prefixValid) || (accounts.length > 0 && !reusable && !addNew)}
               onClick={() => {
-                setConnections({})
+                if (reusable && !manual) {
+                  start.mutate({ domain: chosenDomain, providerId: reusable.id, manual: false })
+                  return
+                }
+                setConnected(reusable ?? null)
                 start.reset()
                 setStep(2)
-              }}>{t('common.continue')}</Button>
+              }}>
+              {start.isPending && <Loader2 className="size-3.5 animate-spin" />}
+              {t('common.continue')}
+            </Button>
           </Footer>
         </>
       )}
-      {step === 2 && (
+      {step === 2 && manual && !connected && (
+        <Body {...bodyProps}>
+          <details className="space-y-2">
+            <summary className="cursor-pointer text-sm font-medium">{t('providers.setupGuideLink')}</summary>
+            <ProviderGuidePanel guideKey={service} />
+          </details>
+          <ProviderCreateForm organizationId={organizationId} driver={service} onCancel={() => setStep(1)}
+            onCreated={(provider) => {
+              setConnected(provider)
+              setAccountId(provider.id)
+              setDetection((current) => current && ({
+                ...current, connections: [...current.connections, { ...provider, canManageZone: false }],
+              }))
+            }} />
+        </Body>
+      )}
+      {step === 2 && (!manual || connected) && (
         <>
           <Body {...bodyProps}>
-            {missingDrivers.length === 0 && (
-              <p className="flex items-center gap-2 text-sm font-medium">
-                <CheckCircle2 className="size-4 shrink-0 text-success" />{t('onboarding.connect.reusedAll')}
-              </p>
+            {manual && connected ? (
+              <ManualGuide organizationId={organizationId} connection={connected} />
+            ) : (
+              <ConnectAccountCard key={service} organizationId={organizationId} driver={service} domain={chosenDomain}
+                roles={{ receive: true, send: true }} onConnected={setConnected} />
             )}
-            {missingDrivers.map((driver) => (
-              <ConnectAccountCard key={driver} organizationId={organizationId} driver={driver} domain={chosenDomain}
-                roles={{ receive: missingReceive === driver, send: missingSend === driver }}
-                onConnected={(connection) => setConnections((previous) => ({ ...previous, [driver]: connection ?? undefined }))} />
-            ))}
             {start.isError && <FlowError>{errorText(start.error, t('common.unexpectedError'))}</FlowError>}
           </Body>
           <Footer className={footerStyle}>
             <Button variant="outline" size="sm" disabled={start.isPending} onClick={() => setStep(1)}>{t('common.back')}</Button>
-            <Button size="sm" disabled={!canStart || start.isPending} onClick={() => start.mutate({
-              domain: chosenDomain,
-              receiving: receiving?.id ?? (missingReceive ? connections[missingReceive]?.id ?? null : null),
-              sending: sending?.id ?? (missingSend ? connections[missingSend]?.id ?? null : null),
-            })}>
+            <Button size="sm" disabled={!connected || start.isPending} onClick={() => {
+              if (connected) start.mutate({ domain: chosenDomain, providerId: connected.id, manual })
+            }}>
               {start.isPending && <Loader2 className="size-3.5 animate-spin" />}
               {t('common.continue')}
             </Button>
@@ -252,7 +277,7 @@ export function MailOnboardingFlow({
       )}
       {step === 4 && view && (
         <TestStep organizationId={organizationId} variant={variant} view={view}
-          onOpenInbox={openInbox} onDone={() => { void onFinished(view) }} />
+          onOpenInbox={openInbox} onDone={finishTest} />
       )}
     </>
   )
@@ -264,23 +289,74 @@ function FlowError({ children }: { children: ReactNode }) {
   return <Alert variant="destructive"><XCircle /><AlertDescription>{children}</AlertDescription></Alert>
 }
 
+export function SetupModeChoice({ manual, onChange, disabled = false }: {
+  manual: boolean
+  onChange: (manual: boolean) => void
+  disabled?: boolean
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-2">
+        {[false, true].map((mode) => (
+          <Button key={String(mode)} type="button" variant="outline" size="sm" disabled={disabled}
+            aria-pressed={manual === mode} className={cn(manual === mode && selectedClass)} onClick={() => onChange(mode)}>
+            {t(mode ? 'providers.enterSettingsManually' : 'providerSetup.automatic')}
+          </Button>
+        ))}
+      </div>
+      <p className={mutedText}>{t(manual ? 'onboarding.connect.manualHint' : 'onboarding.connect.automaticHint')}</p>
+    </div>
+  )
+}
+
+function ManualGuide({ organizationId, connection }: { organizationId: string; connection: Connection }) {
+  const { t } = useTranslation()
+  const providers = useQuery({
+    queryKey: ['providers', organizationId],
+    queryFn: () => listProviderConnections({ data: { organizationId } }),
+    refetchOnMount: 'always',
+  })
+  const url = providers.data?.find((provider) => provider.id === connection.id)?.webhookUrl
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm font-medium">{connection.name}</span>
+        {connection.capabilities.receive && <Badge variant="outline">{t('providers.cap.receiving')}</Badge>}
+        {connection.capabilities.send && <Badge variant="outline">{t('providers.cap.sending')}</Badge>}
+      </div>
+      {providers.isPending && <p role="status" className={mutedText}>{t('common.loading')}</p>}
+      {!providers.isFetching && !url && (
+        <div className="space-y-2">
+          <FlowError>{errorText(providers.error, t('common.unexpectedError'))}</FlowError>
+          <Button size="sm" variant="outline" onClick={() => void providers.refetch()}>{t('common.retry')}</Button>
+        </div>
+      )}
+      <ProviderGuidePanel guideKey={connection.driver} copyableValues={url ? [{ label: t('providers.webhookEndpoint'), value: url }] : undefined} />
+    </>
+  )
+}
+
 export function MailPlanStep({
-  detection, useSubdomain, onAddressChange, prefix, onPrefixChange, services, onServiceChange, reusable,
+  manual = false, detection, useSubdomain, onAddressChange, prefix, onPrefixChange, service, onServiceChange, accounts = [], accountId, onAccountChange,
 }: {
+  manual?: boolean
   detection: MailDomainDetection
   useSubdomain: boolean
   onAddressChange: (useSubdomain: boolean) => void
   prefix: string
   onPrefixChange: (prefix: string) => void
-  services: Services
-  onServiceChange: (role: ServiceRole, driver: MailProviderDriver | null) => void
-  reusable: Record<ServiceRole, Connection | undefined>
+  service: MailProviderDriver
+  onServiceChange: (driver: MailProviderDriver) => void
+  accounts?: Connection[]
+  accountId?: string
+  onAccountChange: (id: string) => void
 }) {
   const { t } = useTranslation()
   const addressGroup = useId()
   const { domain, dnsHost, mailHost, hasExistingMail } = detection
   const sub = `${prefix}.${domain}`
-  const cfDisabled = dnsHost?.id !== 'cloudflare'
+  const cfDisabled = !manual && dnsHost?.id !== 'cloudflare'
 
   function selectOnEnter(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === 'Enter') {
@@ -346,47 +422,43 @@ export function MailPlanStep({
       )}
       <section className="space-y-3">
         <h3 className="text-sm font-semibold">{t('onboarding.plan.services')}</h3>
-        {roles.map((role) => {
-          const otherRole = role === 'receiving' ? 'sending' : 'receiving'
-          const linked = reusable[role]
-          return (
-            <fieldset key={role} className="space-y-2">
-              <legend className="text-xs font-medium">{t(`onboarding.plan.${role}`)}</legend>
-              <div className="flex flex-wrap items-center gap-2">
-                {drivers.map((driver) => {
-                  const disabled = driver === 'cloudflare' && cfDisabled
-                  const tile = (
-                    <Button variant="outline" size="sm" disabled={disabled} aria-pressed={services[role] === driver}
-                      className={cn('h-9 gap-1.5 px-1.5 pr-2', services[role] === driver && selectedClass)}
-                      onClick={() => onServiceChange(role, driver)}>
-                      <ProviderBrandIcon driver={driver} size="sm" />
-                      {t(`providers.drivers.${driver}`)}
-                    </Button>
-                  )
-                  if (!disabled) return <span key={driver}>{tile}</span>
-                  return (
-                    <Tooltip key={driver}>
-                      <TooltipTrigger asChild>
-                        <span className="inline-flex" tabIndex={0} aria-label={t('onboarding.plan.cloudflareDns')}>{tile}</span>
-                      </TooltipTrigger>
-                      <TooltipContent>{t('onboarding.plan.cloudflareDns')}</TooltipContent>
-                    </Tooltip>
-                  )
-                })}
-                <Button variant="ghost" size="sm" aria-pressed={services[role] === null} disabled={!services[otherRole]}
-                  className={cn(services[role] === null && selectedClass)} onClick={() => onServiceChange(role, null)}>
-                  {t(role === 'receiving' ? 'onboarding.plan.noReceive' : 'onboarding.plan.noSend')}
-                </Button>
-              </div>
-              {linked && (
-                <p className={cn('flex items-center gap-1.5', mutedText)}>
-                  <CheckCircle2 className="size-3.5 shrink-0 text-success" />
-                  {t('onboarding.plan.reuse', { name: linked.name })}
-                </p>
-              )}
-            </fieldset>
-          )
-        })}
+        <div className="flex flex-wrap items-center gap-2">
+          {drivers.map((driver) => {
+            const disabled = driver === 'cloudflare' && cfDisabled
+            const tile = (
+              <Button variant="outline" size="sm" disabled={disabled} aria-pressed={service === driver}
+                className={cn('h-9 gap-1.5 px-1.5 pr-2', service === driver && selectedClass)}
+                onClick={() => onServiceChange(driver)}>
+                <ProviderBrandIcon driver={driver} size="sm" />
+                {t(`providers.drivers.${driver}`)}
+              </Button>
+            )
+            if (!disabled) return <span key={driver}>{tile}</span>
+            return (
+              <Tooltip key={driver}>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex" tabIndex={0} aria-label={t('onboarding.plan.cloudflareDns')}>{tile}</span>
+                </TooltipTrigger>
+                <TooltipContent>{t('onboarding.plan.cloudflareDns')}</TooltipContent>
+              </Tooltip>
+            )
+          })}
+        </div>
+        {accounts.length === 1 && accountId && (
+          <p className={cn('flex items-center gap-1.5', mutedText)}>
+            <CheckCircle2 className="size-3.5 shrink-0 text-success" />
+            {t('onboarding.plan.reuse', { name: accounts[0]!.name })}
+          </p>
+        )}
+        {accounts.length > 0 && (
+          <Select value={accountId === '' ? 'new' : accountId ?? ''} onValueChange={(id) => onAccountChange(id === 'new' ? '' : id)}>
+            <SelectTrigger aria-label={t('onboarding.plan.services')}><SelectValue placeholder={t('onboarding.plan.services')} /></SelectTrigger>
+            <SelectContent>
+              {accounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.name}</SelectItem>)}
+              <SelectItem value="new">{t('providers.addProvider')}</SelectItem>
+            </SelectContent>
+          </Select>
+        )}
       </section>
     </div>
   )
@@ -675,23 +747,23 @@ export function ConnectAccountCard({
   )
 }
 
-function TestStep({
+export function TestStep({
   organizationId, variant, view, onOpenInbox, onDone,
 }: {
   organizationId: string
   variant: Variant
   view: DomainSetupView
   onOpenInbox: (inbox: Inbox) => Promise<void>
-  onDone: () => void
+  onDone: () => void | Promise<void>
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const inboxField = useId()
   const domain = view.domain.name
-  const [openedAt] = useState(() => Date.now())
   const [localPart, setLocalPart] = useState<string>(() => t('onboarding.test.defaultLocalPart'))
   const [displayName, setDisplayName] = useState<string>(() => t('onboarding.test.defaultDisplayName'))
   const [openError, setOpenError] = useState(false)
+  const finish = useMutation({ mutationFn: async () => onDone() })
   const inboxes = useQuery({
     queryKey: ['onboarding-inboxes', organizationId, view.domain.id],
     queryFn: () => listInboxes({ data: { organizationId } }),
@@ -747,17 +819,17 @@ function TestStep({
           <div className={cn(panelClass, 'space-y-3')}>
             <p className="break-all font-mono text-xs font-medium">{inbox.email}</p>
             {view.services.sending ? (
-              <SendTest organizationId={organizationId} inboxId={inbox.id} provider={t(`providers.drivers.${view.services.sending.driver}`)}
+              <SendTest key={inbox.id} organizationId={organizationId} inboxId={inbox.id} provider={t(`providers.drivers.${view.services.sending.driver}`)}
                 loopback={Boolean(view.services.receiving)} />
             ) : (
-              <ReceiveTest organizationId={organizationId} inbox={inbox} openedAt={openedAt} />
+              <ReceiveTest key={inbox.id} organizationId={organizationId} inbox={inbox} />
             )}
           </div>
         )}
-        {openError && <FlowError>{t('common.unexpectedError')}</FlowError>}
+        {(openError || finish.isError) && <FlowError>{t('common.unexpectedError')}</FlowError>}
       </Body>
       <Footer className={cn(footerClass, variant === 'dialog' && 'px-6')}>
-        <Button variant="outline" size="sm" onClick={onDone}>{t('providerSetup.done')}</Button>
+        <Button variant="outline" size="sm" disabled={finish.isPending} onClick={() => finish.mutate()}>{t('providerSetup.done')}</Button>
         <Button size="sm" disabled={!inbox} onClick={() => {
           if (inbox) void onOpenInbox(inbox).catch(() => setOpenError(true))
         }}>{t('onboarding.test.openInbox')}</Button>
@@ -847,6 +919,7 @@ function SendTest({
               : outcome === 'delivered' || outcome === 'bounced' || outcome === 'failed'
                 ? t(`inbox.status.${outcome}`) : t('onboarding.test.waiting')}
           </TestRow>
+          {test.mode === 'loopback' && status.data?.received && <p className="px-3 py-2 text-xs text-success">{t('onboarding.test.confirmed')}</p>}
           {test.mode === 'loopback' && <ReceivedRow receivedAt={status.data?.receivedAt} timedOut={timedOut} />}
         </div>
       )}
@@ -865,24 +938,27 @@ function deliveryFinished(
   return Boolean(received && (outcome === 'delivered' || outcome === 'accepted'))
 }
 
-function ReceiveTest({ organizationId, inbox, openedAt }: { organizationId: string; inbox: Inbox; openedAt: number }) {
+export function createReceiveChallenge() {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+  const token = Array.from(crypto.getRandomValues(new Uint8Array(10)), (byte) => alphabet[byte & 31]).join('')
+  return { token, subject: 'OpenAgentInbox delivery test ' + token }
+}
+
+function ReceiveTest({ organizationId, inbox }: { organizationId: string; inbox: Pick<Inbox, 'id' | 'email'> }) {
   const { t } = useTranslation()
-  const [deadline, setDeadline] = useState(openedAt + receiveWindow)
+  const [challenge, setChallenge] = useState<ReturnType<typeof createReceiveChallenge>>()
+  const [deadline, setDeadline] = useState<number | null>(null)
+  useEffect(() => {
+    setChallenge(createReceiveChallenge())
+    setDeadline(Date.now() + receiveWindow)
+  }, [])
+  const token = challenge?.token ?? ''
   const timedOut = useTimedOut(deadline)
   const received = useQuery({
-    queryKey: ['onboarding-receive-test', organizationId, inbox.id, openedAt],
-    queryFn: async ({ signal }) => {
-      let cursor: string | undefined
-      do {
-        const page = await listInboxMessages({ data: { organizationId, inboxId: inbox.id, folder: 'all', limit: 100, cursor } })
-        const message = page.items.find((item) => item.direction === 'inbound' && item.createdAt.getTime() >= openedAt)
-        if (message) return message.createdAt
-        cursor = page.nextCursor ?? undefined
-      } while (cursor && !signal.aborted && Date.now() < deadline)
-      return null
-    },
-    enabled: !timedOut,
-    refetchInterval: (query) => query.state.data || Date.now() >= deadline ? false : pollInterval,
+    queryKey: ['onboarding-receive-test', organizationId, inbox.id, token],
+    queryFn: () => getDeliveryTestStatus({ data: { organizationId, input: { inboxId: inbox.id, token } } }),
+    enabled: Boolean(token) && !timedOut,
+    refetchInterval: (query) => query.state.data?.received || !deadline || Date.now() >= deadline ? false : pollInterval,
     refetchIntervalInBackground: true,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -892,14 +968,21 @@ function ReceiveTest({ organizationId, inbox, openedAt }: { organizationId: stri
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
-        <p className="text-sm">{t('onboarding.test.receiveOnly', { address: inbox.email })}</p>
+        <p className="text-sm">{t('onboarding.test.exactSubject', { address: inbox.email })}</p>
         <CopyButton value={inbox.email} variant="ghost" size="icon-sm" />
       </div>
+      {challenge && (
+        <div className="flex items-center gap-2 rounded-lg bg-muted px-3 py-2">
+          <code className="min-w-0 flex-1 break-all text-xs">{challenge.subject}</code>
+          <CopyButton value={challenge.subject} variant="ghost" size="icon-sm" />
+        </div>
+      )}
       <div className="rounded-xl border border-border/80" aria-live="polite">
-        <ReceivedRow receivedAt={received.data} timedOut={timedOut} />
+        {received.data?.received && <p className="px-3 pt-2 text-xs font-medium text-success">{t('onboarding.test.confirmed')}</p>}
+        <ReceivedRow receivedAt={received.data?.receivedAt} timedOut={timedOut} />
       </div>
       {received.isError && <p className={mutedText} role="status">{t('onboarding.test.statusUnavailable')}</p>}
-      {timedOut && !received.data && (
+      {timedOut && !received.data?.received && (
         <Button size="sm" variant="outline" onClick={() => setDeadline(Date.now() + receiveWindow)}>{t('common.retry')}</Button>
       )}
     </>

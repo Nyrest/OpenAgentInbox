@@ -73,10 +73,10 @@ async function readAttachmentBytes(body: ReadableStream<Uint8Array>, length: num
 }
 
 export function registerCoreTools(registry: McpExtensionRegistry): void {
-  writeTool(registry, "domains_set_providers", "Set a domain's receiving and sending providers. Pass null to unlink a provider.",
+  writeTool(registry, "domains_set_providers", "Link one mail provider to a domain for all supported mail operations. Pass null to unlink it.",
     setDomainProviders.extend({ domainId: id }),
-    async ({ domainId, receiveProviderId, sendProviderId }, { services, actor }) =>
-      (await services.domainSetup.link(actor, undefined, domainId, { receiving: receiveProviderId, sending: sendProviderId })).domain);
+    async ({ domainId, providerId, manual }, { services, actor }) =>
+      (await services.domainSetup.link(actor, undefined, domainId, { providerId, manual })).domain);
 
   readOnlyTool(registry, "inboxes_list", "List inboxes accessible to this credential.", inboxList,
     (input, { services, actor }) => services.inboxes.listPage(actor, input));

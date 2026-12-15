@@ -55,6 +55,8 @@ export const zhCN: TranslationCatalog = {
       vendorError: "连接该服务时出错，请重试。",
       stepFailed: "这一步未能完成，请重试。",
       instructionsUnavailable: "暂时无法加载配置说明。",
+      automaticHint: "填写服务商凭据后，OpenAgentInbox 会自动完成邮件配置。",
+      manualHint: "你在服务商处完成邮件配置后，由 OpenAgentInbox 进行验证。",
       permissions: {
         workersScripts: "Account · Workers Scripts: Edit",
         zone: "Zone · Zone: Read",
@@ -85,6 +87,8 @@ export const zhCN: TranslationCatalog = {
       notReceived: "暂未收到",
       dnsDelay: "DNS 可能仍在生效中，请过几分钟再试。",
       receiveOnly: "用任意邮箱给 {{address}} 发一封邮件，我们会在这里等待接收。",
+      exactSubject: "用其他邮箱给 {{address}} 发一封邮件，主题须与下方完全一致。",
+      confirmed: "已收到匹配的邮件。",
       statusUnavailable: "暂时无法获取测试状态。"
     },
     domainReady: "{{domain}} 已就绪",
@@ -687,6 +691,8 @@ export const zhCN: TranslationCatalog = {
     service: {
       cloudflareSendingPermission: "请为 Cloudflare API 令牌添加 Email Sending 权限，然后重新检查。",
       cloudflareAwaitingAddresses: "在这个域名下创建收件箱后，Cloudflare 会自动把该地址的邮件转到这里。",
+      awaitingInboundTest: "服务商配置已就绪。请向该域名下的收件箱发送一封测试邮件以验证收信（如还没有收件箱，请先创建一个）。",
+      manualRoutingCheck: "如果邮件未送达，请检查 Cloudflare 电子邮件路由的 MX 记录、确认路由指向正确的 Worker，并核对 Webhook 地址和签名密钥。",
       receiving: "收信",
       sending: "发信",
       ready: "已就绪",

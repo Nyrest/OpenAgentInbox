@@ -3,7 +3,7 @@ import { normalizedDomain, parseObject, ProviderError, requestJson, textField, t
 
 const baseUrl = "https://api.resend.com";
 
-export type ResendDomainRecord = { type: "MX" | "TXT" | "CNAME"; name: string; value: string; priority?: number; purpose: string };
+export type ResendDomainRecord = { type: "MX" | "TXT" | "CNAME"; name: string; value: string; priority?: number; status?: string; purpose: string };
 export type ResendDomain = {
   id: string;
   name: string;
@@ -30,7 +30,7 @@ function parseRecords(value: unknown, domain: string): ResendDomainRecord[] {
     const content = textField(record.value)?.replace(/^"|"$/g, "").trim();
     if ((type !== "MX" && type !== "TXT" && type !== "CNAME") || !name || !content) continue;
     const priority = typeof record.priority === "number" ? record.priority : type === "MX" ? 10 : undefined;
-    records.push({ type, name: fullName(name, domain), value: content, priority, purpose: textField(record.record) ?? "" });
+    records.push({ type, name: fullName(name, domain), value: content, priority, ...(textField(record.status) ? { status: textField(record.status) } : {}), purpose: textField(record.record) ?? "" });
   }
   return records;
 }

@@ -185,11 +185,9 @@ export const adminRoutes = [
   }),
   defineRoute({
     method: "put", path: "/domains/{domainId}/providers", operationId: "setDomainProviders",
-    summary: "Set the domain's receiving and sending providers", tag: "Domains",
+    summary: "Link one mail provider to the domain or unlink it", tag: "Domains",
     body: schemas.setDomainProviders, response: schemas.domain,
-    handle: async ({ services, actor, params, body }) => (await services.domainSetup.link(actor, undefined, params.domainId, {
-      receiving: body.receiveProviderId, sending: body.sendProviderId,
-    })).domain,
+    handle: async ({ services, actor, params, body }) => (await services.domainSetup.link(actor, undefined, params.domainId, body)).domain,
   }),
   defineRoute({
     ...empty, ...memo, method: "delete", path: "/organizations/{organizationId}/domains/{domainId}", operationId: "deleteDomain",

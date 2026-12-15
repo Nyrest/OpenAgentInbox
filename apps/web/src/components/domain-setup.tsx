@@ -1,7 +1,7 @@
 import type { DomainSetupView, ServiceLink } from '@openagentinbox/core'
 import { formatTime } from '@openagentinbox/i18n'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -21,6 +21,8 @@ import {
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ProviderBrandIcon } from '@/components/brand-icons'
+import { SetupModeChoice, TestStep } from '@/components/mail-onboarding'
+import { ProviderCapabilityBadges } from '@/components/provider-capability-badges'
 import { DnsRecordsTable } from '@/components/dns-records-table'
 import {
   errorText,
@@ -82,6 +84,7 @@ export function DomainSetupDialog({
 }: { open: boolean; onOpenChange: (open: boolean) => void; domainId: string; onChanged: () => void }) {
   const { t } = useTranslation()
   const { organizationId } = useWorkspace()
+  const navigate = useNavigate()
   const [step, setStep] = useState(2)
   const [view, setView] = useState<DomainSetupView | null>(null)
   const [checkedAt, setCheckedAt] = useState<Date | null>(null)
@@ -104,11 +107,13 @@ export function DomainSetupDialog({
     setCheckedAt(null)
     check.reset()
     setStep(2)
-    check.mutate(undefined, { onSuccess: (data) => setStep(data.services.receiving || data.services.sending ? 2 : 1) })
+    check.mutate(undefined, { onSuccess: (data) => setStep(linkedProviderId(data.domain) ? 2 : 1) })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, organizationId, domainId])
 
-  const labels = [t('domains.steps.domain'), t('domains.steps.services'), t('domains.steps.records')]
+  const labels: string[] = [t('domains.steps.domain'), t('metrics.filterProvider'), t('domains.steps.records')]
+  const needsTest = view && awaitingTest(view)
+  if (needsTest || step === 3) labels.push(t('onboarding.steps.test'))
   const title = view?.domain.name ?? t('common.loading')
 
   return (
@@ -143,7 +148,6 @@ export function DomainSetupDialog({
           <ServicesStep
             view={view}
             onSaved={(next) => { updateView(next); setStep(2) }}
-            onRefresh={(routing) => check.mutate(routing)}
           />
         )}
 
@@ -154,8 +158,17 @@ export function DomainSetupDialog({
             onView={updateView}
             checkedAt={checkedAt}
             onChangeServices={() => setStep(1)}
+            onContinue={needsTest ? () => setStep(3) : undefined}
             onClose={() => onOpenChange(false)}
           />
+        )}
+        {step === 3 && view && organizationId && (
+          <TestStep organizationId={organizationId} variant="dialog" view={view}
+            onDone={() => { check.mutate(undefined); onOpenChange(false) }}
+            onOpenInbox={async (inbox) => {
+              await navigate({ to: '/inbox', search: { view: 'inbox', inboxId: inbox.id } })
+              onOpenChange(false)
+            }} />
         )}
       </DialogContent>
     </Dialog>
@@ -170,68 +183,57 @@ export function cleanDomainName(value: string) {
 // Step 2: services
 // ---------------------------------------------------------------------------
 
+// A split legacy domain needs an explicit choice before its existing routes can change.
+export function linkedProviderId({ receiveProviderId, sendProviderId }: Pick<DomainSetupView['domain'], 'receiveProviderId' | 'sendProviderId'>) {
+  if (receiveProviderId && sendProviderId && receiveProviderId !== sendProviderId) return undefined
+  return receiveProviderId ?? sendProviderId
+}
+
 function ServicesStep({
-  view, onSaved, onRefresh,
-}: { view: DomainSetupView; onSaved: (view: DomainSetupView) => void; onRefresh: (routing?: RoutingChoice) => void }) {
+  view, onSaved,
+}: { view: DomainSetupView; onSaved: (view: DomainSetupView) => void }) {
   const { t } = useTranslation()
-  const { organizationId } = useWorkspace()
-  const [receiving, setReceiving] = useState(view.domain.receiveProviderId)
-  const [sending, setSending] = useState(view.domain.sendProviderId)
-  const domain = view.domain.name
+  const linked = linkedProviderId(view.domain)
+  const [providerId, setProviderId] = useState(linked)
+  const [manual, setManual] = useState(view.manual ?? false)
+  const connections = view.connections.filter((c) => c.enabled && (c.capabilities.receive || c.capabilities.send))
+  const selected = connections.find((connection) => connection.id === providerId)
+  const movesMail = view.mailHost && selected?.capabilities.receive && view.mailHost.id !== selected.driver
 
   const save = useMutation({
-    mutationFn: () => linkDomainServices({
-      data: {
-        organizationId: organizationId!,
-        domainId: view.domain.id,
-        input: {
-          ...(receiving !== view.domain.receiveProviderId ? { receiving } : {}),
-          ...(sending !== view.domain.sendProviderId ? { sending } : {}),
-        },
-      },
+    mutationFn: (providerId: string | null) => linkDomainServices({
+      data: { organizationId: view.domain.organizationId, domainId: view.domain.id, input: { providerId, manual: providerId ? manual : false } },
     }),
     onSuccess: onSaved,
   })
 
-  const receivingProviders = view.connections.filter((connection) => connection.enabled && connection.capabilities.receive)
-  const sendingProviders = view.connections.filter((connection) => connection.enabled && connection.capabilities.send)
-  const chosenReceiving = receivingProviders.find((connection) => connection.id === receiving)
-  const movesMail = view.mailHost && chosenReceiving && view.mailHost.id !== chosenReceiving.driver
-
   return (
     <>
       <DialogBody className="space-y-5">
-        <div className="space-y-1">
-          <p className="text-sm font-semibold">{t('domains.services.title', { domain })}</p>
-          <p className="text-xs text-muted-foreground leading-relaxed">{t('domains.services.description')}</p>
-        </div>
-
+        <p className="text-sm text-muted-foreground">{t('providerSetup.chooserDescription')}</p>
+        {linked === undefined && (
+          <Alert variant="warning">
+            <AlertTriangle />
+            <AlertTitle>{t('domains.services.changeServices')}</AlertTitle>
+            <AlertDescription>
+              <div>{t('domains.service.receiving')} <strong>{view.services.receiving?.name}</strong></div>
+              <div>{t('domains.service.sending')} <strong>{view.services.sending?.name}</strong></div>
+            </AlertDescription>
+          </Alert>
+        )}
         <ServiceChoice
-          role="receive"
-          domain={domain}
-          connections={receivingProviders}
-          selected={receiving}
-          onSelect={setReceiving}
-          service={view.services.receiving}
-          onCheck={onRefresh}
+          connections={connections}
+          selected={providerId}
+          onSelect={setProviderId}
+          service={linked ? view.services.receiving ?? view.services.sending : null}
         />
+        {(selected || view.manual) && <SetupModeChoice manual={manual} onChange={setManual} disabled={save.isPending} />}
         {movesMail && view.mailHost && (
           <Alert variant="warning">
             <AlertTriangle />
-            <AlertDescription>{t('domains.services.movesMail', { domain, host: view.mailHost.name })}</AlertDescription>
+            <AlertDescription>{t('domains.services.movesMail', { domain: view.domain.name, host: view.mailHost.name })}</AlertDescription>
           </Alert>
         )}
-
-        <ServiceChoice
-          role="send"
-          domain={domain}
-          connections={sendingProviders}
-          selected={sending}
-          onSelect={setSending}
-          service={view.services.sending}
-          onCheck={onRefresh}
-        />
-
         {save.isError && (
           <Alert variant="destructive">
             <XCircle />
@@ -240,7 +242,8 @@ function ServicesStep({
         )}
       </DialogBody>
       <DialogFooter className="border-t border-border/70 bg-muted/30 px-6 py-3.5">
-        <Button size="sm" onClick={() => save.mutate()} disabled={save.isPending}>
+        <Button size="sm" onClick={() => providerId !== undefined && save.mutate(providerId)}
+          disabled={save.isPending || (!selected && !(providerId === null && linked))}>
           {save.isPending && <Loader2 className="size-3.5 animate-spin" />}
           <span>{t('common.continue')}</span>
         </Button>
@@ -250,63 +253,49 @@ function ServicesStep({
 }
 
 export function ServiceChoice({
-  role, domain, connections, selected, onSelect, service, onCheck,
+  connections, selected, onSelect, service,
 }: {
-  role: ServiceLink['role']
-  domain: string
   connections: Connection[]
-  selected: string | null
+  selected: string | null | undefined
   onSelect: (id: string | null) => void
   service: ServiceLink | null
-  onCheck: (routing?: RoutingChoice) => void
 }) {
   const { t } = useTranslation()
-  const label = t(role === 'receive' ? 'domains.services.receive' : 'domains.services.send')
-  const id = `domain-provider-${role}`
   const connection = connections.find((candidate) => candidate.id === selected)
-  const linkedService = service?.id === selected ? service : null
-  const unavailableService = service && !connections.some((candidate) => candidate.id === service.id) ? service : null
-  const canChoose = connections.length > 0 || service !== null
-  const hint = connection?.driver === 'cloudflare' ? t('domains.services.managedByCloudflare')
-    : connection ? t('domains.services.needsDns')
-      : selected ? t('domains.services.turnedOff')
-        : t(role === 'receive' ? 'domains.services.noneReceiveHint' : 'domains.services.noneSendHint')
+  const unavailable = service && !connections.some((candidate) => candidate.id === service.id) ? service : null
   return (
     <div className="space-y-2">
-      {canChoose ? (
+      {(connections.length > 0 || service) && (
         <>
-          <Label htmlFor={id}>{label}</Label>
-          <Select value={selected ?? '__none__'} onValueChange={(value) => onSelect(value === '__none__' ? null : value)}>
-            <SelectTrigger id={id} className="w-full">
-              <SelectValue>{selected === null ? t('domains.services.none') : connection?.name ?? linkedService?.name}</SelectValue>
+          <Label htmlFor="domain-provider">{t('metrics.filterProvider')}</Label>
+          <Select value={selected ?? ''} onValueChange={(value) => onSelect(value === '__none__' ? null : value)}>
+            <SelectTrigger id="domain-provider" className="w-full">
+              <SelectValue placeholder={t('domains.services.none')}>{connection?.name ?? unavailable?.name}</SelectValue>
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="__none__">{t('domains.services.none')}</SelectItem>
-              {unavailableService && <SelectItem value={unavailableService.id} disabled>{unavailableService.name}</SelectItem>}
+              {service && <SelectItem value="__none__">{t('domains.services.none')}</SelectItem>}
+              {unavailable && <SelectItem value={unavailable.id} disabled>{unavailable.name}</SelectItem>}
               {connections.map((candidate) => (
                 <SelectItem key={candidate.id} value={candidate.id}>{candidate.name}</SelectItem>
               ))}
             </SelectContent>
           </Select>
         </>
-      ) : (
+      )}
+      {connection && (
         <>
-          <p className="text-sm font-medium">{label}</p>
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-            <p className="text-muted-foreground">
-              {t(role === 'receive' ? 'domains.services.noReceiveProvider' : 'domains.services.noSendProvider')}
-            </p>
-            <Link to="/providers" className="font-medium text-primary underline-offset-4 hover:underline">
-              {t('domains.services.addProvider')}
-            </Link>
-          </div>
+          <ProviderCapabilityBadges capabilities={connection.capabilities} />
+          <p className="text-xs text-muted-foreground">
+            {t(connection.driver === 'cloudflare' ? 'domains.services.managedByCloudflare' : 'domains.services.needsDns')}
+          </p>
         </>
       )}
-      {linkedService && connection ? (
-        <ul className="rounded-xl border border-border/80">
-          <ServiceRow service={linkedService} domain={domain} onCheck={onCheck} />
-        </ul>
-      ) : canChoose && <p className="text-xs leading-relaxed text-muted-foreground">{hint}</p>}
+      {selected && !connection && <p className="text-xs text-muted-foreground">{t('domains.services.turnedOff')}</p>}
+      {!connections.length && (
+        <Link to="/providers" className="text-xs font-medium text-primary underline-offset-4 hover:underline">
+          {t('domains.services.addProvider')}
+        </Link>
+      )}
     </div>
   )
 }
@@ -314,6 +303,11 @@ export function ServiceChoice({
 // ---------------------------------------------------------------------------
 // Step 3: DNS records
 // ---------------------------------------------------------------------------
+
+function awaitingTest(view: DomainSetupView) {
+  const reason = view.services.receiving?.reason
+  return reason === 'cloudflareAwaitingAddresses' || reason === 'awaitingInboundTest'
+}
 
 export function RecordsStep({
   organizationId, view, onView, variant = 'dialog', checkedAt, onContinue, onChangeServices, onClose,
@@ -335,15 +329,16 @@ export function RecordsStep({
   const manual = view.records.filter((record) => record.provider !== 'cloudflare')
   const pending = manual.some((record) => !record.optional && record.state !== 'ok')
   const managed = managedEmailService(view)
+  const managedRecords = view.manual ? view.records.filter((record) => record.provider === 'cloudflare') : []
   const required = view.records.filter((record) => !record.optional)
   const requiredDone = required.filter((record) => record.state === 'ok').length
   const [lastCheck, setLastCheck] = useState(checkedAt ?? null)
-  const automationReady = view.automation?.state === 'ready'
+  const automationReady = !view.manual && view.automation?.state === 'ready'
   const sending = view.services.sending
-  const canContinue = view.ready || (view.services.receiving?.reason === 'cloudflareAwaitingAddresses'
+  const canContinue = view.ready || (awaitingTest(view)
     && view.domain.status === 'verified' && requiredDone === required.length
     && (!sending || sending.status === 'ready' || sending.status === 'info'))
-  const canAutomate = Boolean(view.automation) && (pending || managed)
+  const canAutomate = !view.manual && Boolean(view.automation) && (pending || managed)
   const updateView = (next: DomainSetupView) => {
     setLastCheck(new Date())
     onView(next)
@@ -460,6 +455,13 @@ export function RecordsStep({
           </details>
         )}
 
+        {managedRecords.length > 0 && (
+          <details className="space-y-3" open={managedRecords.some((record) => record.state !== 'ok')}>
+            <summary className="cursor-pointer text-sm font-medium">{t('domains.services.managedByCloudflare')}</summary>
+            <DnsRecordsTable records={managedRecords} domain={domain} services={view.services} />
+          </details>
+        )}
+
         <CustomRecords organizationId={organizationId} domainId={domainId} domain={domain} />
 
         {!view.ready && !onContinue && <p className="text-2xs text-muted-foreground leading-relaxed">{t('domains.records.propagation')}</p>}
@@ -501,10 +503,10 @@ export function RecordsStep({
 }
 
 function managedEmailService(view: DomainSetupView) {
-  if (view.automation?.state !== 'ready') return null
+  if (view.manual || view.automation?.state !== 'ready') return null
   const { sending, receiving } = view.services
-  if (sending?.status === 'pending' && sending.reason === 'cloudflareManagesSending') return sending
-  if (receiving?.reason === 'cloudflareRoutingOff'
+  if (sending?.status === 'pending' && !sending.requiresDashboard && sending.reason === 'cloudflareManagesSending') return sending
+  if (receiving?.reason === 'cloudflareRoutingOff' && !receiving.requiresDashboard
     && view.records.some((record) => record.provider === 'cloudflare' && record.group === 'receiving')) return receiving
   return null
 }
@@ -515,18 +517,22 @@ function ServicesStatus({ view, onCheck }: { view: DomainSetupView; onCheck: (ro
   return (
     <ul className="divide-y divide-border/70 rounded-xl border border-border/80">
       {services.map((service) => (
-        <ServiceRow key={`${service.role}-${service.id}`} service={service} managed={service === managedEmailService(view)} domain={view.domain.name} onCheck={onCheck} />
+        <ServiceRow key={`${service.role}-${service.id}`} service={service} manual={view.manual} managed={service === managedEmailService(view)} domain={view.domain.name} onCheck={onCheck} />
       ))}
     </ul>
   )
 }
 
-function ServiceRow({ service, managed = false, domain, onCheck }: { service: ServiceLink; managed?: boolean; domain: string; onCheck: (routing?: RoutingChoice) => void }) {
+function ServiceRow({ service, manual, managed, domain, onCheck }: { service: ServiceLink; manual?: boolean; managed: boolean; domain: string; onCheck: (routing?: RoutingChoice) => void }) {
   const { t } = useTranslation()
   const driverName = useDriverName()
   const provider = driverName(service.driver)
+  const routingChoice = service.reason === 'cloudflareCatchAllConflict' || service.reason === 'cloudflareRoutingChoice'
+  const manualRouting = manual && service.driver === 'cloudflare' && service.role === 'receive'
   const message = service.status === 'error'
     ? t('domains.service.vendorError', { provider, message: service.message ?? '' })
+    : manualRouting && (routingChoice || service.reason === 'cloudflareAwaitingAddresses') ? t('domains.service.manualRoutingCheck')
+    : manual && (service.reason === 'resendNotAdded' || service.reason === 'sesNotAdded') ? t('onboarding.connect.manualHint')
     : service.reason === 'cloudflareCatchAllConflict' ? t('providerSetup.cloudflare.catchAllTitle')
     : service.reason === 'cloudflareRoutingChoice' ? t('providerSetup.cloudflare.routingTitle')
     : managed && service.reason === 'cloudflareManagesSending' ? t('domains.services.managedByCloudflare')
@@ -548,7 +554,10 @@ function ServiceRow({ service, managed = false, domain, onCheck }: { service: Se
           <span className="truncate text-sm font-medium">{service.name}</span>
         </div>
         {message && <p className="text-xs text-muted-foreground leading-relaxed break-words">{message}</p>}
-        {(service.reason === 'cloudflareCatchAllConflict' || service.reason === 'cloudflareRoutingChoice') && (
+        {manualRouting && service.reason === 'awaitingInboundTest' && (
+          <p className="text-xs text-muted-foreground">{t('domains.service.manualRoutingCheck')}</p>
+        )}
+        {!manual && routingChoice && (
           <div className="space-y-2">
             <p className="text-xs">{service.reason === 'cloudflareCatchAllConflict' && service.message
               ? t('providerSetup.cloudflare.catchAllBody', { target: service.message })
@@ -559,7 +568,7 @@ function ServiceRow({ service, managed = false, domain, onCheck }: { service: Se
             </div>
           </div>
         )}
-        {!managed && (service.reason === 'cloudflareManagesSending' || service.reason === 'cloudflareSendingPermission' || service.reason === 'cloudflareRoutingOff') && (
+        {!managed && ((manualRouting && service.status !== 'ready') || service.requiresDashboard || service.reason === 'cloudflareManagesSending' || service.reason === 'cloudflareSendingPermission' || service.reason === 'cloudflareRoutingOff') && (
           <Button asChild size="sm" variant="outline" className="h-7">
             <a href="https://dash.cloudflare.com/" target="_blank" rel="noreferrer">
               <span>{t('domains.service.openCloudflare')}</span>

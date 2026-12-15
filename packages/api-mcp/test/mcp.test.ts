@@ -170,9 +170,9 @@ test("official MCP client discovers and calls all core tool families with a scop
     expect(names).toHaveLength(34);
     expect(names.every((name) => /^[A-Za-z0-9._-]+$/.test(name))).toBe(true);
     const unlinked = await client.callTool({
-      name: "domains_set_providers", arguments: { domainId: "mcp-link-domain", receiveProviderId: null },
+      name: "domains_set_providers", arguments: { domainId: "mcp-link-domain", providerId: null },
     });
-    expect(unlinked.structuredContent).toMatchObject({ id: "mcp-link-domain", receiveProviderId: null });
+    expect(unlinked.structuredContent).toMatchObject({ id: "mcp-link-domain", receiveProviderId: null, sendProviderId: null });
     const inboxes = await client.callTool({ name: "inboxes_list" });
     expect(inboxes.structuredContent).toMatchObject({ items: [{ id: "mcp-inbox" }], nextCursor: null });
     const other = await client.callTool({ name: "messages_get", arguments: { inboxId: "other-inbox", messageId: "other-message" } });
@@ -209,7 +209,7 @@ test("MCP rejects linking a losing domain claim before calling a provider", asyn
   const previousCalls = vendorFetch.mock.calls.length;
   await withClient(keyHeaders, async (client) => {
     const result = await client.callTool({
-      name: "domains_set_providers", arguments: { domainId: "losing-domain", sendProviderId: "mcp-resend" },
+      name: "domains_set_providers", arguments: { domainId: "losing-domain", providerId: "mcp-resend" },
     });
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({ error: { code: "conflict" } });
@@ -235,7 +235,7 @@ test("MCP uses attachment-only permission and supports bounded binary reads", as
     });
     const message = await client.callTool({ name: "messages_get", arguments: { inboxId: "mcp-inbox", messageId: "mcp-message" } });
     expect(message.isError).toBe(true);
-    const link = await client.callTool({ name: "domains_set_providers", arguments: { domainId: "mcp-link-domain" } });
+    const link = await client.callTool({ name: "domains_set_providers", arguments: { domainId: "mcp-link-domain", providerId: null } });
     expect(link.structuredContent).toMatchObject({ error: { code: "forbidden" } });
   });
 });

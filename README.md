@@ -12,7 +12,7 @@ OpenAgentInbox gives your team and your agents real email addresses on your own 
 ## ✨ Features
 
 - 📥 **One inbox for everything.** Create as many inboxes as you need and read them all in a unified view, with threads, labels, attachments, drafts and scheduled sending.
-- 🔌 **Bring your own mail service.** Choose separate receiving and sending providers for each domain using Cloudflare, Resend or Amazon SES.
+- 🔌 **Bring your own mail service.** Choose one Cloudflare, Resend or Amazon SES connection per domain. Reuse the same connection across multiple domains.
 - 🌐 **Custom domains.** Add your domains and follow guided DNS steps. Cloudflare DNS setup asks you to confirm changes to existing MX and SPF records.
 - 🤖 **Built for agents.** Every inbox is available through a REST API and an MCP server, with scoped API keys or OAuth sign-in.
 - 🔔 **Events and webhooks.** Get notified when mail arrives or delivery status changes, through MCP subscriptions or signed webhooks.

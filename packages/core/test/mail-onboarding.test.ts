@@ -160,11 +160,11 @@ test("detects DNS and existing mail, normalizes the name and recommends provider
   mx.set("other.example", ["aspmx.l.google.com."]);
   expect(await service.detect(actor, org, { domain: " Cloud.Example. " })).toMatchObject({
     domain: "cloud.example", dnsHost: { id: "cloudflare" }, mailHost: null, hasExistingMail: false,
-    suggestedSubdomain: "agents.cloud.example", recommendation: { receiving: "cloudflare", sending: "cloudflare" },
+    suggestedSubdomain: "agents.cloud.example", recommendation: "cloudflare",
   });
   expect(await service.detect(actor, org, { domain: "other.example" })).toMatchObject({
     dnsHost: { id: "godaddy" }, mailHost: { id: "google" }, hasExistingMail: true,
-    suggestedSubdomain: "agents.other.example", recommendation: { receiving: "resend", sending: "resend" },
+    suggestedSubdomain: "agents.other.example", recommendation: "resend",
   });
   await expect(service.detect(actor, org, { domain: "invalid..example" })).rejects.toBeInstanceOf(ValidationError);
   await expect(service.detect(actor, org, { domain: "example.com/path" })).rejects.toBeInstanceOf(ValidationError);
@@ -182,15 +182,17 @@ test("recommends the sole dual-capability connection and reuses a prepared domai
   const org = await createOrg();
   const connection = await providers.create(actor, org, { driver: "resend", name: "Resend", fields: { apiKey: resendKey, webhookSecret: signingSecret } });
   ns.set("cloud.example", ["serena.ns.cloudflare.com"]);
-  const started = await service.start(actor, org, { domain: "CLOUD.example", receiving: null, sending: connection.id });
+  const started = await service.start(actor, org, { domain: "CLOUD.example", providerId: connection.id });
   mx.set("cloud.example", ["inbound.us-east-1.rmta.net"]);
   expect(await service.detect(actor, org, { domain: "cloud.example" })).toMatchObject({
     existingDomainId: started.domain.id, hasExistingMail: true,
-    connections: [{ id: connection.id, canManageZone: false }], recommendation: { receiving: "resend", sending: "resend" },
+    connections: [{ id: connection.id, canManageZone: false }], recommendation: "resend",
   });
-  const reused = await service.start(actor, org, { domain: "cloud.example.", receiving: null, sending: connection.id });
+  const reused = await service.start(actor, org, { domain: "cloud.example.", providerId: connection.id });
   expect(reused.domain.id).toBe(started.domain.id);
-  await expect(service.start(actor, org, { domain: "new.example", receiving: null, sending: null })).rejects.toBeInstanceOf(ValidationError);
+  expect(reused.services.receiving?.id).toBe(connection.id);
+  expect(reused.services.sending?.id).toBe(connection.id);
+  await expect(service.start(actor, org, { domain: "new.example", providerId: "" })).rejects.toBeInstanceOf(ValidationError);
 });
 
 test("compares every live MX with the linked SES receiving region for this workspace and domain", async () => {
@@ -241,10 +243,10 @@ test("connects Cloudflare using a parent zone, reuses the account, and checks zo
   expect(JSON.stringify(again)).not.toContain(replacement);
   expect((await providers.readStoredFields(actor, org, first.connection.id)).fields.apiToken).toBe(replacement);
   expect(await service.detect(actor, org, { domain: input.domain })).toMatchObject({
-    connections: [{ id: first.connection.id, canManageZone: true }], recommendation: { receiving: "cloudflare", sending: "cloudflare" },
+    connections: [{ id: first.connection.id, canManageZone: true }], recommendation: "cloudflare",
   });
   expect(await service.detect(actor, org, { domain: "other.example" })).toMatchObject({ connections: [{ canManageZone: false }] });
-  const started = await service.start(actor, org, { domain: input.domain, receiving: first.connection.id, sending: null });
+  const started = await service.start(actor, org, { domain: input.domain, providerId: first.connection.id });
   expect(started.records.filter((record) => record.type === "MX")).toMatchObject([{ name: input.domain, value: "route5.mx.cloudflare.net" }]);
   expect(started.automation?.state).toBe("ready");
   mx.set(input.domain, ["route5.mx.cloudflare.net"]);

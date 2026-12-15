@@ -4,7 +4,7 @@ import { createI18n } from '@openagentinbox/i18n'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nextProvider } from 'react-i18next'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { ConnectAccountFeedback, MailPlanStep } from './mail-onboarding'
+import { ConnectAccountFeedback, createReceiveChallenge, MailPlanStep, SetupModeChoice } from './mail-onboarding'
 
 test('mail onboarding plan recommends a subdomain for existing mail and disables Cloudflare on other DNS hosts', () => {
   const i18n = createI18n('en')
@@ -16,33 +16,38 @@ test('mail onboarding plan recommends a subdomain for existing mail and disables
     hasExistingMail: true,
     suggestedSubdomain: 'agents.example.com',
     connections: [],
-    recommendation: { receiving: 'resend', sending: 'resend' },
+    recommendation: 'resend',
   }
-  const render = (hasExistingMail: boolean) => renderToStaticMarkup(
+  const render = (hasExistingMail: boolean, manual = false) => renderToStaticMarkup(
     <I18nextProvider i18n={i18n}>
       <TooltipProvider>
         <MailPlanStep
+          manual={manual}
           detection={{ ...detection, hasExistingMail }}
           useSubdomain={hasExistingMail}
           onAddressChange={() => {}}
           prefix="agents"
           onPrefixChange={() => {}}
-          services={detection.recommendation}
+          service={detection.recommendation}
           onServiceChange={() => {}}
-          reusable={{ receiving: undefined, sending: undefined }}
+          onAccountChange={() => {}}
         />
       </TooltipProvider>
     </I18nextProvider>,
   )
 
   const markup = render(true)
+  expect(markup.match(/aria-pressed="true"/g)).toHaveLength(1)
+  expect(markup).not.toContain(i18n.t('onboarding.plan.receiving'))
+  expect(markup).not.toContain(i18n.t('onboarding.plan.sending'))
   expect(markup).toContain('role="radio"')
   expect(markup).toContain(i18n.t('onboarding.plan.useAddress', { domain: 'agents.example.com' }))
   expect(markup).toContain(i18n.t('onboarding.plan.movesMail'))
   expect(markup).toContain(i18n.t('providerSetup.recommended'))
-  expect(markup.match(/<button[^>]* disabled=""[^>]*>/g)).toHaveLength(2)
+  expect(markup.match(/<button[^>]* disabled=""[^>]*>/g)).toHaveLength(1)
   expect(markup).toContain(i18n.t('onboarding.plan.cloudflareDns').replace("'", '&#x27;'))
   expect(render(false)).not.toContain('role="radio"')
+  expect(render(false, true)).not.toContain(' disabled=""')
 })
 
 test('ConnectAccountCard feedback renders the missing Cloudflare permissions by name', () => {
@@ -58,4 +63,26 @@ test('ConnectAccountCard feedback renders the missing Cloudflare permissions by 
   expect(markup).toContain(i18n.t('onboarding.connect.permissions.workersScripts'))
   expect(markup).toContain(i18n.t('onboarding.connect.editToken'))
   expect(markup).not.toContain(i18n.t('onboarding.connect.permissions.zoneSettings'))
+})
+
+test('offers both setup modes and explains the selected mode', () => {
+  const i18n = createI18n('en')
+  for (const manual of [false, true]) {
+    const markup = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n}>
+        <SetupModeChoice manual={manual} onChange={() => {}} />
+      </I18nextProvider>,
+    )
+    expect(markup).toContain(i18n.t('providers.enterSettingsManually'))
+    expect(markup).toContain(i18n.t('providerSetup.automatic'))
+    expect(markup).toContain(i18n.t(manual ? 'onboarding.connect.manualHint' : 'onboarding.connect.automaticHint'))
+    expect(markup.match(/aria-pressed="true"/g)).toHaveLength(1)
+  }
+})
+
+test('generates a fresh exact subject for the inbound delivery check', () => {
+  const { token, subject } = createReceiveChallenge()
+  expect(token).toMatch(/^[A-Z2-7]{10}$/)
+  expect(subject).toBe('OpenAgentInbox delivery test ' + token)
+  expect(createReceiveChallenge().token).not.toBe(token)
 })

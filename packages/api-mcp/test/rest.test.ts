@@ -223,7 +223,7 @@ test("publishes provider capabilities and domain roles and rejects provider muta
   expect(await (await request(path)).json()).toEqual([linked]);
 });
 
-test("assigns domain providers with the domain scope and rejects local parts that cannot receive outbound mail", async () => {
+test("links one provider for all supported domain roles and rejects invalid local parts", async () => {
   const provider = await providers.create({ credential: "session", userId: "user-a", scopes: [] }, "org-a", {
     driver: "cloudflare", name: "Domain link fixture", fields: {
       accountId: "fixture-account", apiToken: "cloudflare-api-test-token", webhookSecret: "cloudflare-domain-link-fixture-secret",
@@ -231,17 +231,19 @@ test("assigns domain providers with the domain scope and rejects local parts tha
   });
   await db.insert(domains).values({ id: "domain-link", organizationId: "org-a", name: "api-link.example" });
   const path = "/domains/domain-link/providers";
-  expect((await request(path, json("PUT", { receiveProviderId: provider.id }), "limited")).status).toBe(403);
-  expect((await request("/domains/domain-b/providers", json("PUT", { receiveProviderId: provider.id }))).status).toBe(404);
-  const linked = await request(path, json("PUT", { receiveProviderId: provider.id, sendProviderId: provider.id }));
+  expect((await request(path, json("PUT", { providerId: provider.id }), "limited")).status).toBe(403);
+  expect((await request("/domains/domain-b/providers", json("PUT", { providerId: provider.id }))).status).toBe(404);
+  expect((await request(path, json("PUT", { receiveProviderId: provider.id, sendProviderId: null }))).status).toBe(400);
+  expect((await request(path, json("PUT", {}))).status).toBe(400);
+  const linked = await request(path, json("PUT", { providerId: provider.id }));
   expect(linked.status).toBe(200);
-  expect(await linked.json()).toMatchObject({ id: "domain-link", receiveProviderId: provider.id, sendProviderId: provider.id });
+  expect(await linked.json()).toMatchObject({ id: "domain-link", providerId: provider.id, receiveProviderId: provider.id, sendProviderId: provider.id });
   const cleared = await request(path, {
-    ...json("PUT", { sendProviderId: null }),
+    ...json("PUT", { providerId: null }),
     headers: { "content-type": "application/json", authorization: "Bearer oauth-api" },
   }, null);
   expect(cleared.status).toBe(200);
-  expect(await cleared.json()).toMatchObject({ receiveProviderId: provider.id, sendProviderId: null });
+  expect(await cleared.json()).toMatchObject({ receiveProviderId: null, sendProviderId: null });
   expect(getOpenApiDocument().paths?.["/domains/{domainId}/providers"]?.put).toMatchObject({ operationId: "setDomainProviders" });
 
   const invalid = { domainId: "domain-a", localPart: "orders!ops" };
@@ -301,7 +303,7 @@ test("REST applies pending ownership TXT with a scoped Cloudflare token and reje
   calls.length = 0;
   expect((await requestJson(path + "/preview", "POST", body)).status).toBe(409);
   expect((await requestJson(path + "/apply", "POST", body)).status).toBe(409);
-  expect((await requestJson(`/domains/${pending.id}/providers`, "PUT", { sendProviderId: provider.id })).status).toBe(409);
+  expect((await requestJson(`/domains/${pending.id}/providers`, "PUT", { providerId: provider.id })).status).toBe(409);
   expect(calls).toEqual([]);
   await providers.remove(owner, "org-a", provider.id);
 });

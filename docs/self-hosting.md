@@ -53,7 +53,13 @@ For maintainers, GHCR initially makes new packages private. After the first succ
 
 Run `docker compose logs app` and open the latest setup link ending in `/welcome#token=…`. Keep the link and logs private. Creating the first administrator invalidates the setup tokens. For an alternate Compose file, use the same `-f` options for `logs` that you used for `up`.
 
-Use the setup guide or **Providers** to connect and test mail services. In **Domains**, select the receiving and sending providers, verify ownership, and create an inbox. Use the webhook URL shown for each provider when configuring that service. [Provider capabilities and setup links](provider-capabilities.md)
+Use the setup guide or **Providers** to connect and test mail services. In **Domains**, choose one mail service per domain, verify ownership, and create an inbox. Use the webhook URL shown for each provider when configuring that service. [Provider capabilities and setup links](provider-capabilities.md)
+
+Choose automatic setup to let the application configure the service with its API credentials. For Cloudflare, supply a scoped API token. Email Routing and Email Sending manage their mail records. Resolve existing MX or SPF conflicts in Cloudflare. The workspace ownership TXT record is separate.
+
+Choose manual setup to manage the domain at Cloudflare, Resend or Amazon SES yourself. Domain checks then read the configuration without changing vendor settings. For a manually deployed Cloudflare Worker, configure the matching signing secret and webhook URL, then route the test address to that Worker. Resend and SES still require credentials to read domain status. Check each required DNS record and complete any pending verification in the provider dashboard.
+
+For an inbound domain, run the inbox test after DNS verification. A receive-only inbox shows a unique subject to copy into an email from another mailbox. A domain with both capabilities can send a test to itself. Only a matching inbound message through the linked service confirms reception. Changing credentials or switching services requires another test.
 
 Manage sign-up policy and the webhook public URL in **Settings → System**. The webhook URL uses `BETTER_AUTH_URL` when no separate origin is set. Configure the embedding model and optional reranker in **Settings → AI Features** or the setup guide. Full-text search is available before you configure AI.
 

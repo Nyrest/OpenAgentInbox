@@ -175,9 +175,7 @@ function SetupWizardPage() {
 
   function renderEmailStep() {
     const domains = domainSummaries.data ?? []
-    const verifiedDomains = domains.filter((domain) => domain.status === 'verified')
-    const readyDomain = verifiedDomains.find((domain) => (domain.receiving || domain.sending)
-      && domain.records.total > 0 && domain.records.verified >= domain.records.total) ?? verifiedDomains[0]
+    const readyDomain = domains.find((domain) => domain.setupReady)
     const readyDomainName = finishedDomainName ?? readyDomain?.name
     const showSummary = !addingAnotherDomain && (Boolean(finishedDomainName) || setupState?.steps.domain.status === 'completed')
     const resumeDomain = addingAnotherDomain ? undefined : domains.find((domain) => domain.receiving || domain.sending)

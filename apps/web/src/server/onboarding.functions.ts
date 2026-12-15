@@ -44,7 +44,7 @@ export const startDeliveryTest = createServerFn({ method: 'POST' })
     return onboarding.startDeliveryTest(actor, data.organizationId, data.input)
   })
 
-export const getDeliveryTestStatus = createServerFn()
+export const getDeliveryTestStatus = createServerFn({ method: 'POST' })
   .validator(organization.extend({ input: deliveryTestStatusInputSchema }))
   .handler(async ({ data }) => {
     const { actor, onboarding } = await requireOnboardingSession()

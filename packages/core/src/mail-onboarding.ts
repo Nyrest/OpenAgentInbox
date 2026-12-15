@@ -30,8 +30,7 @@ export const connectMailAccountInputSchema = z.discriminatedUnion("driver", [
   z.strictObject({ driver: z.literal("ses"), region: credential, accessKeyId: credential, secretAccessKey: credential,
     sessionToken: credential.optional(), roles }),
 ]);
-export const startMailDomainInputSchema = z.strictObject({ domain: domainName, receiving: id.nullable(), sending: id.nullable() })
-  .refine(({ receiving, sending }) => receiving !== null || sending !== null);
+export const startMailDomainInputSchema = z.strictObject({ domain: domainName, providerId: id, manual: z.boolean().optional() });
 
 export type DetectMailDomainInput = z.input<typeof detectMailDomainInputSchema>;
 export type ConnectMailAccountInput = z.input<typeof connectMailAccountInputSchema>;
@@ -50,7 +49,7 @@ export type MailDomainDetection = {
   existingDomainId: string | null;
   suggestedSubdomain: string;
   connections: (Connection & { canManageZone: boolean })[];
-  recommendation: { receiving: ProviderDriver | null; sending: ProviderDriver | null };
+  recommendation: ProviderDriver;
 };
 export type ConnectMailAccountResult =
   | ({ ok: true; steps: SetupStepResult[] } & SavedConnection)
@@ -129,7 +128,7 @@ export class MailOnboardingService {
       : dnsHost?.id === "cloudflare" ? "cloudflare" : "resend";
     return {
       domain, dnsHost, mailHost, hasExistingMail, existingDomainId: existing?.id ?? null,
-      suggestedSubdomain: `agents.${domain}`, connections: enabled, recommendation: { receiving: recommended, sending: recommended },
+      suggestedSubdomain: `agents.${domain}`, connections: enabled, recommendation: recommended,
     };
   }
 
@@ -180,11 +179,11 @@ export class MailOnboardingService {
 
   async start(actor: ActorContext, organizationId: string, input: StartMailDomainInput): Promise<DomainSetupView> {
     await this.authorize(actor, organizationId);
-    const { domain, receiving, sending } = parse(startMailDomainInputSchema, input);
-    await Promise.all([
-      receiving && this.providers.getRuntimeConnection(organizationId, receiving, "receive"),
-      sending && this.providers.getRuntimeConnection(organizationId, sending, "send"),
-    ]);
+    const { domain, providerId, manual } = parse(startMailDomainInputSchema, input);
+    const connection = await this.providers.readConnectionSettings(organizationId, providerId);
+    if (!connection.enabled || (!connection.capabilities.receive && !connection.capabilities.send)) {
+      throw new ValidationError("This mail service is unavailable");
+    }
     let existing = await this.findDomain(organizationId, domain);
     if (!existing) {
       try {
@@ -195,7 +194,7 @@ export class MailOnboardingService {
         if (!existing) throw error;
       }
     }
-    return this.domainSetup.link(actor, organizationId, existing.id, { receiving, sending });
+    return this.domainSetup.link(actor, organizationId, existing.id, { providerId, manual });
   }
 
   startDeliveryTest(actor: ActorContext, organizationId: string, input: StartDeliveryTestInput) {

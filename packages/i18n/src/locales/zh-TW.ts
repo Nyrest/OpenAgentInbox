@@ -55,6 +55,8 @@ export const zhTW: TranslationCatalog = {
       vendorError: "連接此服務時發生錯誤，請重試。",
       stepFailed: "這一步未能完成，請重試。",
       instructionsUnavailable: "暫時無法載入設定說明。",
+      automaticHint: "填寫服務商憑證後，OpenAgentInbox 會自動完成郵件設定。",
+      manualHint: "你在服務商處完成郵件設定後，由 OpenAgentInbox 進行驗證。",
       permissions: {
         workersScripts: "Account · Workers Scripts: Edit",
         zone: "Zone · Zone: Read",
@@ -85,6 +87,8 @@ export const zhTW: TranslationCatalog = {
       notReceived: "尚未收到",
       dnsDelay: "DNS 可能仍在更新中，請過幾分鐘再試。",
       receiveOnly: "用任意信箱寄一封郵件到 {{address}}，我們會在這裡等待接收。",
+      exactSubject: "用其他信箱寄一封郵件到 {{address}}，主旨須與下方完全一致。",
+      confirmed: "已收到相符的郵件。",
       statusUnavailable: "暫時無法取得測試狀態。"
     },
     domainReady: "{{domain}} 已就緒",
@@ -687,6 +691,8 @@ export const zhTW: TranslationCatalog = {
     service: {
       cloudflareSendingPermission: "請為 Cloudflare API 權杖新增 Email Sending 權限，然後重新檢查。",
       cloudflareAwaitingAddresses: "在這個網域下建立收件匣後，Cloudflare 會自動把該地址的郵件轉到這裡。",
+      awaitingInboundTest: "服務商設定已就緒。請寄一封測試郵件到此網域下的收件匣以驗證收信（如還沒有收件匣，請先建立一個）。",
+      manualRoutingCheck: "如果郵件沒有送達，請檢查 Cloudflare 電子郵件路由的 MX 記錄、確認路由指向正確的 Worker，並核對 Webhook 網址與簽章密鑰。",
       receiving: "收信",
       sending: "寄信",
       ready: "已就緒",

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-﻿import { decryptSecret, domains, encryptSecret, organization, providerConnections, type Db } from "@openagentinbox/db";
+﻿import { decryptSecret, domainDnsRecords, domains, encryptSecret, organization, providerConnections, type Db } from "@openagentinbox/db";
 import {
   cloudflareWorkerName, createInboundProvider, createOutboundProvider, getProviderCapabilities, type ProviderDriver,
 } from "@openagentinbox/providers";
@@ -148,6 +148,15 @@ export class ProviderService {
           ...configUpdate, name: changes.name, enabled: changes.enabled, updatedAt: new Date(),
         }).where(this.scope(organizationId, providerId)).returning();
         if (!updated) throw new NotFoundError();
+        if (changes.fields || changes.enabled !== undefined) {
+          await tx.update(domainDnsRecords).set({
+            details: sql`(${domainDnsRecords.details} - 'inboundVerifiedProvider') ||
+              ${JSON.stringify({ setupReady: false, inboundTestSince: new Date().toISOString() })}::jsonb`,
+          }).where(sql`exists (select 1 from ${domains} where ${domains.organizationId} = ${organizationId}
+            and ${domains.id} = ${domainDnsRecords.domainId}
+            and ${domainDnsRecords.name} = '_openagentinbox.' || ${domains.name}
+            and (${domains.receiveProviderId} = ${providerId} or ${domains.sendProviderId} = ${providerId}))`);
+        }
         return this.view(updated, links);
       });
     } catch (error) {

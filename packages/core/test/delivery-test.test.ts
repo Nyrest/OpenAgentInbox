@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import {
-  backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, deliveryEvents, domains, inboxes, member,
+  backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, deliveryEvents, domainDnsRecords, domains, inboxes, member,
   messages, organization, outboundAttempts, providerConnections, runMigrations, user,
 } from "@openagentinbox/db";
 import { composeMimeBytes } from "@openagentinbox/mail-engine";
@@ -105,4 +105,44 @@ test("requires an explicit recipient when the inbox has no inbound provider", as
   expect(await tests.start(owner, orgId, { inboxId, to: "external@example.net" })).toMatchObject({
     to: "external@example.net", mode: "outbound",
   });
+});
+
+test("manual inbound proof must follow the current domain setup and match its active provider", async () => {
+  const domainId = "manual-domain";
+  const query = { inboxId: "manual-inbox", token: "ABCDEFG234" };
+  const email = "test@manual.example.org";
+  const subject = `OpenAgentInbox delivery test ${query.token}`;
+  const providerId = "manual-provider";
+  await db.insert(providerConnections).values({
+    id: providerId, organizationId: orgId, driver: "cloudflare", name: "Manual receiving",
+    capabilities: { receive: true, send: false }, encryptedConfig: { encrypted: "fixture" },
+  });
+  await db.insert(domains).values({
+    id: domainId, organizationId: orgId, name: "manual.example.org", status: "verified", receiveProviderId: providerId,
+  });
+  await db.insert(inboxes).values({ id: query.inboxId, organizationId: orgId, domainId, email });
+  const ingest = async (key: string) => mail.ingest({
+    inboxId: query.inboxId, organizationId: orgId, providerConnectionId: providerId, providerMessageKey: key,
+    raw: await composeMimeBytes({ from: { address }, to: [{ address: email }], subject, text: key }),
+  });
+  const status = () => tests.status(owner, orgId, query);
+  const noProof = { received: false, receivedAt: null, sent: "unknown" } as const;
+  await ingest("old");
+  const original = await status();
+  expect(original).toMatchObject({ received: true, sent: "unknown" });
+  await db.update(domains).set({ receiveProviderId: "test-connection" }).where(eq(domains.id, domainId));
+  expect(await status()).toEqual(noProof);
+  await db.update(domains).set({ receiveProviderId: providerId }).where(eq(domains.id, domainId));
+  await db.insert(domainDnsRecords).values({
+    domainId, type: "TXT", name: "_openagentinbox.manual.example.org", value: "proof",
+    details: { inboundTestSince: new Date().toISOString() },
+  });
+  expect(await status()).toEqual(noProof);
+  await ingest("new");
+  expect(await status()).toMatchObject({ received: true, sent: "unknown" });
+  await db.update(inboxes).set({ active: false }).where(eq(inboxes.id, query.inboxId));
+  expect(await status()).toEqual(noProof);
+  await db.update(inboxes).set({ active: true }).where(eq(inboxes.id, query.inboxId));
+  await db.update(providerConnections).set({ updatedAt: new Date() }).where(eq(providerConnections.id, providerId));
+  expect(await status()).toEqual(noProof);
 });

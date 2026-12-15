@@ -52,12 +52,12 @@ export const sendReceipt = z.object({
 });
 export const domain = z.object({
   id, organizationId: id, name: z.string(), status: z.enum(["pending", "verified", "failed"]),
+  providerId: id.nullable().describe("Linked service, or null for unlinked and legacy split routes."),
   receiveProviderId: id.nullable(), sendProviderId: id.nullable(),
   cloudflareZoneId: id.nullable(), lastVerifiedAt: date.nullable(), createdAt: date, updatedAt: date,
 });
-export const setDomainProviders = z.strictObject({
-  receiveProviderId: domainLinkInputSchema.shape.receiving.describe("Receiving provider ID. Pass null to unlink."),
-  sendProviderId: domainLinkInputSchema.shape.sending.describe("Sending provider ID. Pass null to unlink."),
+export const setDomainProviders = domainLinkInputSchema.extend({
+  providerId: domainLinkInputSchema.shape.providerId.describe("One provider for all supported mail operations. Pass null to unlink."),
 });
 const providerHealth = z.enum(["unknown", "healthy", "unhealthy"]);
 export const provider = z.object({

@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
-import { ArrowDownToLine, ArrowUpFromLine, ChevronRight, Globe, Plus, Trash2 } from 'lucide-react'
+import { ChevronRight, Globe, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ProviderMark, StatusPulse, TintedIcon } from '@/components/brand-icons'
-import { DomainSetupDialog } from '@/components/domain-setup'
+import { DomainSetupDialog, linkedProviderId } from '@/components/domain-setup'
 import { MailOnboardingFlow } from '@/components/mail-onboarding'
 import { EmptyState, PageHeader } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
@@ -22,8 +22,9 @@ export const Route = createFileRoute('/_app/domains')({
 type DomainSummary = Awaited<ReturnType<typeof listDomainSummaries>>[number]
 
 function domainState(domain: DomainSummary) {
-  if (!domain.receiving && !domain.sending) return 'notSetUp' as const
-  if (domain.status === 'verified' && domain.records.total > 0 && domain.records.verified >= domain.records.total) return 'ready' as const
+  if (!linkedProviderId(domain)) return 'notSetUp' as const
+  if (domain.setupReady) return 'ready' as const
+  if (domain.status === 'verified' && domain.records.verified === domain.records.total) return 'notSetUp' as const
   return 'needsDns' as const
 }
 
@@ -126,6 +127,7 @@ function DomainsPage() {
 function DomainCard({ domain, onOpen, onRemove }: { domain: DomainSummary; onOpen: () => void; onRemove: () => void }) {
   const { t } = useTranslation()
   const state = domainState(domain)
+  const service = linkedProviderId(domain) ? domain.receiving ?? domain.sending : null
   return (
     <Card className="group flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
       <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-start gap-3 text-left cursor-pointer">
@@ -140,16 +142,8 @@ function DomainCard({ domain, onOpen, onRemove }: { domain: DomainSummary; onOpe
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1.5">
-              <ArrowDownToLine className="size-3 shrink-0" aria-hidden="true" />
-              {t('domains.service.receiving')}
-              {domain.receiving && <ProviderMark driver={domain.receiving.driver} className="size-3 shrink-0" />}
-              <span className="break-all font-medium">{domain.receiving?.name ?? t('domains.services.none')}</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <ArrowUpFromLine className="size-3 shrink-0" aria-hidden="true" />
-              {t('domains.service.sending')}
-              {domain.sending && <ProviderMark driver={domain.sending.driver} className="size-3 shrink-0" />}
-              <span className="break-all font-medium">{domain.sending?.name ?? t('domains.services.none')}</span>
+              {service && <ProviderMark driver={service.driver} className="size-3 shrink-0" />}
+              <span className="break-all font-medium">{service?.name ?? t('domains.services.none')}</span>
             </span>
             {state === 'needsDns' && domain.records.total > 0 && (
               <span>{t('domains.recordsProgress', { verified: domain.records.verified, total: domain.records.total })}</span>

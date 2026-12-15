@@ -53,7 +53,7 @@ describe("ResendDomainsClient", () => {
     expect(found).toEqual({
       id: "d_1", name: "example.com", status: "pending", sending: true, receiving: true,
       records: [
-        { type: "TXT", name: "resend._domainkey.example.com", value: "p=abc", priority: undefined, purpose: "DKIM" },
+        { type: "TXT", name: "resend._domainkey.example.com", value: "p=abc", priority: undefined, status: "pending", purpose: "DKIM" },
         { type: "MX", name: "example.com", value: "inbound.example.net", priority: 9, purpose: "Receiving" },
       ],
     });

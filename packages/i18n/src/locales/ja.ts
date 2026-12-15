@@ -55,6 +55,8 @@ export const ja: TranslationCatalog = {
       vendorError: "サービスへの接続に失敗しました。もう一度お試しください。",
       stepFailed: "この手順を完了できませんでした。もう一度お試しください。",
       instructionsUnavailable: "設定手順を読み込めませんでした。",
+      automaticHint: "プロバイダーの認証情報を入力すると、OpenAgentInbox がメール設定を自動で行います。",
+      manualHint: "プロバイダー側でメールを設定し、OpenAgentInbox で動作を確認します。",
       permissions: {
         workersScripts: "Account · Workers Scripts: Edit",
         zone: "Zone · Zone: Read",
@@ -85,6 +87,8 @@ export const ja: TranslationCatalog = {
       notReceived: "まだ届いていません",
       dnsDelay: "DNS の反映に時間がかかっている場合があります。数分後にもう一度お試しください。",
       receiveOnly: "お使いのメールボックスから {{address}} 宛てにメールを送ってください。届き次第ここに表示されます。",
+      exactSubject: "別のメールボックスから {{address}} 宛てに、下の件名をそのまま使ってメールを送信してください。",
+      confirmed: "一致するメールを受信しました。",
       statusUnavailable: "テストの状況を確認できませんでした。"
     },
     domainReady: "{{domain}} の準備が整いました",
@@ -687,6 +691,8 @@ export const ja: TranslationCatalog = {
     service: {
       cloudflareSendingPermission: "Cloudflare の API トークンに Email Sending 権限を追加してから、もう一度確認してください。",
       cloudflareAwaitingAddresses: "このドメインで受信トレイを作成すると、Cloudflare がそのアドレス宛てのメールを自動でここに届けます。",
+      awaitingInboundTest: "プロバイダーの設定は完了しています。受信を確認するため、このドメインの受信箱宛てにテストメールを送ってください（まだない場合は受信箱を作成してください）。",
+      manualRoutingCheck: "メールが届かない場合は、Cloudflare Email Routing の MX レコード、正しい Worker へのルーティング設定、Webhook URL と署名シークレットを確認してください。",
       receiving: "受信",
       sending: "送信",
       ready: "準備完了",

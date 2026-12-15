@@ -53,6 +53,8 @@ export const en = {
       vendorError: "We couldn't connect to this service. Try again.",
       stepFailed: "This step didn't finish. Try again to rerun it.",
       instructionsUnavailable: "We couldn't load the setup instructions.",
+      automaticHint: "Use your provider credentials and OpenAgentInbox will set up email automatically.",
+      manualHint: "Set up email at your provider and OpenAgentInbox will verify it.",
       permissions: {
         workersScripts: "Account · Workers Scripts: Edit",
         zone: "Zone · Zone: Read",
@@ -83,6 +85,8 @@ export const en = {
       notReceived: "Not received yet",
       dnsDelay: "DNS may still be updating. Try again in a few minutes.",
       receiveOnly: "Send an email to {{address}} from any mailbox. We'll watch for it here.",
+      exactSubject: "Send an email from another mailbox to {{address}} using the exact subject below.",
+      confirmed: "We received a matching message.",
       statusUnavailable: "We couldn't check the test status."
     },
     domainReady: "{{domain}} is ready",
@@ -685,6 +689,8 @@ export const en = {
     service: {
       cloudflareSendingPermission: "Add Email Sending permission to your Cloudflare API token, then check again.",
       cloudflareAwaitingAddresses: "Create an inbox on this domain and Cloudflare will route its address here automatically.",
+      awaitingInboundTest: "Provider setup is ready. Send a test email to an inbox on this domain to verify receiving (create one if needed).",
+      manualRoutingCheck: "If mail doesn't arrive, check Cloudflare Email Routing MX records, confirm the route points to the right Worker, and verify your webhook URL and signing secret.",
       receiving: "Receiving",
       sending: "Sending",
       ready: "Ready",

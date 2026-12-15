@@ -7,7 +7,15 @@ import { I18nextProvider } from 'react-i18next'
 import { ToastProvider } from '@/components/ui/toast'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { PreferencesProvider } from '@/lib/preferences'
-import { RecordsStep, ServiceChoice, type DomainSetupView } from './domain-setup'
+import { linkedProviderId, RecordsStep, ServiceChoice, type DomainSetupView } from './domain-setup'
+
+test('selects a single linked service and never defaults a legacy split domain to one of its routes', () => {
+  expect(linkedProviderId({ receiveProviderId: 'a', sendProviderId: 'a' })).toBe('a')
+  expect(linkedProviderId({ receiveProviderId: null, sendProviderId: 'a' })).toBe('a')
+  expect(linkedProviderId({ receiveProviderId: 'a', sendProviderId: null })).toBe('a')
+  expect(linkedProviderId({ receiveProviderId: 'a', sendProviderId: 'b' })).toBeUndefined()
+  expect(linkedProviderId({ receiveProviderId: null, sendProviderId: null })).toBeNull()
+})
 
 test('keeps the provider selector available when the linked provider is disabled', () => {
   const i18n = createI18n('en')
@@ -19,13 +27,10 @@ test('keeps the provider selector available when the linked provider is disabled
     <RouterContextProvider router={router}>
       <I18nextProvider i18n={i18n}>
         <ServiceChoice
-          role="send"
-          domain="example.com"
           connections={[]}
           selected={selected}
           onSelect={() => {}}
           service={linkedService}
-          onCheck={() => {}}
         />
       </I18nextProvider>
     </RouterContextProvider>,
@@ -39,7 +44,7 @@ test('keeps the provider selector available when the linked provider is disabled
   const unlinked = render(null)
   expect(unlinked).toContain('role="combobox"')
   expect(unlinked).toContain(i18n.t('domains.services.none'))
-  expect(render(null, null)).toContain(i18n.t('domains.services.noSendProvider'))
+  expect(render(null, null)).toContain(i18n.t('domains.services.addProvider'))
 })
 
 test('lets onboarding proceed once DNS is ready and Cloudflare only needs an address', () => {
@@ -49,7 +54,7 @@ test('lets onboarding proceed once DNS is ready and Cloudflare only needs an add
   const view: DomainSetupView = {
     domain: {
       id: 'domain', organizationId: 'organization', name: 'agents.example.com', status: 'verified',
-      receiveProviderId: 'cloudflare', sendProviderId: null, cloudflareZoneId: 'zone', dnsConnected: false,
+      providerId: 'cloudflare', receiveProviderId: 'cloudflare', sendProviderId: null, cloudflareZoneId: 'zone', dnsConnected: false,
       createdAt: now, updatedAt: now, lastVerifiedAt: now,
     },
     ready: false, connections: [], automation: null, replacesMailHost: false, dnsHost: null, mailHost: null,
@@ -88,4 +93,31 @@ test('lets onboarding proceed once DNS is ready and Cloudflare only needs an add
   const automatic = render()
   expect(automatic).toContain(i18n.t('providers.automaticSetup'))
   expect(automatic).not.toContain('https://dash.cloudflare.com/')
+  view.manual = true
+  view.services.receiving!.reason = 'cloudflareRoutingChoice'
+  const manual = render()
+  expect(manual).toContain('route1.mx.cloudflare.net')
+  expect(manual).toContain(renderToStaticMarkup(i18n.t('domains.service.manualRoutingCheck')))
+  expect(manual).not.toContain(i18n.t('providerSetup.cloudflare.routingAddresses'))
+  expect(manual).not.toContain(i18n.t('providers.automaticSetup'))
+  view.services.receiving!.reason = 'awaitingInboundTest'
+  view.records[0]!.state = 'ok'
+  for (const driver of ['resend', 'ses', 'cloudflare'] as const) {
+    view.services.receiving!.driver = driver
+    const testing = render()
+    expect(testing).toContain(i18n.t('domains.service.awaitingInboundTest'))
+    expect(testing.match(continueButton)?.[0]).not.toContain(' disabled=""')
+    expect(testing).not.toContain(i18n.t('domains.records.readyTitle', { domain: view.domain.name }))
+  }
+  view.records[0]!.state = 'missing'
+  expect(render().match(continueButton)?.[0]).toContain(' disabled=""')
+  view.manual = false
+  view.services.receiving!.reason = 'cloudflareRoutingOff'
+  view.services.receiving!.requiresDashboard = true
+  expect(render()).toContain('https://dash.cloudflare.com/')
+  expect(render()).not.toContain(i18n.t('providers.automaticSetup'))
+  view.services.sending = { ...view.services.receiving!, role: 'send', reason: 'cloudflareManagesSending' }
+  view.services.receiving = null
+  expect(render()).toContain('https://dash.cloudflare.com/')
+  expect(render()).not.toContain(i18n.t('providers.automaticSetup'))
 })

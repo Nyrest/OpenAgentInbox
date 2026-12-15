@@ -1,6 +1,6 @@
-import { deliveryEvents, domains, inboxes, messages, outboundAttempts, type Db } from "@openagentinbox/db";
+import { deliveryEvents, domainDnsRecords, domains, inboxes, messages, outboundAttempts, providerConnections, type Db } from "@openagentinbox/db";
 import { ForbiddenError, NotFoundError, ValidationError, type ActorContext } from "@openagentinbox/shared";
-import { and, desc, eq, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { AuthzService } from "./authz";
 import { mailAddressSchema, mailIdSchema, parseMailInput } from "./mail-input";
@@ -64,9 +64,39 @@ export class MailDeliveryTest {
     const [[outbound], [inbound]] = await Promise.all([
       this.db.select({ id: messages.id, status: messages.status }).from(messages)
         .where(and(match, eq(messages.direction, "outbound"))).orderBy(desc(messages.createdAt), desc(messages.id)).limit(1),
-      this.db.select({ receivedAt: messages.createdAt }).from(messages)
-        .where(and(match, eq(messages.direction, "inbound"))).orderBy(messages.createdAt, messages.id).limit(1),
+      // A manual receive-only probe has no outbound row. Use ingestion time, never the sender's Date header.
+      this.db.select({ receivedAt: messages.createdAt, recordId: domainDnsRecords.id, providerId: providerConnections.id, domainId: domains.id }).from(messages)
+        .innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.organizationId, messages.organizationId)))
+        .innerJoin(domains, and(eq(domains.id, inboxes.domainId), eq(domains.organizationId, inboxes.organizationId)))
+        .innerJoin(providerConnections, and(
+          eq(providerConnections.id, domains.receiveProviderId), eq(providerConnections.organizationId, domains.organizationId),
+          eq(providerConnections.id, messages.inboundProviderConnectionId),
+        ))
+        .leftJoin(domainDnsRecords, and(
+          eq(domainDnsRecords.domainId, domains.id), eq(domainDnsRecords.type, "TXT"),
+          eq(domainDnsRecords.name, sql`'_openagentinbox.' || ${domains.name}`),
+        ))
+        .where(and(
+          match, eq(messages.direction, "inbound"), eq(messages.status, "received"),
+          eq(inboxes.active, true), eq(domains.status, "verified"),
+          eq(providerConnections.enabled, true), isNull(providerConnections.archivedAt),
+          sql`${providerConnections.capabilities}->>'receive' = 'true'`,
+          gt(messages.createdAt, sql`greatest(${providerConnections.updatedAt},
+            (${domainDnsRecords.details}->>'inboundTestSince')::timestamptz)`),
+        )).orderBy(messages.createdAt, messages.id).limit(1),
     ]);
+    if (inbound?.recordId) {
+      // A concurrent relink, mode switch or credential change invalidates the test before it is saved.
+      await this.db.update(domainDnsRecords).set({
+        details: sql`${domainDnsRecords.details} || ${JSON.stringify({ inboundVerifiedProvider: inbound.providerId })}::jsonb`,
+      }).where(and(
+        eq(domainDnsRecords.id, inbound.recordId), eq(domainDnsRecords.domainId, inbound.domainId),
+        sql`${domainDnsRecords.details}->>'inboundVerifiedProvider' is distinct from ${inbound.providerId}`,
+        sql`coalesce((${domainDnsRecords.details}->>'inboundTestSince')::timestamptz, '-infinity') < ${inbound.receivedAt.toISOString()}::timestamptz`,
+        sql`exists (select 1 from ${domains} where ${domains.id} = ${inbound.domainId}
+          and ${domains.organizationId} = ${organizationId} and ${domains.receiveProviderId} = ${inbound.providerId})`,
+      ));
+    }
     let sent: DeliveryTestStatus["sent"] = "unknown";
     if (outbound) {
       const [evidence] = await this.db.select({ delivery: deliveryEvents.status, submission: outboundAttempts.status })
