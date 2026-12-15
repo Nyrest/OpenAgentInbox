@@ -92,6 +92,13 @@ export const ja: TranslationCatalog = {
   },
   dnsTable: {
     downloadZoneFile: "ゾーンファイルを保存",
+    zoneFile: {
+      nothing: "必要なレコードはすべて設定済みです。",
+      manualTitle: "手動で変更が必要なレコードがあります",
+      manualBody_one: "{{count}} 件のレコードは既存のレコードを変更するため、ファイルに含めていません。表の値を使って手動で更新してください。",
+      manualBody_other: "{{count}} 件のレコードは既存のレコードを変更するため、ファイルに含めていません。表の値を使って手動で更新してください。",
+      hint: "まだ追加されていないレコードだけが含まれます。DNS プロバイダーでインポートしてください。"
+    },
     status: "ステータス",
     group: {
       verification: "認証",

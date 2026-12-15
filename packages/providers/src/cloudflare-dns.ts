@@ -134,7 +134,7 @@ export class CloudflareDnsService {
     return this.compute(zoneId, proposed, new Date(Date.now() + 300_000).toISOString());
   }
 
-  async apply(preview: CloudflareDnsPreview, confirmationToken?: string): Promise<{ applied: number }> {
+  async apply(preview: CloudflareDnsPreview, confirmationToken?: string, managedByRouting?: (change: CloudflareDnsChange) => boolean): Promise<{ applied: number }> {
     const expiration = Date.parse(preview.expiresAt);
     if (!Number.isFinite(expiration) || expiration < Date.now() || expiration > Date.now() + 300_000) {
       throw new ConflictError("Cloudflare DNS preview expired");
@@ -145,14 +145,16 @@ export class CloudflareDnsService {
       || !safeEqual(actual.confirmationToken, confirmationToken))) {
       throw new ConflictError("Cloudflare MX or SPF changes require explicit confirmation");
     }
-    if (!actual.changes.length) return { applied: 0 };
+    // Validate the full preview before deferring vendor-managed additions to Email Routing.
+    const changes = managedByRouting ? actual.changes.filter((change) => !managedByRouting(change)) : actual.changes;
+    if (!changes.length) return { applied: 0 };
     const request = {
-      deletes: actual.changes.flatMap((entry) => entry.action === "delete" ? [{ id: entry.before.id }] : []),
-      patches: actual.changes.flatMap((entry) => entry.action === "update" ? [{ id: entry.before.id, ...entry.after }] : []),
-      posts: actual.changes.flatMap((entry) => entry.action === "create" ? [{ ...entry.after, ttl: entry.after.ttl ?? 1 }] : []),
+      deletes: changes.flatMap((entry) => entry.action === "delete" ? [{ id: entry.before.id }] : []),
+      patches: changes.flatMap((entry) => entry.action === "update" ? [{ id: entry.before.id, ...entry.after }] : []),
+      posts: changes.flatMap((entry) => entry.action === "create" ? [{ ...entry.after, ttl: entry.after.ttl ?? 1 }] : []),
     };
     await this.call(`/zones/${actual.zoneId}/dns_records/batch`, { method: "POST", body: JSON.stringify(request) });
-    return { applied: actual.changes.length };
+    return { applied: changes.length };
   }
 
   private async compute(zoneId: string, proposed: CloudflareDnsRecord[], expiresAt: string): Promise<CloudflareDnsPreview> {

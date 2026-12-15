@@ -92,6 +92,13 @@ export const zhTW: TranslationCatalog = {
   },
   dnsTable: {
     downloadZoneFile: "下載 zone 檔案",
+    zoneFile: {
+      nothing: "所需記錄都已就緒。",
+      manualTitle: "有些記錄需要手動修改",
+      manualBody_one: "有 {{count}} 筆記錄需要修改現有記錄，因此沒有放進檔案。請依表格中的值手動更新。",
+      manualBody_other: "有 {{count}} 筆記錄需要修改現有記錄，因此沒有放進檔案。請依表格中的值手動更新。",
+      hint: "檔案只包含尚未新增的記錄。請在 DNS 服務商處匯入。"
+    },
     status: "狀態",
     group: {
       verification: "驗證",

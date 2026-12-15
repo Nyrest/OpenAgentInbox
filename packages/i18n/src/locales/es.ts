@@ -92,6 +92,13 @@ export const es: TranslationCatalog = {
   },
   dnsTable: {
     downloadZoneFile: "Descargar archivo zone",
+    zoneFile: {
+      nothing: "Todos los registros necesarios ya están configurados.",
+      manualTitle: "Algunos registros necesitan un cambio manual",
+      manualBody_one: "{{count}} registro modifica uno existente, así que no está en el archivo. Actualízalo a mano con los valores de la tabla.",
+      manualBody_other: "{{count}} registros modifican registros existentes, así que no están en el archivo. Actualízalos a mano con los valores de la tabla.",
+      hint: "Solo se incluyen los registros que aún faltan. Importa el archivo en tu proveedor de DNS."
+    },
     status: "Estado",
     group: {
       verification: "Verificación",

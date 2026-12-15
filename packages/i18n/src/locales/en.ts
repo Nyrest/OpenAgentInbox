@@ -90,6 +90,13 @@ export const en = {
   },
   dnsTable: {
     downloadZoneFile: "Download zone file",
+    zoneFile: {
+      nothing: "All required records are already in place.",
+      manualTitle: "Some records need a manual change",
+      manualBody_one: "{{count}} record changes an existing record, so it isn't in the file. Update it by hand using the values in the table.",
+      manualBody_other: "{{count}} records change existing records, so they aren't in the file. Update them by hand using the values in the table.",
+      hint: "Only records that are still missing are included. Import the file in your DNS provider."
+    },
     status: "Status",
     group: {
       verification: "Verification",

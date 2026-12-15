@@ -114,7 +114,14 @@ async function fakeFetch(input: string | URL, init?: RequestInit): Promise<Respo
     const routePath = path.replace("/zones/zone-mail/email/routing", "");
     if (routePath === "") return json({ success: true, result: { enabled: routing.enabled } });
     if (routePath === "/dns" && method === "POST") {
-      enabledRoutingNames.push(JSON.parse(String(init?.body)).name);
+      const name = JSON.parse(String(init?.body)).name;
+      enabledRoutingNames.push(name);
+      if (!cloudflareRecords.some((record) => record.name === name && record.type === "MX")) {
+        cloudflareRecords.push(
+          ...[1, 2].map((n) => ({ id: "native-" + nextRecord++, name, type: "MX" as const, content: "route" + n + ".mx.cloudflare.net", priority: n * 10, ttl: 1 })),
+          { id: "native-" + nextRecord++, name, type: "TXT", content: "v=spf1 include:_spf.mx.cloudflare.net ~all", ttl: 1 },
+        );
+      }
       routing.enabled = true;
       routing.enableWrites++;
       return json({ success: true });
@@ -234,21 +241,53 @@ describe("mergeSpfMechanisms", () => {
   });
 });
 
-test("exports BIND records in groups, including live records and split TXT values", () => {
-  const record = (type: SetupRecord["type"], name: string, value: string, group: SetupRecord["group"], priority?: number): SetupRecord => ({
-    id: name, purpose: "ownership", group, provider: null, type, name, host: "", value, priority, state: "ok", current: [], optional: false,
+test("exports only missing BIND records with absolute names and lists manual changes as comments", () => {
+  const domain = "agents.example.com";
+  const record = (type: SetupRecord["type"], name: string, value: string, group: SetupRecord["group"], state: SetupRecord["state"], priority?: number): SetupRecord => ({
+    id: name, purpose: "ownership", group, provider: null, type, name, host: "", value, priority, state, current: [], optional: false,
   });
   const long = "a".repeat(255);
-  expect(toBindZoneFile("example.com", [
-    record("MX", "example.com", "mx.example.net", "receiving", 20),
-    record("CNAME", "selector._domainkey.example.com", "dkim.example.net.", "sending"),
-    record("TXT", "example.com", 'value="quoted"', "sending"),
-    record("TXT", "_openagentinbox.example.com", `${long}z`, "verification"),
-  ])).toBe([
-    "$ORIGIN example.com.", "$TTL 3600", "; Verification", `_openagentinbox IN TXT "${long}" "z"`,
-    "; Sending", "selector._domainkey IN CNAME dkim.example.net.", '@ IN TXT "value=\\"quoted\\""',
-    "; Receiving", "@ IN MX 20 mx.example.net.", "",
-  ].join("\n"));
+  const ok = record("TXT", `_verified.${domain}`, "already-live", "verification", "ok");
+  const spf = record("TXT", domain, "v=spf1 include:_spf.example.net ~all", "sending", "update");
+  const mx = record("MX", domain, "mx.example.net", "receiving", "replace", 10);
+  const manualLines = [
+    "; Not included — change these by hand in your DNS provider:",
+    "; TXT agents.example.com. v=spf1 include:_spf.example.net ~all",
+    ";   replace your existing SPF record with this value",
+    "; MX agents.example.com. mx.example.net",
+    ";   remove the other MX records at agents.example.com.",
+  ];
+
+  expect(toBindZoneFile(domain, [
+    record("MX", `bounce.${domain}`, "bounce.example.net", "sending", "missing", 20),
+    record("CNAME", `selector._domainkey.${domain}.`, "dkim.example.net.", "sending", "missing"),
+    record("TXT", `_dmarc.${domain}`, "v=DMARC1; p=none", "sending", "missing"),
+    record("TXT", `_openagentinbox.${domain}`, `${long}"z"`, "verification", "missing"),
+    ok, spf, mx,
+  ])).toEqual({
+    content: [
+      "$TTL 3600",
+      "; Verification", `_openagentinbox.agents.example.com. IN TXT "${long}" "\\"z\\""`,
+      "; Sending", "bounce.agents.example.com. IN MX 20 bounce.example.net.",
+      "selector._domainkey.agents.example.com. IN CNAME dkim.example.net.",
+      '_dmarc.agents.example.com. IN TXT "v=DMARC1; p=none"',
+      ...manualLines, "",
+    ].join("\n"),
+    included: 4,
+    manual: [spf, mx],
+  });
+  expect(toBindZoneFile(domain, [ok, spf, mx])).toEqual({
+    content: ["$TTL 3600", ...manualLines, ""].join("\n"),
+    included: 0,
+    manual: [spf, mx],
+  });
+  for (const records of [[], [ok]]) {
+    expect(toBindZoneFile(domain, records)).toEqual({
+      content: "$TTL 3600\n; All required records are already in place.\n",
+      included: 0,
+      manual: [],
+    });
+  }
 });
 
 describe("DomainSetupService", () => {
@@ -579,6 +618,8 @@ describe("DomainSetupService", () => {
       confirmationToken: review.confirmationToken, expiresAt: review.expiresAt,
     });
     expect(applied.status).toBe("applied");
+    expect(review.changes.filter((change) => change.vendorManaged)).toHaveLength(3);
+    expect(cloudflareBatches.at(-1)?.posts.map((record) => record.name)).toEqual(["_openagentinbox." + domain.name]);
     expect(enabledRoutingNames.at(-1)).toBe(domain.name);
     expect(applied.view.services.receiving).toMatchObject({ status: "pending", reason: "cloudflareAwaitingAddresses" });
     expect((await setup.check(owner, "dom-a", domain.id)).services.receiving).toMatchObject({
@@ -858,7 +899,7 @@ describe("DomainSetupService", () => {
     if (review.status !== "needsConfirmation") throw new Error("Expected Email Sending DNS preview");
     const bounce = `cf-bounce.${domain.name}`;
     const dmarc = `_dmarc.${domain.name}`;
-    expect(review.changes.map((change) => change.action === "create" && change.vendorManaged && change.after)).toEqual([
+    expect(review.changes.filter((change) => change.vendorManaged).map((change) => change.action === "create" && change.after)).toEqual([
       ...[1, 2, 3].map((n) => ({ type: "MX" as const, name: bounce, content: `route${n}.mx.cloudflare.net` })),
       { type: "TXT", name: bounce, content: "v=spf1 include:_spf.mx.cloudflare.net ~all" },
       { type: "TXT", name: `cf-bounce._domainkey.${domain.name}`, content: expect.stringContaining("Cloudflare-generated") },
@@ -891,7 +932,13 @@ describe("DomainSetupService", () => {
     expect(applied.view.records.filter((record) => record.purpose === "returnPath")).toMatchObject([
       { type: "MX", priority: 30, group: "sending" }, { type: "TXT", group: "sending" },
     ]);
-    expect(applied.view.records.filter((record) => record.purpose === "dmarc")).toHaveLength(1);
+    expect(applied.view.records.filter((record) => record.purpose === "dmarc")).toHaveLength(0);
+    const proof = cloudflareRecords.find((record) => record.name === "_openagentinbox." + domain.name)!;
+    expect(proof.content).toStartWith("openagentinbox-verification=");
+    txt.set(proof.name, [[proof.content]]);
+    const batches = cloudflareBatches.length;
+    expect((await setup.autoConfigure(owner, "dom-a", domain.id, {})).status).toBe("done");
+    expect(cloudflareBatches).toHaveLength(batches);
     cfSending.enabled = true;
     expect((await setup.check(owner, "dom-a", domain.id)).services.sending?.status).toBe("ready");
     expect(cfSending.writes).toBe(1);

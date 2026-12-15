@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterContextProvider } from '@tanstack/react-router'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nextProvider } from 'react-i18next'
+import { ToastProvider } from '@/components/ui/toast'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { PreferencesProvider } from '@/lib/preferences'
 import { RecordsStep, ServiceChoice, type DomainSetupView } from './domain-setup'
@@ -64,8 +65,10 @@ test('lets onboarding proceed once DNS is ready and Cloudflare only needs an add
       <I18nextProvider i18n={i18n}>
         <PreferencesProvider initialLocale="en" initialTheme="system" initialTimezone="UTC">
           <TooltipProvider>
-            <RecordsStep variant="page" organizationId={view.domain.organizationId} view={view}
-              onView={() => {}} onContinue={() => {}} onClose={() => {}} />
+            <ToastProvider>
+              <RecordsStep variant="page" organizationId={view.domain.organizationId} view={view}
+                onView={() => {}} onContinue={() => {}} onClose={() => {}} />
+            </ToastProvider>
           </TooltipProvider>
         </PreferencesProvider>
       </I18nextProvider>
@@ -76,5 +79,13 @@ test('lets onboarding proceed once DNS is ready and Cloudflare only needs an add
   expect(markup).toContain(i18n.t('domains.service.cloudflareAwaitingAddresses'))
   expect(markup.match(continueButton)?.[0]).not.toContain(' disabled=""')
   view.records[0]!.state = 'missing'
-  expect(render().match(continueButton)?.[0]).toContain(' disabled=""')
+  view.automation = { provider: 'cloudflare', state: 'ready', tokenUrl: '' }
+  const waiting = render()
+  expect(waiting.match(continueButton)?.[0]).toContain(' disabled=""')
+  expect(waiting).not.toContain('route1.mx.cloudflare.net')
+  expect(waiting).not.toContain(i18n.t('domains.automatic.button'))
+  view.services.receiving!.reason = 'cloudflareRoutingOff'
+  const automatic = render()
+  expect(automatic).toContain(i18n.t('providers.automaticSetup'))
+  expect(automatic).not.toContain('https://dash.cloudflare.com/')
 })

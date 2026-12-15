@@ -44,6 +44,8 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { useToast } from '@/components/ui/toast'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { usePreferences } from '@/lib/preferences'
 import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/lib/workspace'
@@ -327,9 +329,12 @@ export function RecordsStep({
 }) {
   const { t } = useTranslation()
   const { locale, timezone } = usePreferences()
+  const { notify } = useToast()
   const domainId = view.domain.id
   const domain = view.domain.name
-  const pending = view.records.some((record) => record.state !== 'ok')
+  const manual = view.records.filter((record) => record.provider !== 'cloudflare')
+  const pending = manual.some((record) => !record.optional && record.state !== 'ok')
+  const managed = managedEmailService(view)
   const required = view.records.filter((record) => !record.optional)
   const requiredDone = required.filter((record) => record.state === 'ok').length
   const [lastCheck, setLastCheck] = useState(checkedAt ?? null)
@@ -338,8 +343,7 @@ export function RecordsStep({
   const canContinue = view.ready || (view.services.receiving?.reason === 'cloudflareAwaitingAddresses'
     && view.domain.status === 'verified' && requiredDone === required.length
     && (!sending || sending.status === 'ready' || sending.status === 'info'))
-  const canAutomate = Boolean(view.automation) && (pending || view.services.receiving?.reason === 'cloudflareRoutingOff'
-    || (sending?.status === 'pending' && sending.reason === 'cloudflareManagesSending'))
+  const canAutomate = Boolean(view.automation) && (pending || managed)
   const updateView = (next: DomainSetupView) => {
     setLastCheck(new Date())
     onView(next)
@@ -351,7 +355,11 @@ export function RecordsStep({
   })
   const download = useMutation({
     mutationFn: () => exportDomainZoneFile({ data: { organizationId, domainId } }),
-    onSuccess: ({ filename, content }) => {
+    onSuccess: ({ filename, content, included, manual }) => {
+      if (included === 0 && manual.length === 0) {
+        notify(t('dnsTable.zoneFile.nothing'))
+        return
+      }
       const url = URL.createObjectURL(new Blob([content], { type: 'text/plain' }))
       const link = document.createElement('a')
       link.href = url
@@ -362,6 +370,7 @@ export function RecordsStep({
       setTimeout(() => URL.revokeObjectURL(url), 0)
     },
   })
+  const manualCount = download.data?.manual.length ?? 0
 
   useEffect(() => {
     if (view.ready || checking) return
@@ -413,8 +422,9 @@ export function RecordsStep({
 
         {canAutomate && <Automation organizationId={organizationId} view={view} onView={updateView} />}
 
-        {view.records.length > 0 && (
-          <section className="space-y-3">
+        {manual.length > 0 && (
+          <details className="space-y-3" open={pending && !automationReady}>
+            <summary className="cursor-pointer text-sm font-medium">{t('domains.steps.records')}</summary>
             {pending && (
               <div className="space-y-1">
                 <p className="text-sm font-semibold">
@@ -439,8 +449,15 @@ export function RecordsStep({
                 )}
               </div>
             )}
-            <DnsRecordsTable records={view.records} domain={domain} services={view.services} />
-          </section>
+            <DnsRecordsTable records={manual} domain={domain} services={view.services} />
+            {manualCount > 0 && (
+              <Alert variant="warning">
+                <AlertTriangle />
+                <AlertTitle>{t('dnsTable.zoneFile.manualTitle')}</AlertTitle>
+                <AlertDescription>{t('dnsTable.zoneFile.manualBody', { count: manualCount })}</AlertDescription>
+              </Alert>
+            )}
+          </details>
         )}
 
         <CustomRecords organizationId={organizationId} domainId={domainId} domain={domain} />
@@ -459,10 +476,15 @@ export function RecordsStep({
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => download.mutate()} disabled={download.isPending}>
-            {download.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
-            <span>{t('dnsTable.downloadZoneFile')}</span>
-          </Button>
+          {pending && <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="outline" size="sm" onClick={() => download.mutate()} disabled={download.isPending}>
+                {download.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
+                <span>{t('dnsTable.downloadZoneFile')}</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{t('dnsTable.zoneFile.hint')}</TooltipContent>
+          </Tooltip>}
           <Button variant="outline" size="sm" onClick={() => onCheck()} disabled={checking}>
             {checking ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
             <span>{checking ? t('domains.records.checking') : t('domains.records.check')}</span>
@@ -478,19 +500,28 @@ export function RecordsStep({
   )
 }
 
+function managedEmailService(view: DomainSetupView) {
+  if (view.automation?.state !== 'ready') return null
+  const { sending, receiving } = view.services
+  if (sending?.status === 'pending' && sending.reason === 'cloudflareManagesSending') return sending
+  if (receiving?.reason === 'cloudflareRoutingOff'
+    && view.records.some((record) => record.provider === 'cloudflare' && record.group === 'receiving')) return receiving
+  return null
+}
+
 function ServicesStatus({ view, onCheck }: { view: DomainSetupView; onCheck: (routing?: RoutingChoice) => void }) {
   const services = [view.services.receiving, view.services.sending].filter((service): service is ServiceLink => Boolean(service))
   if (!services.length) return null
   return (
     <ul className="divide-y divide-border/70 rounded-xl border border-border/80">
       {services.map((service) => (
-        <ServiceRow key={`${service.role}-${service.id}`} service={service} domain={view.domain.name} onCheck={onCheck} />
+        <ServiceRow key={`${service.role}-${service.id}`} service={service} managed={service === managedEmailService(view)} domain={view.domain.name} onCheck={onCheck} />
       ))}
     </ul>
   )
 }
 
-function ServiceRow({ service, domain, onCheck }: { service: ServiceLink; domain: string; onCheck: (routing?: RoutingChoice) => void }) {
+function ServiceRow({ service, managed = false, domain, onCheck }: { service: ServiceLink; managed?: boolean; domain: string; onCheck: (routing?: RoutingChoice) => void }) {
   const { t } = useTranslation()
   const driverName = useDriverName()
   const provider = driverName(service.driver)
@@ -498,6 +529,7 @@ function ServiceRow({ service, domain, onCheck }: { service: ServiceLink; domain
     ? t('domains.service.vendorError', { provider, message: service.message ?? '' })
     : service.reason === 'cloudflareCatchAllConflict' ? t('providerSetup.cloudflare.catchAllTitle')
     : service.reason === 'cloudflareRoutingChoice' ? t('providerSetup.cloudflare.routingTitle')
+    : managed && service.reason === 'cloudflareManagesSending' ? t('domains.services.managedByCloudflare')
     : service.reason && service.reason !== 'vendorError'
       ? t(`domains.service.${service.reason}`)
       : service.status === 'pending'
@@ -527,7 +559,7 @@ function ServiceRow({ service, domain, onCheck }: { service: ServiceLink; domain
             </div>
           </div>
         )}
-        {(service.reason === 'cloudflareManagesSending' || service.reason === 'cloudflareSendingPermission' || service.reason === 'cloudflareRoutingOff') && (
+        {!managed && (service.reason === 'cloudflareManagesSending' || service.reason === 'cloudflareSendingPermission' || service.reason === 'cloudflareRoutingOff') && (
           <Button asChild size="sm" variant="outline" className="h-7">
             <a href="https://dash.cloudflare.com/" target="_blank" rel="noreferrer">
               <span>{t('domains.service.openCloudflare')}</span>
@@ -573,7 +605,7 @@ function Automation({ organizationId, view, onView }: {
           setNotice(null)
           return
         case 'applied':
-          setNotice({ tone: 'success', text: t('domains.automatic.applied', { count: result.applied }) })
+          setNotice(result.applied ? { tone: 'success', text: t('domains.automatic.applied', { count: result.applied }) } : null)
           break
         case 'done':
           setNotice({ tone: 'success', text: t('domains.automatic.nothingToDo') })
@@ -597,6 +629,7 @@ function Automation({ organizationId, view, onView }: {
   if (!view.automation) return null
   if (view.automation.state === 'needsToken') return <ConnectCloudflare organizationId={organizationId} view={view} onView={onView} />
 
+  const managed = managedEmailService(view)
   if (review) {
     return (
       <section className="space-y-3 rounded-xl border border-warning-border bg-warning-soft/40 p-4">
@@ -653,13 +686,13 @@ function Automation({ organizationId, view, onView }: {
       <div className="flex items-start gap-3">
         <ProviderBrandIcon driver="cloudflare" size="md" />
         <div className="min-w-0 flex-1 space-y-1">
-          <p className="text-sm font-semibold">{t('domains.automatic.title')}</p>
-          <p className="text-xs text-muted-foreground leading-relaxed">{t('domains.automatic.description', { domain })}</p>
+          <p className="text-sm font-semibold">{managed ? managed.name : t('domains.automatic.title')}</p>
+          <p className="text-xs text-muted-foreground leading-relaxed">{managed ? t(managed.role === 'receive' ? 'domains.service.receiving' : 'domains.service.sending') : t('domains.automatic.description', { domain })}</p>
         </div>
       </div>
       <Button className="w-full" onClick={() => run.mutate({})} disabled={run.isPending}>
         {run.isPending ? <Loader2 className="size-4 animate-spin" /> : <Wand2 className="size-4" />}
-        <span>{run.isPending ? t('domains.automatic.working') : t('domains.automatic.button')}</span>
+        <span>{run.isPending ? t('domains.automatic.working') : managed ? t('providers.automaticSetup') : t('domains.automatic.button')}</span>
       </Button>
       {notice && (
         <p className={cn('text-xs', notice.tone === 'success' ? 'text-success' : 'text-warning-soft-foreground')}>{notice.text}</p>
