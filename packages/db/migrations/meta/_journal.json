@@ -43,6 +43,13 @@
       "when": 1797381520512,
       "tag": "0005_mcp_events",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797409642494,
+      "tag": "0006_mail_routing",
+      "breakpoints": true
     }
   ]
 }

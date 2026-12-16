@@ -61,10 +61,11 @@ export const createDomainSchema = z.strictObject({
   dnsRecords: domainDnsRecordsInputSchema.optional(),
 });
 export const updateDomainSchema = z.strictObject({
+  subaddressing: z.boolean().optional(),
   mxRecords: mxRecords.optional(),
   dnsRecords: z.array(dnsRecordItemSchema).max(40).optional(),
-}).refine((input) => input.mxRecords !== undefined || input.dnsRecords !== undefined, {
-  message: "Provide mxRecords or dnsRecords",
+}).refine((input) => input.subaddressing !== undefined || input.mxRecords !== undefined || input.dnsRecords !== undefined, {
+  message: "Provide subaddressing, mxRecords or dnsRecords",
 });
 
 type Domain = typeof domains.$inferSelect;
@@ -204,7 +205,7 @@ export class DomainService {
         await tx.delete(domainDnsRecords).where(and(eq(domainDnsRecords.domainId, domainId), eq(domainDnsRecords.type, "MX"), notSetupRecord));
         await this.saveMxRecords(tx, domain, settings.mxRecords);
       }
-      const [updated] = await tx.update(domains).set({ updatedAt: new Date() })
+      const [updated] = await tx.update(domains).set({ subaddressing: settings.subaddressing, updatedAt: new Date() })
         .where(this.scope(organizationId, domainId)).returning();
       if (!updated) throw new NotFoundError();
       return { ...publicDomain(updated), dnsRecords: await this.records(tx, domainId) };

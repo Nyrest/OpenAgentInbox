@@ -7,6 +7,7 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@
 import { and, desc, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { ATTACHMENT_EXTRACT_JOB } from "./attachment-service";
+import { domainOf, inboundTargets, subaddressOf } from "./inbound-routing";
 import { inboxAutomationRuleSchema, isInboxAddressAllowed, matchesInboxAddress } from "./inbox-service";
 import { mailAddressSchema } from "./mail-input";
 import { discardUnreferenced, inlineAttachmentPath, storagePath, type MailContext, type MailTransaction } from "./mail-storage";
@@ -20,6 +21,7 @@ export type InboundMail = {
   route?: { domainId: string; recipient: string };
   providerConnectionId: string;
   providerMessageKey: string;
+  legacyProviderMessageKey?: string;
   raw: MimeSource;
   envelopeSender?: string;
   originalRaw?: boolean;
@@ -56,30 +58,27 @@ async function recordAutomationApplied(tx: MailTransaction, inbox: typeof inboxe
 async function getInboundInbox(
   db: Pick<MailTransaction, "select">, mail: InboundMail, lock = false,
 ) {
-  const recipientAlias = mail.route && db.select({ id: inboxAliases.id }).from(inboxAliases).where(and(
-    eq(inboxAliases.organizationId, mail.organizationId), eq(inboxAliases.inboxId, mail.inboxId),
-    eq(inboxAliases.domainId, mail.route.domainId), eq(inboxAliases.active, true),
-    eq(sql`lower(${inboxAliases.email})`, mail.route.recipient),
-  ));
   const inboxDomain = alias(domains, "inbox_domain");
-  const query = db.select({ inbox: inboxes }).from(inboxes).innerJoin(inboxDomain, and(
+  const query = db.select({
+    inbox: inboxes, domain: { id: domains.id, name: domains.name, subaddressing: domains.subaddressing },
+  }).from(inboxes).innerJoin(inboxDomain, and(
     eq(inboxDomain.organizationId, inboxes.organizationId), eq(inboxDomain.id, inboxes.domainId), eq(inboxDomain.status, "verified"),
   )).innerJoin(domains, and(
     eq(domains.organizationId, inboxes.organizationId), eq(domains.status, "verified"),
     mail.route ? eq(domains.id, mail.route.domainId) : eq(domains.id, inboxes.domainId),
-    mail.route ? eq(sql`lower(${domains.name})`, mail.route.recipient.slice(mail.route.recipient.lastIndexOf("@") + 1)) : undefined,
+    mail.route ? eq(sql`lower(${domains.name})`, domainOf(mail.route.recipient)) : undefined,
   )).innerJoin(providerConnections, and(
     eq(providerConnections.organizationId, domains.organizationId), eq(providerConnections.id, domains.receiveProviderId),
   )).where(and(
     eq(inboxes.organizationId, mail.organizationId), eq(inboxes.id, mail.inboxId), eq(inboxes.active, true),
     eq(providerConnections.id, mail.providerConnectionId), eq(providerConnections.enabled, true), isNull(providerConnections.archivedAt),
-    mail.route && recipientAlias ? or(exists(recipientAlias), and(
-      eq(inboxes.domainId, mail.route.domainId),
-      or(eq(sql`lower(${inboxes.email})`, mail.route.recipient), eq(inboxes.isCatchAll, true)),
-    )) : undefined,
   ));
   const [result] = lock ? await query.for("update", { of: [inboxes, inboxDomain, domains] }) : await query;
   if (!result) throw new NotFoundError();
+  if (mail.route) {
+    const [target] = await inboundTargets(db, mail.organizationId, [result.domain], [mail.route.recipient]);
+    if (target?.inboxId !== mail.inboxId) throw new NotFoundError();
+  }
   return result.inbox;
 }
 
@@ -89,11 +88,11 @@ const dayMs = 24 * 60 * 60 * 1_000;
 async function findThread(tx: MailTransaction, inboxId: string, parsed: ParsedMessage, date: Date): Promise<string | undefined> {
   const linkedIds = [...new Set([parsed.inReplyTo, ...parsed.references.slice().reverse()].filter((id): id is string => !!id))];
   if (linkedIds.length) {
-    const found = await tx.select({ externalId: messages.messageId, threadId: messages.threadId }).from(messages)
-      .where(and(eq(messages.inboxId, inboxId), inArray(messages.messageId, linkedIds)))
+    const found = await tx.select({ externalId: messages.messageId, deliveredId: messages.deliveredMessageId, threadId: messages.threadId }).from(messages)
+      .where(and(eq(messages.inboxId, inboxId), or(inArray(messages.messageId, linkedIds), inArray(messages.deliveredMessageId, linkedIds))))
       .orderBy(desc(messages.createdAt), desc(messages.id));
     for (const id of linkedIds) {
-      const parent = found.find(({ externalId }) => externalId === id);
+      const parent = found.find(({ externalId, deliveredId }) => externalId === id || deliveredId === id);
       if (parent) return parent.threadId;
     }
   }
@@ -121,7 +120,8 @@ export async function ingestInbound(context: MailContext, mail: InboundMail) {
   if (!mail.providerMessageKey || mail.providerMessageKey.length > 1024) throw new ValidationError("Invalid provider message key");
   const { db, storage } = context;
   const inbox = await getInboundInbox(db, mail);
-  const scopedKey = `${mail.providerConnectionId.length}:${mail.providerConnectionId}:${mail.providerMessageKey}`;
+  const prefix = `${mail.providerConnectionId.length}:${mail.providerConnectionId}:`;
+  const scopedKey = prefix + mail.providerMessageKey;
   const dedupScope = and(eq(inboundDedup.inboxId, inbox.id), eq(inboundDedup.providerMessageKey, scopedKey));
   const [existing] = await db.select({ messageId: inboundDedup.messageId }).from(inboundDedup).where(dedupScope);
   if (existing) {
@@ -159,6 +159,20 @@ export async function ingestInbound(context: MailContext, mail: InboundMail) {
       const current = await getInboundInbox(tx, mail, true);
       const [duplicate] = await tx.select({ messageId: inboundDedup.messageId }).from(inboundDedup).where(dedupScope);
       if (duplicate) return { status: "duplicate" as const, messageId: duplicate.messageId };
+      const recipient = mail.route?.recipient;
+      const subaddress = recipient ? subaddressOf(recipient) : null;
+      const base = subaddress ? recipient?.replace(/\+[^@]+@/, "@") : recipient;
+      // Legacy rows retain the inbox and tag, but no envelope address for aliases or catch-all routes.
+      if (mail.legacyProviderMessageKey && base?.toLowerCase() === current.email.toLowerCase()) {
+        const [legacy] = await tx.update(inboundDedup).set({ providerMessageKey: scopedKey }).where(and(
+          eq(inboundDedup.inboxId, inbox.id), eq(inboundDedup.providerMessageKey, prefix + mail.legacyProviderMessageKey),
+          exists(tx.select({ id: messages.id }).from(messages).where(and(
+            eq(messages.inboxId, current.id), eq(messages.id, inboundDedup.messageId),
+            subaddress === null ? isNull(messages.subaddress) : eq(messages.subaddress, subaddress),
+          ))),
+        )).returning({ messageId: inboundDedup.messageId });
+        if (legacy) return { status: "duplicate" as const, messageId: legacy.messageId };
+      }
       const rules = await tx.select().from(inboxAccessRules).where(eq(inboxAccessRules.inboxId, inbox.id));
       const checkedSenders = [senderAddress, ...(mail.envelopeSender ? [mail.envelopeSender] : [])];
       if (checkedSenders.some((address) => !isInboxAddressAllowed(rules, "receive", address))) {
@@ -171,6 +185,7 @@ export async function ingestInbound(context: MailContext, mail: InboundMail) {
       await tx.insert(messages).values({
         id, organizationId: current.organizationId, inboxId: current.id, threadId, rawStorageKey,
         inboundProviderConnectionId: mail.providerConnectionId, rawIsOriginal: mail.originalRaw ?? true,
+        subaddress,
         messageId: parsed.messageId, inReplyTo: parsed.inReplyTo, references: parsed.references, headersJson: parsed.headers,
         fromAddress: senderAddress, fromName: sender?.name, replyTo: parsed.replyTo, subject: parsed.subject,
         textBody: parsed.text, htmlBody: parsed.html,

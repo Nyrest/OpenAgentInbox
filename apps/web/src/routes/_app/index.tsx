@@ -38,10 +38,10 @@ import { InboxEmptyState } from '@/components/inbox-empty-state'
 import { MetricsPending } from '@/components/page-pending'
 import { activeMcpSubscriptionOptions, apiKeysOptions, grantsOptions } from '@/lib/queries/developer'
 import { labelsOptions, messageOptions, messagesOptions } from '@/lib/queries/inbox'
-import { verifiedDomainsOptions, inboxesOptions, providersOptions } from '@/lib/queries/mail'
+import { domainsOptions, inboxesOptions, providersOptions } from '@/lib/queries/mail'
 import { overviewOptions, recentMessagesOptions, workerOptions } from '@/lib/queries/overview'
 import { canManage, currentWorkspace, isAdmin } from '@/lib/queries/session'
-import { hasAgentCredential, workspaceSteps } from '@/lib/workspace-setup'
+import { hasAgentCredential, hasMailService, workspaceSteps } from '@/lib/workspace-setup'
 
 export const Route = createFileRoute('/_app/')({
   loader: async ({ context: { session, queryClient } }) => {
@@ -51,7 +51,7 @@ export const Route = createFileRoute('/_app/')({
     void queryClient.prefetchQuery(recentMessagesOptions(org.id))
     if (canManage(org)) {
       void queryClient.prefetchQuery(providersOptions(org.id))
-      void queryClient.prefetchQuery(verifiedDomainsOptions(org.id))
+      void queryClient.prefetchQuery(domainsOptions(org.id))
       void queryClient.prefetchQuery(apiKeysOptions(org.id))
       void queryClient.prefetchQuery(grantsOptions)
     }
@@ -79,7 +79,7 @@ function DashboardPage() {
   const messagesQuery = useQuery(recentMessagesOptions(organizationId))
   const inboxesQuery = useQuery(inboxesOptions(organizationId))
   const providersQuery = useQuery({ ...providersOptions(organizationId), enabled: manager })
-  const domainsQuery = useQuery({ ...verifiedDomainsOptions(organizationId), enabled: manager })
+  const domainsQuery = useQuery({ ...domainsOptions(organizationId), enabled: manager })
   const keysQuery = useQuery({ ...apiKeysOptions(organizationId), enabled: manager })
   const grantsQuery = useQuery({ ...grantsOptions, enabled: manager })
   const checkMcp = manager && !!keysQuery.data && !!grantsQuery.data && !hasAgentCredential(keysQuery.data, grantsQuery.data)
@@ -88,7 +88,7 @@ function DashboardPage() {
   const totals = metricsQuery.data?.totals
   const providers = hydrated && manager ? providersQuery.data ?? [] : []
   const inboxes = inboxesQuery.data ?? []
-  const verifiedDomains = hydrated ? domainsQuery.data ?? [] : []
+  const domains = hydrated ? domainsQuery.data ?? [] : []
   const unhealthyProviders = providers.filter((p) => p.health === 'unhealthy')
   const allProvidersHealthy = providers.length > 0 && providers.every((provider) => provider.health === 'healthy')
   const failedDeliveries = (totals?.bouncedCount ?? 0) + (totals?.failedCount ?? 0)
@@ -98,12 +98,12 @@ function DashboardPage() {
       ? formatNumber(totals.deliveryRate, locale, { style: 'percent', maximumFractionDigits: 1 })
       : t('common.notAvailable')
 
-  const checklistItems = hydrated && manager && providersQuery.data && domainsQuery.data && inboxesQuery.data && keysQuery.data && grantsQuery.data
+  const checklistItems = hydrated && manager && domainsQuery.data && inboxesQuery.data && keysQuery.data && grantsQuery.data
     && (!checkMcp || !mcpQuery.isPending)
-    ? workspaceSteps({ providers, verifiedDomains, inboxes, keys: keysQuery.data, grants: grantsQuery.data, hasMcpSubscription: mcpQuery.data })
+    ? workspaceSteps({ domains, inboxes, keys: keysQuery.data, grants: grantsQuery.data, hasMcpSubscription: mcpQuery.data })
     : []
   const canCompose = activeOrganization?.role !== 'viewer' && inboxes.some(i => i.active)
-  const canCreateInbox = verifiedDomains.length > 0
+  const canCreateInbox = domains.some(hasMailService)
 
   return (
     <div className="workspace-page" data-route="dashboard">
@@ -152,9 +152,6 @@ function DashboardPage() {
                 )}
                 <Button variant="outline" size="sm" asChild>
                   <Link to="/domains" search={{ add: true }}><Globe />{t('domains.addDomain')}</Link>
-                </Button>
-                <Button variant="outline" size="sm" asChild>
-                  <Link to="/providers"><Plug />{t('dashboard.addProvider')}</Link>
                 </Button>
               </>
             )}
@@ -283,7 +280,7 @@ function DashboardPage() {
                     <Button size="sm" asChild>
                       <Link
                         to={step.to}
-                        search={step.to === '/inboxes' ? { create: true } : {}}
+                        search={step.to === '/inboxes' ? { create: true } : step.to === '/domains' ? { add: true } : {}}
                       >
                         {t(step.action)}<ArrowRight />
                       </Link>
@@ -409,7 +406,7 @@ function DashboardPage() {
                   title={t('dashboard.noProviders')}
                   action={
                     <Button variant="outline" size="sm" asChild>
-                      <Link to="/providers">{t('dashboard.addProvider')}</Link>
+                      <Link to="/domains" search={{ add: true }}>{t('providers.addDomain')}</Link>
                     </Button>
                   }
                 />

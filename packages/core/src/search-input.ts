@@ -17,6 +17,7 @@ export type SearchInput = z.input<typeof searchQuerySchema>;
 export const searchHitSchema = z.object({
   id: identifier, inboxId: identifier, organizationId: identifier, threadId: identifier,
   subject: z.string(), fromAddress: z.string(), fromName: z.string().nullable(),
+  subaddress: z.string().nullable(),
   snippet: z.string(), direction: z.enum(["inbound", "outbound"]), score: z.number(),
   messageAt: z.iso.datetime(), createdAt: z.iso.datetime(),
 });

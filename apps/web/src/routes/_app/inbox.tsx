@@ -45,6 +45,7 @@ import { EmailAvatar } from '@/components/email-avatar'
 import { InboxFilters } from '@/components/inbox-filters'
 import { EmptyState } from '@/components/page-header'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { DeliveryFeedback, SubaddressChip } from '@/components/delivery-feedback'
 import { Badge } from '@/components/ui/badge'
 import { ActionButton } from '@/components/action-button'
 import { Button } from '@/components/ui/button'
@@ -596,6 +597,13 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
   }
 
   const detail = detailQuery.data
+  const deliveryFeedback = detail?.direction === 'outbound' && (
+    <DeliveryFeedback status={detail.status}
+      responseCode={'responseCode' in detail ? detail.responseCode : undefined}
+      deliveryIssue={'deliveryIssue' in detail ? detail.deliveryIssue : undefined} />
+  )
+  const toAddresses = detail?.recipients.filter(r => r.kind === 'to').map(r => r.email).join(', ')
+    || (detail?.subaddress ? inboxMap.get(detail.inboxId)?.email : undefined)
   useLayoutEffect(() => {
     // In the single-pane layout the selected row disappears while the detail loads.
     const list = listScrollRef.current
@@ -1190,15 +1198,11 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                             </span>
                             {detail.fromName && <span className="ml-1">&lt;{detail.fromAddress}&gt;</span>}
                           </p>
-                          {detail.recipients.length > 0 && (
-                            <p className="text-xs text-muted-foreground mt-0.5">
+                          {toAddresses && (
+                            <p className="text-xs text-muted-foreground mt-0.5 [overflow-wrap:anywhere]">
                               <span>{t('inbox.to')}: </span>
-                              <span>
-                                {detail.recipients
-                                  .filter((r) => r.kind === 'to')
-                                  .map((r) => r.email)
-                                  .join(', ')}
-                              </span>
+                              <span>{toAddresses}</span>
+                              <SubaddressChip tag={detail.subaddress} />
                             </p>
                           )}
                         </div>
@@ -1213,6 +1217,8 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                         </span>
                       </div>
                     </div>
+
+                    {deliveryFeedback}
 
                     {/* Assigned Labels + Autocomplete Input */}
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -1542,6 +1548,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                         <span className="text-muted-foreground font-medium">{t(`inbox.${kind}`)}</span>
                         <span className="font-mono break-all">
                           {list.map((r) => (r.name ? `${r.name} <${r.email}>` : r.email)).join(', ')}
+                          {kind === 'to' && <SubaddressChip tag={detail.subaddress} />}
                         </span>
                       </div>
                     )
@@ -1561,6 +1568,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                       </Badge>
                     </div>
                   </div>
+                  {deliveryFeedback}
                   {detail.messageId && (
                     <div className="grid grid-cols-[120px_1fr] gap-3 px-3.5 py-2.5 items-center">
                       <span className="text-muted-foreground font-medium">Message-ID</span>

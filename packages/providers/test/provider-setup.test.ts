@@ -150,6 +150,7 @@ test("Cloudflare setup uploads the Worker with a secret binding, enables routing
 
   await client.enableRouting({
     zone, domain: zone.name, missingPermissions: [], routingEnabled: false, requiredRecords: [],
+    supportSubaddress: false, addressRulesUsed: 0, addressRuleEmails: [],
     catchAll: null, routesAddresses: false, catchAllConflict: false, requiresDnsConfirmation: false,
   });
   await client.routeCatchAll("zone1", workerName);
@@ -208,6 +209,10 @@ test("Cloudflare lists accessible accounts across pages and onboards the apex se
       onboarded = true;
       return ok({ name: "example.com", tag: "send1", enabled: true });
     },
+    [`PATCH ${collection}/send1`]: ({ body }) => {
+      expect(body).toEqual({ drop_suppressed_recipients: true });
+      return ok({ tag: "send1", drop_suppressed_recipients: true });
+    },
     [`GET ${collection}/send1/dns`]: () => ok([
       { type: "MX", name: "cf-bounce.example.com", content: "route1.mx.cloudflare.net", priority: 20 },
       { type: "TXT", name: "cf-bounce._domainkey", content: "v=DKIM1; p=example" },
@@ -222,6 +227,7 @@ test("Cloudflare lists accessible accounts across pages and onboards the apex se
     { type: "TXT", name: "cf-bounce._domainkey.example.com", content: "v=DKIM1; p=example" },
   ] });
   expect(calls.filter(({ method }) => method === "POST").map(({ path }) => path)).toEqual([collection]);
+  expect(calls.filter(({ method }) => method === "PATCH").map(({ path }) => path)).toEqual([collection + "/send1"]);
 });
 
 test("Cloudflare plan reports sending permission errors only when sending is requested", async () => {

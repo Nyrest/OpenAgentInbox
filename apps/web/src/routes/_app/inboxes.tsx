@@ -1,7 +1,9 @@
 import { InboxEmptyState } from '@/components/inbox-empty-state'
+import { PlusAddressingHint } from '@/components/plus-addressing-hint'
 import { PagePending } from '@/components/page-pending'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { inboxesOptions, verifiedDomainsOptions } from '@/lib/queries/mail'
+import { hasMailService } from '@/lib/workspace-setup'
+import { domainSummariesOptions, inboxesOptions, verifiedDomainsOptions } from '@/lib/queries/mail'
 import { canManage, currentWorkspace } from '@/lib/queries/session'
 import { membersOptions } from '@/lib/queries/settings'
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -51,7 +53,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/components/ui/toast'
 import { useWorkspace } from '@/lib/workspace'
-import { listVerifiedDomainOptions } from '@/server/domains.functions'
+import { getDomainSetup, listVerifiedDomainOptions } from '@/server/domains.functions'
 import {
   addInboxAccessRule,
   addInboxAlias,
@@ -130,7 +132,7 @@ function InboxAddressInput({
 }) {
   const { t } = useTranslation()
   return (
-    <div className="flex min-w-0 flex-1 items-center rounded-xl border border-input bg-card overflow-hidden focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/25">
+    <div className="flex min-w-0 flex-1 flex-wrap items-center rounded-xl border border-input bg-card overflow-hidden focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/25">
       <input
         id={id}
         aria-label={t('inboxes.address')}
@@ -143,23 +145,28 @@ function InboxAddressInput({
         className="h-9 flex-1 min-w-0 bg-transparent px-3.5 text-sm outline-none placeholder:text-muted-foreground/75"
         required
       />
-      <span className="text-xs font-mono text-muted-foreground px-1.5 shrink-0">@</span>
-      {typeof domain === 'string' ? (
-        <span title={domain} className="max-w-[55%] truncate border-l border-border/70 bg-muted/40 px-3 font-mono text-xs leading-9 text-muted-foreground">
-          {domain}
-        </span>
-      ) : (
-        <Select value={domain.id} onValueChange={domain.onChange}>
-          <SelectTrigger aria-label={t('inboxes.domain')} className="h-9 w-auto max-w-[55%] border-0 border-l border-border/70 rounded-none bg-muted/40 font-mono text-xs focus-visible:ring-0">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {domain.choices.map((choice) => (
-              <SelectItem key={choice.id} value={choice.id}>{choice.name}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      )}
+      <div className={typeof domain === 'string'
+        ? 'flex min-w-0 max-w-[55%] items-center'
+        : 'flex w-full min-w-0 items-center border-t bg-muted/40 sm:w-auto sm:max-w-[55%] sm:border-t-0 sm:border-l'}>
+        <span className="shrink-0 px-2 font-mono text-xs text-muted-foreground">@</span>
+        {typeof domain === 'string' ? (
+          <span title={domain} className="truncate border-l border-border/70 bg-muted/40 px-3 font-mono text-xs leading-9 text-muted-foreground">
+            {domain}
+          </span>
+        ) : (
+          <Select value={domain.id} onValueChange={domain.onChange}>
+            <SelectTrigger aria-label={t('inboxes.domain')}
+              className="h-auto min-h-9 min-w-0 rounded-none border-0 bg-transparent ps-0 text-left font-mono text-xs [overflow-wrap:anywhere] focus-visible:ring-0 [&>span]:line-clamp-none">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className="max-w-[calc(100vw-2rem)]">
+              {domain.choices.map((choice) => (
+                <SelectItem className="break-all" key={choice.id} value={choice.id}>{choice.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+      </div>
     </div>
   )
 }
@@ -185,15 +192,27 @@ function InboxesPage() {
 
   const managing = !viewer && Boolean(manageId && organizationId)
   const inboxesQuery = useQuery(inboxesOptions(organizationId))
-  const domainsQuery = useQuery({ ...verifiedDomainsOptions(organizationId), enabled: manager })
+  const domainsQuery = useQuery({ ...domainSummariesOptions(organizationId), enabled: manager && !!organizationId })
 
   const inboxes = inboxesQuery.data ?? []
-  const verifiedDomains = domainsQuery.data ?? []
+  const verifiedDomains = domainsQuery.data?.filter(hasMailService) ?? []
   const managedInbox = managing ? inboxes.find(i => i.id === manageId) : undefined
   const requestedDomain = newDomainId || routeSearch.domainId
   const selectedCreateDomain = requestedDomain
     ? verifiedDomains.find(domain => domain.id === requestedDomain)
     : verifiedDomains[0]
+  const showPlus = selectedCreateDomain?.subaddressing && !!selectedCreateDomain.receiving
+  const checkPlus = showPlus && selectedCreateDomain.receiving?.driver === 'cloudflare'
+  const plusSettings = useQuery({
+    queryKey: ['domains', organizationId, 'plus-settings', selectedCreateDomain?.id],
+    queryFn: async () => {
+      const setup = await getDomainSetup({ data: { organizationId: organizationId!, domainId: selectedCreateDomain!.id } })
+      return setup.native
+    },
+    enabled: !!(createOpen && checkPlus),
+    refetchOnMount: 'always',
+    retry: false,
+  })
 
   function closeCreate() {
     setNewDomainId('')
@@ -401,7 +420,7 @@ function InboxesPage() {
       <Dialog open={createOpen} onOpenChange={open => { if (!open) closeCreate() }}>
         <DialogContent padded={false} className="max-w-xl">
           <DialogHeader
-            className="border-b px-6 py-4"
+            className="shrink-0 border-b px-6 py-4"
             icon={<TintedIcon icon={Mail} tone="primary" />}
           >
             <DialogTitle>{t('inboxes.createButton')}</DialogTitle>
@@ -426,8 +445,8 @@ function InboxesPage() {
               />
             </DialogBody>
           ) : (
-            <form onSubmit={handleCreate}>
-              <DialogBody>
+            <form onSubmit={handleCreate} className="flex min-h-0 flex-1 flex-col">
+              <DialogBody className="min-h-0">
                 {/* Live Sender Preview Pill */}
                 <div className="flex items-center gap-3 rounded-xl border border-primary/20 bg-accent/40 px-3.5 py-2.5">
                   <LetterAvatar text={newDisplayName || newLocalPart || 'A'} size="sm" />
@@ -454,6 +473,10 @@ function InboxesPage() {
                       placeholder={t('inboxes.emailLocalPartPlaceholder')}
                       domain={{ id: selectedCreateDomain.id, choices: verifiedDomains, onChange: setNewDomainId }}
                     />
+                    {showPlus && (!checkPlus || plusSettings.data) && (
+                      <PlusAddressingHint domain={selectedCreateDomain.name} native={checkPlus ? plusSettings.data! : []}
+                        name={sanitizeLocalPart(newLocalPart) || t('inboxes.emailLocalPartPlaceholder')} />
+                    )}
                   </div>
 
                   <div className="space-y-1.5">
@@ -480,7 +503,7 @@ function InboxesPage() {
                 </div>
 
                 <div className="flex items-start justify-between gap-4 rounded-xl border border-border/80 bg-muted/25 px-4 py-3">
-                  <div className="space-y-0.5">
+                  <div className="min-w-0 space-y-0.5 [overflow-wrap:anywhere]">
                     <Label htmlFor="inbox-catch-all" className="text-sm font-medium">
                       {t('inboxes.catchAll', { domain: selectedCreateDomain.name })}
                     </Label>
@@ -505,7 +528,7 @@ function InboxesPage() {
                   />
                 </div>
               </DialogBody>
-              <DialogFooter className="border-t bg-muted/40 px-6 py-3.5">
+              <DialogFooter className="shrink-0 flex-row flex-wrap justify-end border-t bg-muted/40 px-6 py-3.5">
                 <Button type="button" variant="outline" size="sm" onClick={closeCreate}>
                   {t('common.cancel')}
                 </Button>

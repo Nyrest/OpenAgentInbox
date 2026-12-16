@@ -224,7 +224,9 @@ async function formatMessage(message: OutboundMessage): Promise<EmailContent> {
         Html: message.html === undefined ? undefined : { Data: message.html, Charset: "UTF-8" },
       },
       Attachments: attachments,
-      Headers: Object.entries(message.headers ?? {}).map(([Name, Value]) => ({ Name, Value })),
+      Headers: Object.entries(message.headers ?? {})
+        .filter(([name]) => !/^(?:from|to|cc|bcc|reply-to|subject|date|message-id|return-path|mime-version|content-type|content-disposition)$/i.test(name))
+        .map(([Name, Value]) => ({ Name, Value })),
     },
   };
 }

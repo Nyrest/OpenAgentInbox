@@ -1,9 +1,10 @@
 import { PGlite } from "@electric-sql/pglite";
 import {
   backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, deliveryEvents, domainDnsRecords, domains, inboxes, member,
-  messages, organization, outboundAttempts, providerConnections, runMigrations, user,
+  failBackgroundJob, messages, organization, outboundAttempts, providerConnections, runMigrations, user,
 } from "@openagentinbox/db";
 import { composeMimeBytes } from "@openagentinbox/mail-engine";
+import { createOutboundProvider } from "@openagentinbox/providers";
 import { ForbiddenError, ValidationError, type ActorContext } from "@openagentinbox/shared";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -97,6 +98,54 @@ test("queues a loopback and reads acceptance, final delivery, and exact inbound 
   const status = await tests.status(owner, orgId, query);
   expect(status).toMatchObject({ sent: "bounced", received: true });
   expect(new Date(status.receivedAt!).toISOString()).toBe(status.receivedAt!);
+});
+
+test("delivery test and detail signal retrying on Cloudflare setup delay and throttling until acceptance", async () => {
+  const { token } = await tests.start(owner, orgId, { inboxId, to: "other@example.net" });
+  const status = () => tests.status(owner, orgId, { inboxId, token });
+  const claim = () => claimBackgroundJob(db, { jobTypes: [MAIL_SEND_JOB], workerId: "retry", leaseMs: 60_000 });
+  for (const [http, code] of [[409, 10206], [429, 10004]] as const) {
+    const job = await claim();
+    if (!job?.lockToken) throw new Error("Expected queued delivery test");
+    const result = await mail.processSend(job, () => createOutboundProvider("cloudflare", { accountId: "acct", apiToken: "token" }, {
+      fetch: async () => Response.json({ success: false, errors: [{ code }] }, { status: http }),
+    }));
+    expect(result.retryAt).toBeInstanceOf(Date);
+    await failBackgroundJob(db, job.id, job.lockToken, { retryAt: new Date(0), safeError: "Temporary submission failure" });
+    const delivery = await status();
+    const detail = await mail.getMessage(owner, { inboxId, messageId: String(job.payload.messageId) });
+    expect(delivery).toMatchObject({ sent: "queued", deliveryIssue: { state: "retrying" } });
+    expect(detail).toMatchObject({ status: "queued", deliveryIssue: { state: "retrying" } });
+    expect(delivery).not.toHaveProperty("responseCode");
+    expect(detail).not.toHaveProperty("responseCode");
+  }
+  const retry = await claim();
+  if (!retry?.lockToken) throw new Error("Expected retry");
+  await mail.processSend(retry, () => ({
+    testConnection: async () => {},
+    send: async () => {
+      expect(await status()).toMatchObject({ sent: "queued", deliveryIssue: { state: "retrying" } });
+      return { messageId: "retry-accepted", accepted: ["other@example.net"], rejected: [] };
+    },
+  }));
+  await completeBackgroundJob(db, retry.id, retry.lockToken);
+  expect(await status()).toEqual({ sent: "accepted", received: false, receivedAt: null });
+  expect(await mail.getMessage(owner, { inboxId, messageId: String(retry.payload.messageId) })).not.toHaveProperty("deliveryIssue");
+});
+
+test("exposes a permanent Cloudflare plan restriction on the failed delivery test", async () => {
+  const { token } = await tests.start(owner, orgId, { inboxId, to: "other@example.net" });
+  const job = await claimBackgroundJob(db, { jobTypes: [MAIL_SEND_JOB], workerId: "restricted", leaseMs: 60_000 });
+  if (!job?.lockToken) throw new Error("Expected delivery test");
+  const result = await mail.processSend(job, () => createOutboundProvider("cloudflare", { accountId: "acct", apiToken: "token" }, {
+    fetch: async () => Response.json({ success: false, errors: [{ code: 10208 }] }, { status: 403 }),
+  }));
+  await completeBackgroundJob(db, job.id, job.lockToken);
+  expect(result.retryAt).toBeUndefined();
+  expect(await tests.status(owner, orgId, { inboxId, token })).toMatchObject({ sent: "failed", responseCode: "cloudflare:10208" });
+  expect(await mail.getMessage(owner, { inboxId, messageId: String(job.payload.messageId) })).toMatchObject({
+    status: "failed", responseCode: "cloudflare:10208",
+  });
 });
 
 test("requires an explicit recipient when the inbox has no inbound provider", async () => {

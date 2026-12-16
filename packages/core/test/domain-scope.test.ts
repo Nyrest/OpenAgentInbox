@@ -5,6 +5,7 @@ import {
 import { ForbiddenError, MAIL_AGENT_SCOPES, NotFoundError, type ActorContext } from "@openagentinbox/shared";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import {
   AuthzService, DomainService, DomainSetupService, EventService, InboxService, MessageService,
   MetricsService, ProviderService, SearchService,
@@ -149,4 +150,15 @@ test("domain management and setup stay scoped, while provider management remains
   await expect(service.remove(actor, organizationId, "pending")).rejects.toMatchObject(deniedDomain);
   await expect(setup.link(actor, undefined, "denied", { providerId: null })).rejects.toMatchObject(deniedDomain);
   await expect(providers.list(actor, organizationId)).resolves.toEqual([]);
+  const connected = await providers.create(actor, organizationId, {
+    name: "Connected", driver: "resend", fields: { apiKey: "re_test_key", webhookSecret: "whsec_" + Buffer.alloc(32).toString("base64") },
+  });
+  const unused = await providers.create(actor, organizationId, { name: "Unused", driver: "resend", fields: { apiKey: "re_other_key" } });
+  await db.update(domains).set({ receiveProviderId: connected.id, sendProviderId: connected.id }).where(eq(domains.organizationId, organizationId));
+  const visible = (["receive", "send"] as const).map((role) => ({ id: "allowed", name: "allowed.example", role }));
+  expect((await providers.list(actor, organizationId)).map(({ id, domains }) => ({ id, domains }))).toEqual([
+    { id: connected.id, domains: visible }, { id: unused.id, domains: [] },
+  ]);
+  expect((await providers.get(actor, organizationId, connected.id)).domains).toEqual(visible);
+  expect((await providers.get({ ...actor, domainIds: [] }, organizationId, connected.id)).domains).toEqual([]);
 });

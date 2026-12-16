@@ -180,12 +180,12 @@ export const adminRoutes = [
   }),
   defineRoute({
     ...memo, method: "patch", path: "/organizations/{organizationId}/domains/{domainId}", operationId: "updateDomain",
-    summary: "Update expected domain records", tag: "Domains", guard: domainGuard, body: updateDomainSchema, response: domainDetail,
+    summary: "Update expected domain records or subaddressing", tag: "Domains", guard: domainGuard, body: updateDomainSchema, response: domainDetail,
     handle: ({ services, actor, params, body }) => services.domains.update(actor, params.organizationId, params.domainId, body),
   }),
   defineRoute({
     method: "put", path: "/domains/{domainId}/providers", operationId: "setDomainProviders",
-    summary: "Link one mail provider to the domain or unlink it", tag: "Domains",
+    summary: "Link or unlink receiving and sending providers", tag: "Domains",
     body: schemas.setDomainProviders, response: schemas.domain,
     handle: async ({ services, actor, params, body }) => (await services.domainSetup.link(actor, undefined, params.domainId, body)).domain,
   }),

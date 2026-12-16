@@ -11,7 +11,7 @@ import { z } from "zod";
 import { requireAllowedDomain, type AuthzService } from "./authz";
 import { MailDeliveryTest, type DeliveryTestStatusInput, type StartDeliveryTestInput } from "./delivery-test";
 import { createDomainSchema, DomainDnsUnavailableError, type DomainService } from "./domain-service";
-import type { DomainSetupService, DomainSetupView } from "./domain-setup";
+import { domainLinkInputSchema, type DomainSetupService, type DomainSetupView } from "./domain-setup";
 import type { MessageService } from "./message-service";
 import type { NotificationService } from "./notification-service";
 import { providerWebhookUrl, type ProviderService } from "./provider-service";
@@ -30,7 +30,7 @@ export const connectMailAccountInputSchema = z.discriminatedUnion("driver", [
   z.strictObject({ driver: z.literal("ses"), region: credential, accessKeyId: credential, secretAccessKey: credential,
     sessionToken: credential.optional(), roles }),
 ]);
-export const startMailDomainInputSchema = z.strictObject({ domain: domainName, providerId: id, manual: z.boolean().optional() });
+export const startMailDomainInputSchema = domainLinkInputSchema.extend({ domain: domainName, providerId: id });
 
 export type DetectMailDomainInput = z.input<typeof detectMailDomainInputSchema>;
 export type ConnectMailAccountInput = z.input<typeof connectMailAccountInputSchema>;
@@ -183,12 +183,13 @@ export class MailOnboardingService {
 
   async start(actor: ActorContext, organizationId: string, input: StartMailDomainInput): Promise<DomainSetupView> {
     await this.authorize(actor, organizationId);
-    const { domain, providerId, manual } = parse(startMailDomainInputSchema, input);
+    const { domain, providerId, sendProviderId, manual } = parse(startMailDomainInputSchema, input);
     let existing = await this.findDomain(actor, organizationId, domain);
     const connection = await this.providers.readConnectionSettings(organizationId, providerId);
-    if (!connection.enabled || (!connection.capabilities.receive && !connection.capabilities.send)) {
+    if (!connection.enabled || (!connection.capabilities.receive && (sendProviderId !== undefined || !connection.capabilities.send))) {
       throw new ValidationError("This mail service is unavailable");
     }
+    if (sendProviderId) await this.providers.getRuntimeConnection(organizationId, sendProviderId, "send");
     if (!existing) {
       try {
         existing = await this.domains.create(actor, organizationId, { name: domain });
@@ -198,7 +199,7 @@ export class MailOnboardingService {
         if (!existing) throw error;
       }
     }
-    return this.domainSetup.link(actor, organizationId, existing.id, { providerId, manual });
+    return this.domainSetup.link(actor, organizationId, existing.id, { providerId, sendProviderId, manual });
   }
 
   startDeliveryTest(actor: ActorContext, organizationId: string, input: StartDeliveryTestInput) {

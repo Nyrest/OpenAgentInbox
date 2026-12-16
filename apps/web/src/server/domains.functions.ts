@@ -35,10 +35,36 @@ export const listDomainSummaries = createServerFn().validator(organization).hand
   return domainSetup.summaries(actor, data.organizationId)
 })
 
-/** Checks the linked service and live DNS. */
-export const checkDomainSetup = createServerFn({ method: 'POST' }).validator(domain.extend({ routing: z.enum(['all', 'addresses']).optional() })).handler(async ({ data }) => {
+/** Aliases may point at inboxes on other domains in the workspace. */
+export const getDomainAddressUsage = createServerFn().validator(domain).handler(async ({ data }) => {
+  const { actor, domains, inboxes } = await requireWebSession()
+  await domains.get(actor, data.organizationId, data.domainId)
+  const visible = await inboxes.list(actor, data.organizationId)
+  const local = visible.filter(inbox => inbox.domainId === data.domainId)
+  let aliases = 0
+  // Limit concurrent service calls until a grouped count is available.
+  for (let i = 0; i < visible.length; i += 8) {
+    const batch = await Promise.all(visible.slice(i, i + 8).map(inbox => inboxes.listAliases(actor, inbox.id)))
+    for (const rows of batch) aliases += rows.filter(row => row.domainId === data.domainId).length
+  }
+  return {
+    inboxes: local.length, active: local.filter(inbox => inbox.active).length, aliases,
+    catchAll: local.find(inbox => inbox.isCatchAll)?.email ?? null,
+  }
+})
+
+export const getDomainSetup = createServerFn().validator(domain).handler(async ({ data }) => {
   const { actor, domainSetup } = await requireWebSession()
-  return domainsScreenView(await domainSetup.check(actor, data.organizationId, data.domainId, data.routing))
+  return domainsScreenView(await domainSetup.view(actor, data.organizationId, data.domainId))
+})
+
+/** The setup screen also checks on open. Only explicit actions may change native settings. */
+export const checkDomainSetup = createServerFn({ method: 'POST' }).validator(domain.extend({
+  routing: z.enum(['all', 'addresses']).optional(), prepareNative: z.boolean().optional(),
+})).handler(async ({ data }) => {
+  const { actor, domainSetup } = await requireWebSession()
+  return domainsScreenView(await domainSetup.check(actor, data.organizationId, data.domainId, data.routing,
+    data.prepareNative ?? data.routing !== undefined))
 })
 
 export const linkDomainServices = createServerFn({ method: 'POST' })

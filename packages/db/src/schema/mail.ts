@@ -42,6 +42,8 @@ export const messages = pgTable("messages", {
   rawStorageKey: text("raw_storage_key").notNull(),
   rawIsOriginal: boolean("raw_is_original").default(true).notNull(),
   messageId: text("message_id"),
+  deliveredMessageId: text("delivered_message_id"),
+  subaddress: text("subaddress"),
   inReplyTo: text("in_reply_to"),
   references: text("references").array().notNull().default(sql`'{}'::text[]`),
   headersJson: jsonb("headers_json").$type<{ name: string; value: string }[]>().default([]).notNull(),
@@ -86,6 +88,7 @@ export const messages = pgTable("messages", {
   index("message_inbox_date_idx").on(table.inboxId, table.messageAt.desc(), table.id),
   index("message_thread_date_idx").on(table.threadId, table.messageAt, table.id),
   index("message_header_id_idx").on(table.inboxId, table.messageId),
+  index("message_delivered_header_id_idx").on(table.inboxId, table.deliveredMessageId).where(sql`${table.deliveredMessageId} is not null`),
   index("message_search_vector_idx").using("gin", table.searchVector),
 ]);
 

@@ -52,6 +52,7 @@ export const threadSchema = z.object({
 });
 export const messageSchema = z.object({
   id, inboxId: id, threadId: id.nullable(), messageId: z.string().nullable(),
+  subaddress: z.string().nullable(),
   direction: z.enum(["inbound", "outbound"]), subject: z.string(), createdAt: timestamp,
 });
 export const attachmentSchema = z.object({

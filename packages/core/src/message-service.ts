@@ -1,6 +1,6 @@
 import {
   attachments, backgroundJobs, drafts, inboxAliases, inboxes, labels, messageLabels, messageRecipients, messageSearchDocuments,
-  messages, threads, type Db,
+  messages, outboundAttempts, threads, type Db,
 } from "@openagentinbox/db";
 import { countRemoteImages, sanitizeEmailHtml, type MailAddress } from "@openagentinbox/mail-engine";
 import type { DeliveryEvent } from "@openagentinbox/providers";
@@ -19,7 +19,7 @@ import {
 } from "./mail-input";
 import { attachmentMetadata, inlineAttachmentPath, type MailContext, type StoredAttachment } from "./mail-storage";
 import {
-  mailFingerprint, processOutboundJob, queueOutbound, reconcileFailedOutboundJobs, recordDeliveryEvents,
+  deliveryIssue, mailFingerprint, processOutboundJob, queueOutbound, reconcileFailedOutboundJobs, recordDeliveryEvents,
   type OutboundProviderResolver, type OutgoingMail,
 } from "./outbound-mail";
 
@@ -33,6 +33,7 @@ type SavedMessage = typeof messages.$inferSelect;
 const summaryFields = {
   id: messages.id, inboxId: messages.inboxId, organizationId: messages.organizationId, threadId: messages.threadId,
   messageId: messages.messageId, fromAddress: messages.fromAddress, fromName: messages.fromName, subject: messages.subject,
+  subaddress: messages.subaddress,
   direction: messages.direction, status: messages.status, readAt: messages.readAt, archivedAt: messages.archivedAt,
   starred: messages.starred, messageAt: messages.messageAt, createdAt: messages.createdAt, updatedAt: messages.updatedAt,
 };
@@ -46,7 +47,8 @@ function prefixedSubject(subject: string, prefix: "Re" | "Fwd") {
 }
 
 function referencesTo(source: SavedMessage): string[] {
-  return [...new Set([...source.references, ...(source.messageId ? [source.messageId] : [])])];
+  const id = source.deliveredMessageId ?? source.messageId;
+  return [...new Set([...source.references, ...(id ? [id] : [])])];
 }
 
 function validAddress(value: MailAddress): MailAddress[] {
@@ -125,14 +127,23 @@ export class MessageService {
     const [message] = await this.db.select({ ...detailFields, htmlBody: messages.htmlBody }).from(messages)
       .where(and(eq(messages.inboxId, inboxId), eq(messages.id, messageId)));
     if (!message) throw new NotFoundError();
-    const [recipients, parts, assignedLabels] = await Promise.all([
+    const [recipients, parts, assignedLabels, [attempt]] = await Promise.all([
       this.db.select().from(messageRecipients).where(eq(messageRecipients.messageId, message.id)).orderBy(messageRecipients.position),
       this.db.select(attachmentMetadata).from(attachments).where(eq(attachments.messageId, message.id)).orderBy(attachments.createdAt),
       this.db.select({ id: labels.id, name: labels.name, color: labels.color }).from(messageLabels)
         .innerJoin(labels, and(eq(labels.id, messageLabels.labelId), eq(labels.inboxId, inboxId)))
         .where(eq(messageLabels.messageId, message.id)).orderBy(labels.name, labels.id),
+      message.direction === "outbound" && ["failed", "queued", "sending"].includes(message.status)
+        ? this.db.select({
+            responseCode: outboundAttempts.responseCode, status: outboundAttempts.status, attemptNumber: outboundAttempts.attemptNumber,
+          }).from(outboundAttempts)
+          .where(and(
+            eq(outboundAttempts.organizationId, message.organizationId), eq(outboundAttempts.inboxId, inboxId),
+            eq(outboundAttempts.messageId, message.id),
+          )).orderBy(desc(outboundAttempts.attemptNumber)).limit(1) : [],
     ]);
     const { htmlBody, ...publicMessage } = message;
+    const issue = deliveryIssue(message.status, attempt);
     const remoteImageCount = htmlBody ? countRemoteImages(htmlBody) : 0;
     let sanitizedHtml = publicMessage.sanitizedHtml;
     const remoteImagesLoaded = Boolean(input.allowRemoteImages && htmlBody && remoteImageCount > 0);
@@ -148,6 +159,9 @@ export class MessageService {
     }
     return {
       ...publicMessage,
+      ...(issue ? { deliveryIssue: issue } : {}),
+      ...(message.status === "failed" && attempt?.responseCode && (attempt.status === "failed" || attempt.status === "deferred")
+        ? { responseCode: attempt.responseCode } : {}),
       sanitizedHtml,
       remoteImageCount,
       remoteImagesLoaded,
@@ -283,7 +297,7 @@ export class MessageService {
       .filter(({ address }) => !own.has(address.toLowerCase())) : [];
     return queueOutbound(this.context, {
       ...data, ...draft, to, cc, subject: data.subject ?? prefixedSubject(source.subject, "Re"),
-      mode: "reply", threadId: source.threadId, inReplyTo: source.messageId, references: referencesTo(source),
+      mode: "reply", threadId: source.threadId, inReplyTo: source.deliveredMessageId ?? source.messageId, references: referencesTo(source),
       fingerprint: mailFingerprint({ mode: "reply", ...data }),
     }, actor);
   }
@@ -297,7 +311,7 @@ export class MessageService {
       ...data, ...draft, sourceAttachments: [...originalParts, ...draft.sourceAttachments],
       subject: data.subject ?? prefixedSubject(source.subject, "Fwd"), textBody: forwardedText(source, data.textBody),
       htmlBody: forwardedHtml(source, data.htmlBody, data.textBody),
-      mode: "forward", fingerprint: mailFingerprint({ mode: "forward", ...data }),
+      mode: "forward", references: referencesTo(source), fingerprint: mailFingerprint({ mode: "forward", ...data }),
     }, actor);
   }
 

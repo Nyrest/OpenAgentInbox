@@ -31,6 +31,8 @@ const recipient = z.object({
   email: z.string(), name: z.string().nullable().optional(),
 });
 export const detail = summary.extend({
+  responseCode: z.string().optional(),
+  deliveryIssue: z.object({ state: z.literal("retrying") }).optional(),
   textBody: bodyText, sanitizedHtml: bodyText, rawIsOriginal: z.boolean(),
   headers: z.array(z.object({ name: z.string(), value: z.string() })),
   references: z.array(z.string()), inReplyTo: z.string().nullable(), replyTo: z.array(address),
@@ -52,12 +54,14 @@ export const sendReceipt = z.object({
 });
 export const domain = z.object({
   id, organizationId: id, name: z.string(), status: z.enum(["pending", "verified", "failed"]),
-  providerId: id.nullable().describe("Linked service, or null for unlinked and legacy split routes."),
+  providerId: id.nullable().describe("Shared service, or null for unlinked and split routes."),
+  subaddressing: z.boolean(),
   receiveProviderId: id.nullable(), sendProviderId: id.nullable(),
   cloudflareZoneId: id.nullable(), lastVerifiedAt: date.nullable(), createdAt: date, updatedAt: date,
 });
 export const setDomainProviders = domainLinkInputSchema.extend({
-  providerId: domainLinkInputSchema.shape.providerId.describe("One provider for all supported mail operations. Pass null to unlink."),
+  providerId: domainLinkInputSchema.shape.providerId.describe("Receiving provider, also used for sending when supported and sendProviderId is omitted. Pass null to unlink."),
+  sendProviderId: domainLinkInputSchema.shape.sendProviderId.describe("Explicit sending provider. Pass null to disable sending."),
 });
 const providerHealth = z.enum(["unknown", "healthy", "unhealthy"]);
 export const provider = z.object({

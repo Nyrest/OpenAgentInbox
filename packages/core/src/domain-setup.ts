@@ -2,11 +2,11 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { decryptSecret, inboxes, inboxAliases, domainDnsRecords, domains, encryptSecret, member, organization, providerConnections, type Db } from "@openagentinbox/db";
 import {
   AwsSetupClient, AwsSetupError, CloudflareApiError, CloudflareDnsService, CloudflareSetupClient, cloudflareTokenTemplateUrl, cloudflareWorkerName, createLiveDnsResolver,
-  detectDnsHost, detectMailHost, lookupNameservers, matchingCloudflareZone, ProviderError, ResendDomainsClient, sesInboundMxRecord, sesMailFromRecords, validateAwsCredentials,
-  type AwsCredentials, type CloudflareDnsChange, type DnsHost, type LiveDnsResolver, type MailHost, type ProviderDriver, type ProviderFetch,
+  cloudflareRuleLimit, detectDnsHost, detectMailHost, lookupNameservers, matchingCloudflareZone, ProviderError, requiredRuleCount, ResendDomainsClient, sesInboundMxRecord, sesMailFromRecords, validateAwsCredentials,
+  type AwsCredentials, type CloudflareDnsChange, type CloudflareDnsEntry, type DnsHost, type LiveDnsResolver, type MailHost, type ProviderDriver, type ProviderFetch,
 } from "@openagentinbox/providers";
 import { AppError, ConflictError, NotFoundError, providerCapabilitiesSchema, providerDriverSchema, ValidationError, type ActorContext } from "@openagentinbox/shared";
-import { and, eq, exists, gte, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, exists, gte, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { domainRestriction, type AuthzService } from "./authz";
 import { DomainDnsUnavailableError, publicDomain, type DomainService, type PublicDomain } from "./domain-service";
@@ -19,6 +19,7 @@ const id = z.string().min(1).max(128);
 
 export const domainLinkInputSchema = z.strictObject({
   providerId: id.nullable(),
+  sendProviderId: id.nullable().optional(),
   manual: z.boolean().optional(),
 });
 export const domainDnsTokenInputSchema = z.strictObject({ apiToken: z.string().trim().min(20).max(512) });
@@ -52,11 +53,21 @@ export type ServiceStatus = "ready" | "pending" | "action" | "info" | "error";
 export type ServiceReason =
   | "cloudflareCatchAllConflict" | "cloudflareRoutingChoice" | "cloudflareRoutingOff" | "cloudflareAwaitingAddresses"
   | "cloudflareManagesSending" | "cloudflareSendingPermission"
+  | "cloudflareSubdomainLiteralOnly" | "cloudflareRuleLimit" | "cloudflareNonCloudflareMx" | "cloudflareDomainLimit"
+  | "cloudflareSendingPreview"
   | "resendReceivingOff" | "resendSendingOff" | "resendNotAdded"
   | "awaitingInboundTest" | "manualRoutingCheck"
   | "sesNotAdded" | "sesReceivingRegion" | "vendorError";
 type RoutingApproval = { zoneId: string; nativeRecords?: SetupRecord[] };
 type CloudflareRouting = "all" | "addresses";
+type SetupCheck = {
+  actor?: ActorContext;
+  routing?: CloudflareRouting;
+  enableRouting?: RoutingApproval;
+  enableSubaddressing?: { zoneId: string; expiresAt: string };
+  notify?: boolean;
+  prepareNative?: boolean;
+};
 type ProviderRole = "receive" | "send";
 export type ServiceLink = {
   role: ProviderRole;
@@ -65,6 +76,7 @@ export type ServiceLink = {
   driver: ProviderDriver;
   status: ServiceStatus;
   reason?: ServiceReason;
+  previewErrors?: string[];
   message?: string;
   requiresDashboard?: boolean;
 };
@@ -73,8 +85,28 @@ export type DomainAutomation = {
   state: "ready" | "needsToken";
   tokenUrl: string;
 };
+export type NativeSetting = {
+  key: string;
+  provider: ProviderDriver;
+  role: ProviderRole;
+  state: "ok" | "action" | "notNeeded" | "unknown";
+  value?: string | boolean | number;
+  fix?: "auto" | "dashboard";
+  dashboardUrl?: string;
+};
+const cloudflareKeys = {
+  receive: ["routingEnabled", "routingMode", "catchAllTarget", "addressRules", "subaddressing"],
+  send: ["sendingDomain", "dropSuppressedRecipients", "previewEnabled", "dmarc", "recipientMode"],
+} as const;
+const cloudflareDashboard = {
+  receive: "https://dash.cloudflare.com/?to=/:account/email-service/routing",
+  send: "https://dash.cloudflare.com/?to=/:account/email-service/sending",
+  dns: "https://dash.cloudflare.com/?to=/:account/:zone/dns/records",
+};
+
 export type DomainSetupView = {
   domain: PublicDomain;
+  native: NativeSetting[];
   manual?: boolean;
   dnsHost: DnsHost | null;
   mailHost: MailHost | null;
@@ -119,6 +151,16 @@ const unquote = (value: string) => value.trim().replace(/^"|"$/g, "");
 const isSpf = (value: string) => /^v=spf1(?:\s|$)/i.test(unquote(value));
 const isDmarc = (value: string) => /^v=DMARC1(?:\s*;|\s*$)/i.test(unquote(value));
 const compact = (value: string) => unquote(value).replace(/\s+/g, "").replace(/;+$/, "").toLowerCase();
+
+function dnsRecordKey(record: CloudflareDnsEntry) {
+  const value = record.type === "TXT" ? unquote(record.content) : clean(record.content);
+  return JSON.stringify([record.type, clean(record.name), value, record.priority]);
+}
+
+function dnsRecordsDiffer(reviewed: CloudflareDnsEntry[], actual: CloudflareDnsEntry[]) {
+  const sorted = (records: CloudflareDnsEntry[]) => records.map((record) => JSON.stringify([dnsRecordKey(record), record.ttl])).sort();
+  return JSON.stringify(sorted(reviewed)) !== JSON.stringify(sorted(actual));
+}
 
 function hostLabel(name: string, domain: string) {
   return name === domain ? "@" : name.endsWith(`.${domain}`) ? name.slice(0, -(domain.length + 1)) : name;
@@ -242,7 +284,7 @@ export class DomainSetupService {
   /** Reads the current state without changing anything at vendors or in DNS. */
   async view(actor: ActorContext, organizationId: string, domainId: string): Promise<DomainSetupView> {
     await this.authz.requireDomainManagement(actor, organizationId, domainId);
-    return this.compute(organizationId, await this.load(organizationId, domainId), false);
+    return this.compute(organizationId, await this.load(organizationId, domainId), false, { actor });
   }
 
   async zoneFile(actor: ActorContext, organizationId: string, domainId: string) {
@@ -258,9 +300,9 @@ export class DomainSetupService {
    * Prepares vendors for the linked services, saves the records the domain needs, and checks them in live DNS.
    * Safe to call repeatedly: it only adds what's missing at the vendors.
    */
-  async check(actor: ActorContext, organizationId: string, domainId: string, routing?: CloudflareRouting): Promise<DomainSetupView> {
+  async check(actor: ActorContext, organizationId: string, domainId: string, routing?: CloudflareRouting, prepareNative = true): Promise<DomainSetupView> {
     await this.authz.requireDomainManagement(actor, organizationId, domainId);
-    return (await this.checkDomain(organizationId, await this.load(organizationId, domainId), { actor, routing })).view;
+    return (await this.checkDomain(organizationId, await this.load(organizationId, domainId), { actor, routing, prepareNative })).view;
   }
 
   /** Trusted entry point for inbox changes and background checks. */
@@ -303,7 +345,7 @@ export class DomainSetupService {
     const { apiToken, accountId } = fields;
     if (driver !== "cloudflare" || !enabled || !capabilities.receive || !apiToken || !accountId) return;
     const emails = await this.addressesFor(domain);
-    if (!emails.length) return;
+    if (!emails.length || emails.length > cloudflareRuleLimit) return;
     const client = new CloudflareSetupClient(apiToken, this.options.fetch);
     const zone = matchingCloudflareZone(await client.listZones(), domain.name, accountId);
     if (!zone) return;
@@ -312,7 +354,12 @@ export class DomainSetupService {
       const plan = await client.plan(zone, worker, { domain: domain.name });
       if (!plan.routesAddresses || (plan.catchAll?.enabled && plan.catchAll.action === "worker" && plan.catchAll.targets.includes(worker))) return;
     }
-    await client.routeAddresses(zone.id, worker, emails);
+    try {
+      await client.routeAddresses(zone.id, worker, emails);
+    } catch (error) {
+      // The setup view reports exhausted capacity. Retrying the same addresses cannot free rules.
+      if (!(error instanceof ProviderError && error.responseCode === "cloudflareRuleLimit")) throw error;
+    }
   }
 
   async recheckPending(limit = 50): Promise<{ checked: number; becameReady: string[] }> {
@@ -345,12 +392,10 @@ export class DomainSetupService {
     return { checked: rows.length, becameReady };
   }
 
-  private async checkDomain(organizationId: string, domain: DomainRow, options: {
-    actor?: ActorContext; routing?: CloudflareRouting; enableRouting?: RoutingApproval; notify?: boolean;
-  }) {
+  private async checkDomain(organizationId: string, domain: DomainRow, options: SetupCheck) {
     // Record attempts independently of DNS availability and the later verification transaction.
     await this.db.update(domains).set({ setupCheckedAt: sql`now()` }).where(this.scope(organizationId, domain.id));
-    const prepared = await this.compute(organizationId, domain, true, options.routing, options.enableRouting);
+    const prepared = await this.compute(organizationId, domain, true, options);
     await this.saveRecords(prepared);
     let transitioned = false;
     try {
@@ -380,7 +425,7 @@ export class DomainSetupService {
     return { view: prepared, transitioned };
   }
 
-  /** Bind one service and project its supported directions onto the existing routing columns. */
+  /** Omit sendProviderId to use every supported direction of a single service. */
   async link(actor: ActorContext, organizationId: string | undefined, domainId: string, input: unknown): Promise<DomainSetupView> {
     organizationId ??= actor.organizationId ?? await this.organizationForDomain(actor, domainId);
     await this.authz.requireDomainManagement(actor, organizationId, domainId);
@@ -409,7 +454,7 @@ export class DomainSetupService {
       dnsCredentials: { encrypted: this.encryptToken(organizationId, domain.id, apiToken) },
       cloudflareZoneId: zone.id, updatedAt: new Date(),
     }).where(this.scope(organizationId, domainId));
-    return { ok: true as const, view: await this.compute(organizationId, await this.load(organizationId, domainId), false) };
+    return { ok: true as const, view: await this.compute(organizationId, await this.load(organizationId, domainId), false, { actor }) };
   }
 
   async disconnectDns(actor: ActorContext, organizationId: string, domainId: string): Promise<DomainSetupView> {
@@ -417,7 +462,7 @@ export class DomainSetupService {
     const domain = await this.load(organizationId, domainId);
     await this.domainService.assertNameAvailable(domain.name, domain.id);
     await this.db.update(domains).set({ dnsCredentials: null, updatedAt: new Date() }).where(this.scope(organizationId, domainId));
-    return this.compute(organizationId, await this.load(organizationId, domainId), false);
+    return this.compute(organizationId, await this.load(organizationId, domainId), false, { actor });
   }
 
   /**
@@ -428,9 +473,9 @@ export class DomainSetupService {
     await this.authz.requireDomainManagement(actor, organizationId, domainId);
     const parsed = parse(domainAutoConfigureInputSchema, input);
     const domain = await this.load(organizationId, domainId);
-    const view = await this.compute(organizationId, domain, true);
+    const view = await this.compute(organizationId, domain, false, { actor });
     if (view.manual) throw new ValidationError("Automatic configuration is disabled for this domain");
-    await this.saveRecords(view);
+    if (parsed.confirmationToken && !parsed.expiresAt) return { status: "changed" as const, view };
     if (view.services.sending?.status === "pending" && view.services.sending.reason === "cloudflareManagesSending") {
       return this.autoConfigureCloudflareSending(actor, domain, view, parsed);
     }
@@ -441,7 +486,11 @@ export class DomainSetupService {
     const writable = view.records.filter((record) => !record.optional
       && (record.provider !== "cloudflare" || (enableRouting && record.group === "receiving")));
     const pending = writable.some((record) => record.state !== "ok");
-    if (!pending && !enableRouting) {
+    const enableSubaddressing = !actor.domainIds && domain.receiveProviderId && view.native.some((item) =>
+      item.key === "subaddressing" && item.state === "action" && item.fix === "auto")
+      ? { domainId, providerId: domain.receiveProviderId } : undefined;
+    if (!pending && !enableRouting && !enableSubaddressing) {
+      if (parsed.confirmationToken) return { status: "changed" as const, view };
       return { status: "done" as const, applied: 0, view: await this.check(actor, organizationId, domainId) };
     }
 
@@ -460,7 +509,7 @@ export class DomainSetupService {
     const desired = writable.map((record) => ({
       type: record.type, name: record.name, content: record.value, ...(record.type === "MX" ? { priority: record.priority ?? 10 } : {}),
     }));
-    const preview = await service.preview(zone.id, desired);
+    const preview = await service.preview(zone.id, desired, enableSubaddressing);
     if (parsed.confirmationToken && !preview.requiresConfirmation) return { status: "changed" as const, view };
     const routingRecords = writable.filter((record) => record.provider === "cloudflare");
     const routingChange = (change: CloudflareDnsChange) => change.action === "create" && routingRecords.some((record) =>
@@ -481,10 +530,12 @@ export class DomainSetupService {
     if (preview.requiresConfirmation && !parsed.confirmationToken) {
       return {
         status: "needsConfirmation" as const, view, changes: preview.changes.map((change) => native && routingChange(change) ? { ...change, vendorManaged: true } : change),
+        enableSubaddressing: !!enableSubaddressing,
         confirmationToken: preview.confirmationToken!, expiresAt: preview.expiresAt,
       };
     }
     let applied: number;
+    await this.authz.requireDomainManagement(actor, organizationId, domainId);
     await this.domainService.assertNameAvailable(domain.name, domain.id);
     try {
       ({ applied } = await service.apply({ ...preview, expiresAt: parsed.expiresAt ?? preview.expiresAt }, parsed.confirmationToken, native ? routingChange : undefined));
@@ -499,12 +550,26 @@ export class DomainSetupService {
     if (current.receiveProviderId !== domain.receiveProviderId || current.sendProviderId !== domain.sendProviderId) {
       throw new ConflictError("Domain providers changed during setup");
     }
-    return {
-      status: "applied" as const, applied,
-      view: (await this.checkDomain(organizationId, current, {
-        actor, enableRouting: enableRouting ? { zoneId: zone.id, nativeRecords: native ? routingRecords : undefined } : undefined,
-      })).view,
+    const { view: checked } = await this.checkDomain(organizationId, current, {
+      actor, enableRouting: enableRouting ? { zoneId: zone.id, nativeRecords: native ? routingRecords : undefined } : undefined,
+      enableSubaddressing: enableSubaddressing && parsed.confirmationToken && parsed.expiresAt
+        ? { zoneId: zone.id, expiresAt: parsed.expiresAt } : undefined,
+    });
+    if (!enableRouting) {
+      return { status: "applied" as const, applied, providerAdjusted: false, provisionedRecords: [] as CloudflareDnsEntry[], view: checked };
+    }
+    const reviewed = routingRecords.map((record) => ({
+      type: record.type, name: record.name, content: record.value, priority: record.type === "MX" ? record.priority ?? 10 : undefined,
+    }));
+    const client = new CloudflareSetupClient(apiToken, this.options.fetch);
+    const readback = await client.routingDns(zone.id, domain.name, reviewed);
+    const result = {
+      applied: applied + (native ? readback.records.length : 0), view: checked, provisionedRecords: readback.records,
+      // Routing does not specify TTL in its requirements. Preserve the actual TTL for display.
+      providerAdjusted: dnsRecordsDiffer(reviewed, readback.records.map(({ ttl: _ttl, ...record }) => record)),
     };
+    return readback.needsReview || checked.services.receiving?.status === "error"
+      ? { status: "needsReview" as const, ...result } : { status: "applied" as const, ...result };
   }
 
   private async autoConfigureCloudflareSending(
@@ -519,41 +584,49 @@ export class DomainSetupService {
       const zone = await this.findCloudflareZone(name, apiToken, accountId);
       if (!zone) return { status: "zoneNotFound" as const, view };
       const client = new CloudflareSetupClient(apiToken, this.options.fetch);
+      const preview = await client.previewSending(zone.id, name);
+      const sending = view.services.sending!;
+      if (preview.errors.length) sending.previewErrors = preview.errors;
+      // Missing records are the proposed additions. Foreign, conflicting and unknown errors need review.
+      const blocked = preview.errors.some((code) => !["mx.missing", "spf.missing", "dkim.missing", "dmarc.missing"].includes(code));
+      const requiresReview = () => {
+        sending.requiresDashboard = true;
+        sending.status = "action";
+        sending.reason = "cloudflareSendingPreview";
+        return { status: "changed" as const, view };
+      };
+      if (blocked || !preview.records.length) return requiresReview();
+      const changes: CloudflareDnsChange[] = [];
       const bounce = `cf-bounce.${name}`;
       const dkim = `cf-bounce._domainkey.${name}`;
       const dmarc = `_dmarc.${name}`;
-      const [bounceRecords, signingRecords, policyRecords] = await Promise.all([
-        client.listRecords(zone.id, bounce), client.listRecords(zone.id, dkim), client.listRecords(zone.id, dmarc),
-      ]);
-      // Only approve new vendor-managed records. Cloudflare assigns the MX priorities
-      // and generates the DKIM public key during the onboarding call.
-      if (bounceRecords.some((record) => record.type === "MX" || record.type === "CNAME" || isSpf(record.content))
-        || signingRecords.some((record) => record.type === "TXT" || record.type === "CNAME")
-        || policyRecords.some((record) => record.type === "CNAME")) {
-        view.services.sending!.requiresDashboard = true;
-        view.services.sending!.status = "action";
-        return { status: "changed" as const, view };
+      const names = [...new Set([bounce, dkim, dmarc, ...preview.records.map((record) => record.name)])];
+      const existing = new Map(await Promise.all(names.map(async (host) => [host, await client.listRecords(zone.id, host)] as const)));
+      // Cloudflare assigns its own return path and DKIM selector, even if the preview used different names.
+      if (existing.get(bounce)!.some((row) => row.type === "CNAME" || row.type === "MX" || isSpf(row.content))
+        || existing.get(dkim)!.some((row) => row.type === "CNAME" || row.type === "TXT")
+        || existing.get(dmarc)!.some((row) => row.type === "CNAME")) return requiresReview();
+      const reviewed: CloudflareDnsEntry[] = [];
+      for (const record of preview.records) {
+        const current = existing.get(record.name)!;
+        if (current.some(({ type }) => type === "CNAME") || (record.type === "CNAME" && current.length)) return requiresReview();
+        if (record.type === "TXT" && isDmarc(record.content) && current.some((row) => isDmarc(row.content))) continue;
+        if ((record.type === "MX" && current.some((row) => row.type === "MX"))
+          || (isSpf(record.content) && current.some((row) => isSpf(row.content)))
+          || (record.name.includes("._domainkey.") && current.some((row) => row.type === "TXT"))) return requiresReview();
+        reviewed.push(record);
+        changes.push({ action: "create", vendorManaged: true, after: record });
       }
-      const changes: CloudflareDnsChange[] = [1, 2, 3].map((n) => ({
-        action: "create", vendorManaged: true, after: { type: "MX", name: bounce, content: `route${n}.mx.cloudflare.net` },
-      }));
-      changes.push(
-        { action: "create", vendorManaged: true, after: { type: "TXT", name: bounce, content: "v=spf1 include:_spf.mx.cloudflare.net ~all" } },
-        { action: "create", vendorManaged: true, after: { type: "TXT", name: dkim, content: "v=DKIM1; h=sha256; k=rsa; p=<Cloudflare-generated public key>" } },
-      );
       const ownership = view.records.find((record) => record.purpose === "ownership" && record.state !== "ok");
       const dns = new CloudflareDnsService({ apiToken, confirmationSecret: this.options.confirmationSecret, fetch: this.options.fetch });
       const proof = ownership ? await dns.preview(zone.id, [{ type: "TXT", name: ownership.name, content: ownership.value }]) : null;
       if (proof) changes.push(...proof.changes);
-      if (!policyRecords.some((record) => record.type === "TXT" && isDmarc(record.content))) {
-        changes.push({ action: "create", vendorManaged: true, after: { type: "TXT", name: dmarc, content: "v=DMARC1; p=reject;" } });
-      }
       const now = Date.now();
       const expiresAt = input.confirmationToken && input.expiresAt ? input.expiresAt : new Date(now + 300_000).toISOString();
       const confirmationToken = createHmac("sha256", this.options.confirmationSecret)
         .update("openagentinbox/cloudflare-sending/v1\n").update(apiToken)
         .update(JSON.stringify({ organizationId, id, sendProviderId, zoneId: zone.id, expiresAt, changes })).digest("base64url");
-      if (!input.confirmationToken) return { status: "needsConfirmation" as const, view, changes, confirmationToken, expiresAt };
+      if (!input.confirmationToken) return { status: "needsConfirmation" as const, view, changes, confirmationToken, expiresAt, enableSubaddressing: false };
       const supplied = Buffer.from(input.confirmationToken);
       const expected = Buffer.from(confirmationToken);
       const expiry = Date.parse(expiresAt);
@@ -564,17 +637,46 @@ export class DomainSetupService {
       await this.domainService.assertNameAvailable(name, id);
       const current = await this.load(organizationId, id);
       if (current.sendProviderId !== sendProviderId) return { status: "changed" as const, view };
+      let applied = 0;
       if (proof) {
         try {
-          await dns.apply(proof);
+          ({ applied } = await dns.apply(proof));
         } catch (error) {
           if (error instanceof ConflictError) return { status: "changed" as const, view };
           throw new ValidationError(vendorMessage(error, [apiToken]));
         }
       }
-      await client.onboardSending(zone.id, name);
-      return { status: "applied" as const, applied: changes.length, view: await this.check(actor, organizationId, id) };
+      // The create endpoint accepts only a name. Count additions from the created domain, never from the preview.
+      const onboarded = await client.onboardSending(zone.id, name);
+      const unchanged = new Set([...existing.values()].flat().map(dnsRecordKey));
+      const provisionedRecords = onboarded.records.filter((record) => !unchanged.has(dnsRecordKey(record)));
+      const policyExists = existing.get(dmarc)!.some((record) => isDmarc(record.content));
+      let needsReview = onboarded.needsReview || !onboarded.records.length || provisionedRecords.some((record) =>
+        record.name !== bounce && record.name !== dkim
+        && !(record.name === dmarc && record.type === "TXT" && isDmarc(record.content) && !policyExists));
+      try {
+        const preserved = await Promise.all([...existing].filter(([, before]) => before.length).map(async ([host, before]) => {
+          const after = await client.listRecords(zone.id, host);
+          return before.every((row) => after.some((current) => dnsRecordKey(row) === dnsRecordKey(current) && row.ttl === current.ttl));
+        }));
+        if (preserved.includes(false)) needsReview = true;
+      } catch (error) {
+        if (!(error instanceof ProviderError)) throw error;
+        needsReview = true;
+      }
+      const providerAdjusted = dnsRecordsDiffer(reviewed, provisionedRecords);
+      const result = {
+        applied: applied + provisionedRecords.length, providerAdjusted, provisionedRecords,
+        view: needsReview ? await this.view(actor, organizationId, id) : await this.check(actor, organizationId, id),
+      };
+      return needsReview ? { status: "needsReview" as const, ...result } : { status: "applied" as const, ...result };
     } catch (error) {
+      if (error instanceof CloudflareApiError && error.setupReason) {
+        view.services.sending!.status = "action";
+        view.services.sending!.reason = error.setupReason;
+        view.services.sending!.requiresDashboard = true;
+        return { status: "changed" as const, view };
+      }
       if (!(error instanceof CloudflareApiError && error.isPermissionError)) {
         if (error instanceof ProviderError) throw new ValidationError("Cloudflare couldn't configure Email Sending");
         throw error;
@@ -599,29 +701,32 @@ export class DomainSetupService {
       if (!row) throw new NotFoundError();
       await this.domainService.assertNameAvailable(row.name, row.id, tx);
       const { providerId } = links;
-      const [provider] = providerId ? await tx.select({ capabilities: providerConnections.capabilities })
+      const ids = [providerId, links.sendProviderId].filter((id): id is string => !!id);
+      const providers = ids.length ? await tx.select({ id: providerConnections.id, capabilities: providerConnections.capabilities })
         .from(providerConnections).where(and(
-          eq(providerConnections.organizationId, organizationId), eq(providerConnections.id, providerId),
+          eq(providerConnections.organizationId, organizationId), inArray(providerConnections.id, ids),
           eq(providerConnections.enabled, true), isNull(providerConnections.archivedAt),
         )) : [];
-      const capabilities = provider?.capabilities;
-      if (providerId && !capabilities?.receive && !capabilities?.send) {
+      const capabilities = providers.find(({ id }) => id === providerId)?.capabilities;
+      const explicit = links.sendProviderId !== undefined;
+      const receiveProviderId = explicit || capabilities?.receive ? providerId : null;
+      const sendProviderId = links.sendProviderId === undefined ? (capabilities?.send ? providerId : null) : links.sendProviderId;
+      if ((providerId && !capabilities?.receive && (explicit || !capabilities?.send))
+        || (sendProviderId && !providers.find(({ id }) => id === sendProviderId)?.capabilities.send)) {
         throw new ValidationError("Select an enabled mail provider");
       }
       const [ownership] = await tx.select({ details: domainDnsRecords.details }).from(domainDnsRecords)
         .where(ownershipRecord(row)).for("update");
-      const manual = links.manual ?? (row.receiveProviderId === (capabilities?.receive ? providerId : null)
-        && row.sendProviderId === (capabilities?.send ? providerId : null) && ownership?.details.manual === true);
-      if (row.receiveProviderId !== (capabilities?.receive ? providerId : null)
-        || row.sendProviderId !== (capabilities?.send ? providerId : null) || manual !== (ownership?.details.manual === true)) {
+      const unchanged = row.receiveProviderId === receiveProviderId && row.sendProviderId === sendProviderId;
+      const manual = links.manual ?? (unchanged && ownership?.details.manual === true);
+      if (!unchanged || manual !== (ownership?.details.manual === true)) {
         const details = { ...ownership?.details, manual, setupReady: false, inboundTestSince: new Date().toISOString() };
         await tx.update(domainDnsRecords).set({
           details: sql`${JSON.stringify(details)}::jsonb - 'inboundVerifiedProvider' - 'cloudflareAddressRetry' - 'cloudflareAddressProvider'`,
         }).where(ownershipRecord(row));
       }
       await tx.update(domains).set({
-        receiveProviderId: capabilities?.receive ? providerId : null,
-        sendProviderId: capabilities?.send ? providerId : null,
+        receiveProviderId, sendProviderId,
         updatedAt: new Date(),
       }).where(this.scope(organizationId, domainId));
     });
@@ -629,9 +734,8 @@ export class DomainSetupService {
 
   // ---- computation -------------------------------------------------------
 
-  private async compute(
-    organizationId: string, domain: DomainRow, prepare: boolean, routing?: CloudflareRouting, enableRouting?: RoutingApproval,
-  ): Promise<DomainSetupView> {
+  private async compute(organizationId: string, domain: DomainRow, prepare: boolean, options: SetupCheck): Promise<DomainSetupView> {
+    let { routing, enableRouting } = options;
     const name = domain.name;
     await this.domainService.assertNameAvailable(name, domain.id);
     const live = this.lookups();
@@ -663,10 +767,16 @@ export class DomainSetupService {
     const receiving = find(domain.receiveProviderId);
     const sending = find(domain.sendProviderId);
     const services: DomainSetupView["services"] = { receiving: null, sending: null };
+    const native: NativeSetting[] = [];
 
     for (const [role, connection] of [["receive", receiving], ["send", sending]] as const) {
       if (!connection) continue;
       const link: ServiceLink = { role, id: connection.id, name: connection.name, driver: connection.driver, status: "ready" };
+      if (connection.driver === "cloudflare") {
+        for (const key of cloudflareKeys[role]) {
+          native.push({ key, role, provider: "cloudflare", state: "unknown", dashboardUrl: cloudflareDashboard[key === "dmarc" ? "dns" : role] });
+        }
+      }
       let secrets: string[] = [];
       try {
         if (!connection.enabled) throw new ValidationError("This provider is disabled");
@@ -676,12 +786,24 @@ export class DomainSetupService {
         secrets = connectionSecrets(connection.driver, fields);
         const resendWanted = { sending: sending?.id === connection.id, receiving: receiving?.id === connection.id };
         const group = role === "receive" ? "receiving" : "sending";
-        await this.planService(fields, domain, connection, link, (record) => add({ ...record, group }),
-          live, prepare, resendWanted, routing, enableRouting, ownership[0]?.details.cloudflareAddressProvider === connection.id, manual);
+        await this.planService(fields, domain, connection, link, (record) => add({ ...record, group }), {
+          live, native, prepare, resendWanted, routing, enableRouting, manual,
+          prepareNative: prepare && (options.prepareNative ?? !!options.actor),
+          restricted: !!options.actor?.domainIds, enableSubaddressing: options.enableSubaddressing,
+          selectedAddresses: ownership[0]?.details.cloudflareAddressProvider === connection.id,
+        });
       } catch (error) {
-        link.status = "error";
-        link.reason = "vendorError";
-        link.message = vendorMessage(error, secrets);
+        const reason = error instanceof CloudflareApiError ? error.setupReason
+          : error instanceof ProviderError && error.responseCode === "cloudflareRuleLimit" ? "cloudflareRuleLimit" : undefined;
+        if (reason) {
+          link.status = "action";
+          link.reason = reason;
+          link.requiresDashboard = true;
+        } else {
+          link.status = "error";
+          link.reason = "vendorError";
+          link.message = vendorMessage(error, secrets);
+        }
       }
       services[role === "receive" ? "receiving" : "sending"] = link;
     }
@@ -705,18 +827,23 @@ export class DomainSetupService {
     const servicesReady = [services.receiving, services.sending]
       .every((service) => !service || service.status === "ready" || service.status === "info");
     const ready = ownershipLive && servicesReady && records.every((record) => record.state === "ok" || record.optional)
+      && !native.some(({ key, state }) => key === "subaddressing" && state === "action")
       && Boolean(services.receiving || services.sending);
     return {
-      domain: publicDomain(domain), manual, dnsHost, mailHost, services, connections, records, automation, replacesMailHost, ready,
+      domain: publicDomain(domain), native, manual, dnsHost, mailHost, services, connections, records, automation, replacesMailHost, ready,
     };
   }
 
   private async planService(
     fields: Record<string, string>, domain: DomainRow, connection: Connection, link: ServiceLink,
     add: (record: Omit<PlannedRecord, "group">) => void,
-    live: Lookups, prepare: boolean, resendWanted: { sending: boolean; receiving: boolean }, routing: CloudflareRouting | undefined,
-    enableRouting: RoutingApproval | undefined, selectedAddresses: boolean, manual: boolean,
+    options: {
+      live: Lookups; native: NativeSetting[]; prepare: boolean; resendWanted: { sending: boolean; receiving: boolean };
+      routing?: CloudflareRouting; enableRouting?: RoutingApproval; selectedAddresses: boolean; manual: boolean; prepareNative: boolean;
+      restricted: boolean; enableSubaddressing?: SetupCheck["enableSubaddressing"];
+    },
   ) {
+    const { live, native, prepare, resendWanted, routing, enableRouting, selectedAddresses, manual, prepareNative } = options;
     const inbound = link.role === "receive";
     const purposeFor = (type: string, name: string): SetupRecordPurpose =>
       type === "MX" && name === domain.name ? "receiving" : name.includes("._domainkey.") ? "signing" : "senderPolicy";
@@ -724,6 +851,17 @@ export class DomainSetupService {
     switch (connection.driver) {
       case "cloudflare": {
         const { apiToken, accountId } = fields;
+        const setting = (key: (typeof cloudflareKeys)[ProviderRole][number], state: NativeSetting["state"],
+          value?: NativeSetting["value"], fix: NativeSetting["fix"] = "auto") => {
+          const item = native.find((item) => item.key === key && item.role === link.role)!;
+          item.state = state;
+          item.value = value;
+          item.fix = state === "action" ? manual ? "dashboard" : fix : undefined;
+        };
+        if (!inbound) {
+          const dmarc = (await live.txt(`_dmarc.${domain.name}`)).some(isDmarc);
+          setting("dmarc", dmarc ? "ok" : "action", dmarc, "dashboard");
+        }
         if ((manual && inbound) || !apiToken || !accountId) {
           if (!inbound) {
             link.status = "action";
@@ -742,13 +880,31 @@ export class DomainSetupService {
         }
         const client = new CloudflareSetupClient(apiToken, this.options.fetch);
         if (!inbound) {
+          // Recipient eligibility is advisory. Older accounts and restricted tokens may omit it.
+          const mode = await client.recipientMode(accountId).catch(() => undefined);
+          if (mode) setting("recipientMode", mode === "verified_only" ? "action" : "ok", mode, "dashboard");
           try {
             const zone = await this.findCloudflareZone(domain.name, apiToken, accountId);
             if (!zone) throw new ValidationError("This domain needs a zone in the provider's Cloudflare account");
             const sending = await client.sendingDomain(zone.id, domain.name);
+            setting("sendingDomain", sending ? "ok" : "action", !!sending);
+            if (!sending) {
+              setting("dropSuppressedRecipients", "notNeeded");
+              setting("previewEnabled", "notNeeded");
+            } else {
+              if (sending.previewEnabled !== undefined) setting("previewEnabled", "ok", sending.previewEnabled);
+              if (sending.dropSuppressedRecipients !== undefined) {
+                const drop = sending.dropSuppressedRecipients;
+                setting("dropSuppressedRecipients", drop ? "ok" : "action", drop);
+                if (!drop && prepareNative) {
+                  await client.enableDropSuppressed(zone.id, sending.id);
+                  setting("dropSuppressedRecipients", "ok", true);
+                }
+              }
+            }
             for (const record of sending?.records ?? []) {
               if (record.name.startsWith("_dmarc.")) continue;
-              const purpose = record.name === `cf-bounce.${domain.name}` && (record.type === "MX" || isSpf(record.content))
+              const purpose = record.name === (sending?.returnPathDomain ?? `cf-bounce.${domain.name}`) && (record.type === "MX" || isSpf(record.content))
                 ? "returnPath" : purposeFor(record.type, record.name);
               const value = record.type === "TXT" && record.content.startsWith('"') && record.content.endsWith('"')
                 ? record.content.slice(1, -1) : record.content;
@@ -768,7 +924,7 @@ export class DomainSetupService {
         const zone = await this.findCloudflareZone(domain.name, apiToken, accountId);
         if (!zone) throw new ValidationError("This domain needs a zone in the provider's Cloudflare account");
         const worker = fields.workerName ?? cloudflareWorkerName(connection.id);
-        const plan = await client.plan(zone, worker, { domain: domain.name });
+        let plan = await client.plan(zone, worker, { domain: domain.name });
         if (plan.missingPermissions.length) throw new ValidationError("This Cloudflare token lacks the permissions needed to configure Email Routing");
         for (const record of plan.requiredRecords) {
           if (record.type !== "MX" && record.type !== "TXT") continue;
@@ -777,14 +933,31 @@ export class DomainSetupService {
         }
 
         const subdomain = domain.name !== zone.name;
-        if (subdomain && routing === "all") {
-          link.status = "action";
-          link.reason = "cloudflareRoutingChoice";
-          link.message = "Cloudflare supports literal address rules on this subdomain. Catch-all routing is available only on the zone apex.";
-          return;
-        }
         const ourCatchAll = plan.catchAll?.enabled && plan.catchAll.action === "worker" && plan.catchAll.targets.includes(worker);
         const addresses = subdomain || routing === "addresses" || (routing === undefined && (selectedAddresses || (!ourCatchAll && plan.routesAddresses)));
+        const mode = addresses ? "addresses" : ourCatchAll || routing === "all" ? "catchAll" : undefined;
+        setting("routingEnabled", plan.routingEnabled ? "ok" : "action", plan.routingEnabled, plan.requiresDnsConfirmation ? "dashboard" : "auto");
+        setting("routingMode", mode ? "ok" : "action", mode);
+        setting("catchAllTarget", addresses ? "notNeeded" : ourCatchAll ? "ok" : "action",
+          subdomain ? undefined : ourCatchAll ? "worker" : plan.catchAllConflict ? "conflict" : "off");
+        setting("addressRules", addresses ? "ok" : "notNeeded", plan.addressRulesUsed ?? undefined);
+        const needsPlus = addresses && domain.subaddressing;
+        const showPlus = () => setting("subaddressing", !needsPlus ? "notNeeded"
+          : plan.supportSubaddress === null ? "unknown" : plan.supportSubaddress ? "ok" : "action",
+          plan.supportSubaddress ?? undefined, options.restricted ? "dashboard" : "auto");
+        showPlus();
+        if (subdomain && routing === "all") {
+          link.status = "action";
+          link.reason = "cloudflareSubdomainLiteralOnly";
+          return;
+        }
+        const emails = addresses ? await this.addressesFor(domain) : [];
+        if (addresses && (emails.length > cloudflareRuleLimit || requiredRuleCount(plan, emails) > cloudflareRuleLimit)) {
+          setting("addressRules", "action", plan.addressRulesUsed ?? undefined, "dashboard");
+          link.status = "action";
+          link.reason = "cloudflareRuleLimit";
+          return;
+        }
         if (!subdomain && routing === "addresses" && !selectedAddresses) {
           await this.db.update(domainDnsRecords).set({
             details: sql`${domainDnsRecords.details} || ${JSON.stringify({ cloudflareAddressProvider: connection.id })}::jsonb`,
@@ -825,11 +998,13 @@ export class DomainSetupService {
             return;
           }
           await client.enableRouting(plan);
-          const updated = await client.plan(zone, worker, { domain: domain.name });
-          if (!updated.routingEnabled || updated.missingPermissions.length) {
+          plan = await client.plan(zone, worker, { domain: domain.name });
+          if (!plan.routingEnabled || plan.missingPermissions.length) {
             link.status = "pending";
             return;
           }
+          setting("routingEnabled", "ok", true);
+          showPlus();
         }
         if (!routing && !ourCatchAll && !addresses) {
           link.status = "action";
@@ -837,15 +1012,22 @@ export class DomainSetupService {
           return;
         }
         if (addresses) {
-          const emails = await this.addressesFor(domain);
+          const approval = options.enableSubaddressing;
+          if (prepare && !options.restricted && approval?.zoneId === zone.id && Date.parse(approval.expiresAt) > Date.now()
+            && needsPlus && plan.supportSubaddress === false) {
+            await client.enableSubaddressing(zone.id);
+            setting("subaddressing", "ok", true);
+          }
           if (!emails.length) {
             link.status = "pending";
             link.reason = "cloudflareAwaitingAddresses";
           } else if (prepare) {
-            await client.routeAddresses(zone.id, worker, emails);
+            const used = await client.routeAddresses(zone.id, worker, emails);
+            setting("addressRules", "ok", used);
           }
         } else if (prepare) {
           if (!ourCatchAll) await client.routeCatchAll(zone.id, worker);
+          setting("catchAllTarget", "ok", "worker");
           if (routing === "all" && selectedAddresses) {
             await this.db.update(domainDnsRecords).set({ details: sql`${domainDnsRecords.details} - 'cloudflareAddressProvider'` })
               .where(and(ownershipRecord(domain), sql`${domainDnsRecords.details}->>'cloudflareAddressProvider' = ${connection.id}`));

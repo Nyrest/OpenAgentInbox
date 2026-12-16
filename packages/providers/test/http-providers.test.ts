@@ -58,12 +58,83 @@ test("Cloudflare REST reads recipient delivery evidence and keeps queued separat
     },
   });
   expect(await provider.send(message)).toMatchObject({
+    messageIdHeader: "<cf>",
     accepted: ["box@example.com", "bcc@example.com"], rejected: ["cc@example.com"],
     events: [{ status: "delivered", recipients: ["box@example.com"] }, { status: "bounced", recipients: ["cc@example.com"] }],
   });
   expect(getOutboundCapabilities("cloudflare", { transport: "smtp" })).toMatchObject({
     supportsDeliveryEvents: false, deliveryTrackingMode: "acceptance_only",
   });
+});
+
+test("Cloudflare filters generated and API-field headers, rejects unsupported fields and returns both send IDs", async () => {
+  const calls: string[] = [];
+  const provider = createOutboundProvider("cloudflare", { accountId: "acct", apiToken: "fake" }, {
+    fetch: async (url, init) => {
+      const payload = JSON.parse(String(init?.body));
+      calls.push(String(url).split("/").at(-1)!);
+      if (String(url).endsWith("/send")) {
+        expect(payload.headers).toEqual({ "In-Reply-To": "<parent@example.com>", "X-LABEL_2": "example" });
+        expect(payload.subject).toBe(message.subject);
+      } else expect(payload.mime_message).toBe(original.toString());
+      return Response.json({ success: true, result: { message_id: "<provider@example.com>" } });
+    },
+  });
+  const headers = {
+    "In-Reply-To": "<parent@example.com>", "X-LABEL_2": "example", "mESSAGE-iD": "<local>", Date: "now",
+    From: "ignored", Bcc: "ignored", "Reply-To": "ignored", "Content-type": "ignored", "Arc-Seal": "ignored",
+    "TLS-Test": "ignored", "CFBL-Address": "ignored", Subject: "ignored", "DKIM-Signature": "ignored",
+  };
+  expect((await provider.send({ ...message, headers })).messageIdHeader).toBe("<provider@example.com>");
+  expect((await provider.send({ ...message, replyTo: message.to.concat(message.cc!) })).messageIdHeader).toBe("<provider@example.com>");
+  for (const [name, value] of [["Sender", "bad"], ["X-Invalid Name", "bad"], ["X-" + "x".repeat(99), "a"], ["X-Test", "é".repeat(1025)]] as const) {
+    await expect(provider.send({ ...message, headers: { [name]: value } })).rejects.toMatchObject({
+      outcome: "permanent", responseCode: "header_not_allowed",
+    });
+  }
+  expect(calls).toEqual(["send", "send_raw"]);
+});
+
+test("Cloudflare structured header limits apply after filtering and count UTF-8 wire bytes", async () => {
+  let requests = 0;
+  const provider = createOutboundProvider("cloudflare", { accountId: "acct", apiToken: "fake" }, {
+    fetch: async () => {
+      requests++;
+      return Response.json({ success: true, result: { message_id: "<sent@example.com>" } });
+    },
+  });
+  const send = (headers: Record<string, string>) => provider.send({ ...message, headers });
+  const names = [
+    "In-Reply-To", "References", "Thread-Index", "Thread-Topic", "List-Unsubscribe", "List-Unsubscribe-Post",
+    "List-Id", "List-Archive", "List-Help", "List-Owner", "List-Post", "List-Subscribe", "Precedence",
+    "Auto-Submitted", "Content-Language", "Keywords", "Comments", "Importance", "Priority", "Sensitivity",
+  ];
+  const twenty = Object.fromEntries(names.map((name) => [name, "a"]));
+  await send({ ...twenty, "X-Extra": "a", Subject: "" });
+  const limit = { outcome: "permanent", responseCode: "header_limits" };
+  await expect(send({ ...twenty, Organization: "a" })).rejects.toMatchObject(limit);
+  for (const name of ["X-Empty", "Comments"]) {
+    await expect(send({ [name]: "" })).rejects.toMatchObject({ outcome: "permanent", responseCode: "header_not_allowed" });
+  }
+  // Each field is 3 + 2 + 2041 + 2 bytes. Eight fields fill 16 KiB exactly.
+  const value = "é".repeat(1020) + "a";
+  const full = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`X-${i}`, value]));
+  await send({ ...full, Date: "ignored" });
+  await expect(send({ ...full, "X-0": value + "b" })).rejects.toMatchObject(limit);
+  expect(requests).toBe(2);
+});
+
+test("Cloudflare distinguishes a restricted recipient plan from retryable REST failures", async () => {
+  for (const [status, code, outcome] of [
+    [403, 10208, "permanent"], [400, 10205, "permanent"], [403, 10204, "permanent"], [409, 10206, "temporary"],
+    [429, 10004, "temporary"], [500, 10002, "temporary"], [503, 10100, "temporary"], [200, 10100, "temporary"],
+    [409, null, "temporary"], [429, null, "temporary"], [502, null, "temporary"],
+  ] as const) {
+    const provider = createOutboundProvider("cloudflare", { accountId: "acct", apiToken: "fake" }, {
+      fetch: async () => code ? Response.json({ success: false, errors: [{ code }] }, { status }) : new Response("proxy", { status }),
+    });
+    await expect(provider.send(message)).rejects.toMatchObject({ outcome, responseCode: `cloudflare:${code ?? status}` });
+  }
 });
 
 describe("Resend", () => {
@@ -86,6 +157,8 @@ describe("Resend", () => {
     const result = await provider.handleWebhook(signedResend("email.received", data));
     expect(result.messages[0]).toMatchObject({ key: "resend:id-1", recipients: message.to, originalRaw: true });
     expect(await readBytes(result.messages[0]!.raw)).toEqual(original);
+    const sent = await provider.handleWebhook(signedResend("email.sent", { ...data, message_id: "<sent@example.com>" }));
+    expect(sent.events[0]).toMatchObject({ status: "accepted", messageId: "id-1", rfcMessageId: "<sent@example.com>" });
     for (const [name, status] of [
       ["email.delivered", "delivered"], ["email.bounced", "bounced"], ["email.complained", "complained"],
       ["email.delivery_delayed", "deferred"],
@@ -169,12 +242,19 @@ describe("Amazon SES", () => {
           expect(command).toBeInstanceOf(SendEmailCommand);
           expect(command.input.Destination?.BccAddresses).toEqual(message.bcc);
           if (format === "raw") expect(command.input.Content?.Raw?.Data).toEqual(original);
-          else expect(command.input.Content?.Simple?.Body?.Text?.Data).toBe("Contents.");
+          else {
+            expect(command.input.Content?.Simple?.Body?.Text?.Data).toBe("Contents.");
+            expect(command.input.Content?.Simple?.Headers).toEqual([{ Name: "References", Value: "<parent@example.com>" }]);
+          }
           return { MessageId: "ses-id" };
         },
       });
       await provider.testConnection();
-      expect(await provider.send(message)).toMatchObject({ messageId: "ses-id" });
+      const result = await provider.send({
+        ...message, headers: { "Message-id": "<local>", DATE: "invalid", References: "<parent@example.com>" },
+      });
+      expect(result.messageId).toBe("ses-id");
+      expect(result.messageIdHeader).toBeUndefined();
     }
     const failed = createOutboundProvider("ses", credentials, { sendSes: async () => { throw new Error("socket closed"); } });
     try {

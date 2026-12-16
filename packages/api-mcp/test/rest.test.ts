@@ -7,7 +7,7 @@ import {
 } from "@openagentinbox/core";
 import {
   apiIdempotency, backgroundJobs, createDbClient, domains, eventSubscriptions, inboxes, member, messages as messageTable,
-  organization, rateLimitWindows, runMigrations, threads, user,
+  organization, outboundAttempts, rateLimitWindows, runMigrations, threads, user,
 } from "@openagentinbox/db";
 import { errorEnvelopeSchema, MAIL_AGENT_SCOPES, type Scope } from "@openagentinbox/shared";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
@@ -215,7 +215,9 @@ test("manages inbox aliases, access rules, automation rules, labels, members and
   const domain = await request("/organizations/org-a/domains", json("POST", { name: "organization.example.org" }));
   expect(domain.status).toBe(201);
   const detail = await domain.json() as { id: string; dnsRecords: Array<{ type: string }> };
-  expect(detail).toMatchObject({ receiveProviderId: null, sendProviderId: null });
+  expect(detail).toMatchObject({ receiveProviderId: null, sendProviderId: null, subaddressing: true });
+  const changed = await request(`/organizations/org-a/domains/${detail.id}`, json("PATCH", { subaddressing: false }));
+  expect(await changed.json()).toMatchObject({ subaddressing: false, dnsRecords: detail.dnsRecords });
   expect(detail.dnsRecords[0]?.type).toBe("TXT");
   expect((await request(`/organizations/org-b/domains/${detail.id}`)).status).toBe(403);
 });
@@ -255,6 +257,13 @@ test("links one provider for all supported domain roles and rejects invalid loca
   const linked = await request(path, json("PUT", { providerId: provider.id }));
   expect(linked.status).toBe(200);
   expect(await linked.json()).toMatchObject({ id: "domain-link", providerId: provider.id, receiveProviderId: provider.id, sendProviderId: provider.id });
+  const sender = (await (await request("/organizations/org-a/providers")).json() as { id: string; driver: string }[])
+    .find(({ driver }) => driver === "resend")!;
+  const split = await request(path, json("PUT", { providerId: provider.id, sendProviderId: sender.id }));
+  expect(await split.json()).toMatchObject({ providerId: null, receiveProviderId: provider.id, sendProviderId: sender.id });
+  expect((await request(path, json("PUT", { providerId: sender.id, sendProviderId: provider.id }))).status).toBe(400);
+  const receiveOnly = await request(path, json("PUT", { providerId: provider.id, sendProviderId: null }));
+  expect(await receiveOnly.json()).toMatchObject({ receiveProviderId: provider.id, sendProviderId: null });
   const cleared = await request(path, {
     ...json("PUT", { providerId: null }),
     headers: { "content-type": "application/json", authorization: "Bearer oauth-api" },
@@ -346,6 +355,36 @@ test("queues a send exactly once for an idempotency key and validates media type
   expect(await options.json()).toMatchObject({ error: { code: "method_not_allowed" } });
 });
 
+test("REST message detail signals a retry without a failure code and clears it after acceptance", async () => {
+  const path = "/inboxes/box-a/messages";
+  const input = { to: [{ address: "recipient@example.net" }], subject: "Retry" };
+  const queued = await request(path, json("POST", input, "retry-detail"));
+  const { messageId } = await queued.json() as { messageId: string };
+  const detail = async () => (await request(`${path}/${messageId}`)).json();
+  const initial = await detail();
+  expect(initial).not.toHaveProperty("responseCode");
+  expect(initial).not.toHaveProperty("deliveryIssue");
+  const [domain] = await db.select().from(domains).where(eq(domains.id, "domain-a"));
+  const attempt = {
+    organizationId: "org-a", inboxId: "box-a", messageId, providerConnectionId: domain!.sendProviderId!, idempotencyKey: "retry-detail",
+  };
+  await db.insert(outboundAttempts).values({ ...attempt, attemptNumber: 1, status: "deferred", responseCode: "cloudflare:429" });
+  const deferred = await detail();
+  expect(deferred).toMatchObject({ status: "queued", deliveryIssue: { state: "retrying" } });
+  expect(deferred).not.toHaveProperty("responseCode");
+  const [retry] = await db.insert(outboundAttempts).values({ ...attempt, attemptNumber: 2, status: "pending" }).returning();
+  await db.update(messageTable).set({ status: "sending" }).where(eq(messageTable.id, messageId));
+  const pending = await detail();
+  expect(pending).toMatchObject({ status: "sending", deliveryIssue: { state: "retrying" } });
+  expect(pending).not.toHaveProperty("responseCode");
+  await db.update(outboundAttempts).set({ status: "accepted" }).where(eq(outboundAttempts.id, retry!.id));
+  await db.update(messageTable).set({ status: "sent" }).where(eq(messageTable.id, messageId));
+  const sent = await detail();
+  expect(sent).toMatchObject({ id: messageId, status: "sent" });
+  expect(sent).not.toHaveProperty("responseCode");
+  expect(sent).not.toHaveProperty("deliveryIssue");
+});
+
 test("streams keyed attachment uploads and downloads and rejects mismatched content digests", async () => {
   const draft = await (await request("/inboxes/box-a/drafts", json("POST", { subject: "Upload" }))).json() as { id: string };
   const file = Buffer.from("Attachment with unicode ☃");
@@ -414,7 +453,7 @@ test("search filters, message reads, and metrics use the existing tenant-scoped 
     { id: "thread-search-b", inboxId: "box-b", organizationId: "org-b", subject: "Transport search" },
   ]);
   await db.insert(messageTable).values([
-    { id: "search-a", inboxId: "box-a", organizationId: "org-a", threadId: "thread-search-a" },
+    { id: "search-a", inboxId: "box-a", organizationId: "org-a", threadId: "thread-search-a", subaddress: "order" },
     { id: "search-b", inboxId: "box-b", organizationId: "org-b", threadId: "thread-search-b" },
   ].map((values) => ({
     ...values, fromAddress: "sender@example.net", subject: "Transport search",
@@ -423,11 +462,13 @@ test("search filters, message reads, and metrics use the existing tenant-scoped 
   })));
   const search = await request("/search?query=rutabaga&enhanced_search=false&limit=1");
   expect(search.status).toBe(200);
-  expect(await search.json()).toMatchObject({ mode: "lexical", nextCursor: null, items: [{ id: "search-a" }] });
+  expect(await search.json()).toMatchObject({ mode: "lexical", nextCursor: null, items: [{ id: "search-a", subaddress: "order" }] });
   const detail = await request("/inboxes/box-a/messages/search-a");
   expect(detail.status).toBe(200);
   const payload = await detail.text();
   expect(payload).toContain("sanitizedHtml");
+  expect(JSON.parse(payload)).toHaveProperty("subaddress", "order");
+  expect(JSON.parse(payload)).not.toHaveProperty("responseCode");
   expect(payload).not.toContain("rawStorageKey");
   expect(payload).not.toContain("<script>");
   expect((await request("/organizations/org-a/metrics/overview")).status).toBe(200);

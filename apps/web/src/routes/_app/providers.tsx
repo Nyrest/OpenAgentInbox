@@ -7,6 +7,7 @@ import { BookOpen, CheckCircle2, ChevronRight, ExternalLink, Pencil, Plug, Plus,
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ProviderBrandIcon, StatusPulse } from '@/components/brand-icons'
+import { DomainUsage } from '@/components/domain-usage'
 import { CopyButton } from '@/components/copy-button'
 import { ConnectAccountCard } from '@/components/mail-onboarding'
 import { EmptyState, PageHeader } from '@/components/page-header'
@@ -14,7 +15,7 @@ import { ProviderCapabilityBadges } from '@/components/provider-capability-badge
 import { ProviderCreateForm, providerTestLabels, ProviderTestResult, TEST_STATUS } from '@/components/provider-create-form'
 import { ProviderFields } from '@/components/provider-fields'
 import { ProviderGuidePanel } from '@/components/provider-guide-panel'
-import { AccountSetupDialog, ProviderChooserDialog, ProviderChooserGrid } from '@/components/provider-setup'
+import { AccountSetupDialog, ProviderChooserDialog } from '@/components/provider-setup'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardTitle } from '@/components/ui/card'
@@ -58,21 +59,6 @@ function ProviderStatus({ provider }: { provider: ProviderRow }) {
       />
       {!provider.enabled && <Badge variant="secondary">{t('common.disabled')}</Badge>}
     </div>
-  )
-}
-
-function DomainUsage({ names }: { names: string[] }) {
-  const { t, i18n } = useTranslation()
-  if (!names.length) return <p className="text-xs text-muted-foreground">{t('providers.unused')}</p>
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span tabIndex={0} className="text-xs text-muted-foreground">
-          {t('providers.usedBy', { count: names.length })}
-        </span>
-      </TooltipTrigger>
-      <TooltipContent className="break-words">{new Intl.ListFormat(i18n.language).format(names)}</TooltipContent>
-    </Tooltip>
   )
 }
 
@@ -126,7 +112,6 @@ function ProvidersPage() {
   const [chooserOpen, setChooserOpen] = useState(false)
   const [create, setCreate] = useState<MailProviderDriver | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [createdId, setCreatedId] = useState<string | null>(null)
   const [detailTab, setDetailTab] = useState<'overview' | 'edit'>('overview')
   const [editName, setEditName] = useState('')
   const [editEnabled, setEditEnabled] = useState(true)
@@ -165,7 +150,6 @@ function ProvidersPage() {
 
   function openDetail(provider: Pick<ProviderRow, 'id' | 'name' | 'enabled'>, tab: 'overview' | 'edit' = 'overview') {
     setSelectedId(provider.id)
-    setCreatedId(null)
     setDetailTab(tab)
     setRemoveOpen(false)
     setEditName(provider.name)
@@ -176,7 +160,6 @@ function ProvidersPage() {
 
   function closeDetail() {
     setSelectedId(null)
-    setCreatedId(null)
     setRemoveOpen(false)
   }
 
@@ -211,10 +194,14 @@ function ProvidersPage() {
 
   async function updateProvider(provider: ProviderRow, changes: { name?: string; enabled?: boolean; fields?: Record<string, string> }) {
     if (!organizationId) return
+    if (changes.enabled === false && provider.enabled && provider.domains.length
+      && !window.confirm(t('providers.disableConfirm', {
+        name: provider.name, domains: new Intl.ListFormat(i18n.language).format(domainNames(provider)),
+      }))) return
     setPending({ id: provider.id, action: 'save', enabled: changes.enabled })
     try {
       await updateProviderConnection({ data: { organizationId, connectionId: provider.id, changes } })
-      await refreshProviders()
+      await Promise.all([refreshProviders(), queryClient.invalidateQueries({ queryKey: ['domain-summaries', organizationId] })])
       setEditFields({})
       setEditTestResult(null)
       setEditEnabled(changes.enabled ?? provider.enabled)
@@ -267,33 +254,6 @@ function ProvidersPage() {
     )
   }
 
-  function removeButton() {
-    const blocked = selectedNames.length > 0
-    const button = (
-      <Button
-        variant="ghost"
-        size="sm"
-        disabled={busy || blocked}
-        className="text-destructive hover:text-destructive hover:bg-destructive-soft"
-        onClick={() => setRemoveOpen(true)}
-      >
-        <Trash2 className="size-3.5" />
-        <span>{t('common.remove')}</span>
-      </Button>
-    )
-    if (!blocked) return button
-    return (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <span tabIndex={0} className="inline-flex">{button}</span>
-        </TooltipTrigger>
-        <TooltipContent className="break-words">
-          {t('providers.removeBlocked', { domains: new Intl.ListFormat(i18n.language).format(selectedNames) })}
-        </TooltipContent>
-      </Tooltip>
-    )
-  }
-
   if (!canManage(activeOrganization)) return null
   return (
     <div className="workspace-page" data-route="providers">
@@ -315,24 +275,14 @@ function ProvidersPage() {
           <Skeleton className="h-40 w-full rounded-2xl" />
         </div>
       ) : providers.length === 0 ? (
-        <div className="space-y-4">
-          <EmptyState icon={Plug} title={t('providers.emptyTitle')} description={t('providerSetup.chooserDescription')} />
-          {organizationId && <ProviderChooserGrid onChoose={chooseDriver} />}
-        </div>
+        <EmptyState icon={Plug} title={t('providers.emptyTitle')} description={t('providers.emptyHint')}
+          action={<Button size="sm" asChild><Link to="/domains" search={{ add: true }}>{t('providers.addDomain')}</Link></Button>} />
       ) : (
         <div className="grid gap-4 grid-cols-[repeat(auto-fill,minmax(min(100%,320px),1fr))]">
           {providers.map((provider) => (
             <Card
               key={provider.id}
-              role="button"
-              tabIndex={0}
               onClick={() => openDetail(provider)}
-              onKeyDown={(event) => {
-                if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
-                  event.preventDefault()
-                  openDetail(provider)
-                }
-              }}
               className={cn(
                 'card-interactive group cursor-pointer gap-0 p-0 overflow-hidden min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
                 !provider.enabled && 'opacity-75',
@@ -352,7 +302,7 @@ function ProvidersPage() {
                   <ProviderStatus provider={provider} />
                 </div>
                 <ProviderCapabilityBadges capabilities={provider.capabilities} />
-                <DomainUsage names={domainNames(provider)} />
+                <DomainUsage domains={provider.domains} />
               </div>
               <div className="flex items-center justify-between gap-2 border-t border-border/70 bg-muted/25 px-4 py-2.5">
                 <div className="flex items-center gap-1" onClick={(event) => event.stopPropagation()}>
@@ -377,10 +327,11 @@ function ProvidersPage() {
                     <TooltipContent>{t('providers.testConnection')}</TooltipContent>
                   </Tooltip>
                 </div>
-                <span className="inline-flex items-center gap-0.5 text-xs font-medium text-muted-foreground shrink-0 transition-colors group-hover:text-primary">
+                <button type="button" aria-label={`${t('providers.details')} · ${provider.name}`}
+                  className="inline-flex cursor-pointer items-center gap-0.5 text-xs font-medium text-muted-foreground shrink-0 transition-colors group-hover:text-primary">
                   <span>{t('providers.details')}</span>
                   <ChevronRight className="size-3.5 transition-transform group-hover:translate-x-0.5" />
-                </span>
+                </button>
               </div>
             </Card>
           ))}
@@ -439,7 +390,7 @@ function ProvidersPage() {
                       </div>
                     </div>
                     <ProviderCapabilityBadges capabilities={selected.capabilities} />
-                    <DomainUsage names={selectedNames} />
+                    <DomainUsage domains={selected.domains} />
 
                     <div className="rounded-xl border border-border/80 bg-muted/20 p-4 space-y-3">
                       {selectedWebhook && (
@@ -494,7 +445,11 @@ function ProvidersPage() {
 
                   <DialogFooter className="border-t border-border/70 bg-muted/35 px-6 py-3.5">
                     <div className="flex flex-wrap items-center justify-between w-full gap-2">
-                      {removeButton()}
+                      <Button variant="ghost" size="sm" disabled={busy}
+                        className="text-destructive hover:text-destructive hover:bg-destructive-soft" onClick={() => setRemoveOpen(true)}>
+                        <Trash2 className="size-3.5" />
+                        <span>{t('common.remove')}</span>
+                      </Button>
                       <div className="flex flex-wrap items-center gap-2">
                         <Button variant="outline" size="sm" loading={pending?.action === 'test'} disabled={busy} onClick={() => void testExisting(selected)}>
                           <CheckCircle2 className="size-3.5" />
@@ -502,17 +457,12 @@ function ProvidersPage() {
                         </Button>
                         <Button
                           size="sm"
-                          variant={createdId === selected.id ? 'outline' : 'default'}
+                          variant="default"
                           onClick={() => setDetailTab('edit')}
                         >
                           <Pencil className="size-3.5" />
                           <span>{t('common.edit')}</span>
                         </Button>
-                        {createdId === selected.id && (
-                          <Button size="sm" asChild>
-                            <Link to="/domains" search={{ add: true }} onClick={closeDetail}>{t('providers.addDomain')}</Link>
-                          </Button>
-                        )}
                       </div>
                     </div>
                   </DialogFooter>
@@ -589,17 +539,25 @@ function ProvidersPage() {
             <>
               <DialogHeader>
                 <DialogTitle>{t('providers.removeTitle', { name: selected.name })}</DialogTitle>
-                <DialogDescription>{t('providers.removeDescription')}</DialogDescription>
+                <DialogDescription className="[overflow-wrap:anywhere]">
+                  {selectedNames.length
+                    ? t('providers.removeBlocked', { domains: new Intl.ListFormat(i18n.language).format(selectedNames) })
+                    : t('providers.removeDescription')}
+                </DialogDescription>
               </DialogHeader>
               <DialogFooter>
                 <Button variant="ghost" onClick={() => setRemoveOpen(false)} disabled={busy}>{t('common.cancel')}</Button>
-                <Button
-                  variant="destructive"
-                  loading={pending?.action === 'remove'} disabled={busy || selectedNames.length > 0}
-                  onClick={() => void removeProvider(selected)}
-                >
-                  {t('common.remove')}
-                </Button>
+                {selectedNames.length ? (
+                  <Button asChild><Link to="/domains">{t('inboxes.goToDomains')}</Link></Button>
+                ) : (
+                  <Button
+                    variant="destructive"
+                    loading={pending?.action === 'remove'} disabled={busy}
+                    onClick={() => void removeProvider(selected)}
+                  >
+                    {t('common.remove')}
+                  </Button>
+                )}
               </DialogFooter>
             </>
           )}
@@ -627,7 +585,6 @@ function ProvidersPage() {
                   onCreated={async (provider) => {
                     setCreate(null)
                     openDetail(provider)
-                    setCreatedId(provider.id)
                     await refreshProviders()
                   }}
                   guide={guideButton(create)}
@@ -652,7 +609,7 @@ function ProvidersPage() {
           key={setup.id}
           provider={setup}
           onClose={() => setSetup(null)}
-          onFinished={() => { setCreatedId(setup.id); void refreshProviders() }}
+          onFinished={() => void refreshProviders()}
         />
       )}
 

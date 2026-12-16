@@ -8,6 +8,7 @@ export type { InboundProviderCapabilities, OutboundProviderCapabilities, Provide
 
 export type InboundMessage = {
   key: string;
+  legacyKey?: string;
   raw: ReadableStream<Uint8Array> | Uint8Array;
   recipients?: string[];
   sender?: string;
@@ -47,6 +48,8 @@ export type OutboundMessage = {
 
 export type OutboundSubmission = {
   messageId: string;
+  /** RFC Message-ID visible to recipients when supplied by the provider. */
+  messageIdHeader?: string;
   accepted?: string[];
   rejected?: string[];
   recipientRejections?: { recipient: string; responseCode: number }[];

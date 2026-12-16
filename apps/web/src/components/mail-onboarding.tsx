@@ -7,6 +7,8 @@ import { CheckCircle2, ExternalLink, Globe, Loader2, XCircle } from 'lucide-reac
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ProviderBrandIcon } from '@/components/brand-icons'
+import { PlusAddressingHint } from '@/components/plus-addressing-hint'
+import { DeliveryFeedback } from '@/components/delivery-feedback'
 import { CopyButton } from '@/components/copy-button'
 import { cleanDomainName, RecordsStep, type DomainSetupView } from '@/components/domain-setup'
 import { errorText, NumberedStep, PublicAddressWarning, Stepper, StepResults, useSetupEnvironment } from '@/components/provider-setup'
@@ -149,6 +151,22 @@ export function MailOnboardingFlow({
   const reusable = accountId === undefined && accounts.length === 1 ? accounts[0] : accounts.find((account) => account.id === accountId)
   const addNew = accountId === ''
 
+  function startWithAccount(account: Connection) {
+    start.mutate({ domain: chosenDomain, providerId: account.id, manual })
+  }
+
+  function suggestSubdomain() {
+    if (!view) return
+    if (detection?.hasExistingMail && view.domain.name === detection.domain) {
+      setUseSubdomain(true)
+      setPrefix(detection.suggestedSubdomain.split('.')[0]!)
+      setStep(1)
+    } else {
+      setDomain(`agents.${view.domain.name}`)
+      setStep(0)
+    }
+  }
+
   async function finishTest() {
     if (!view || view.ready) return onFinished(view ?? undefined)
     const checked = await checkDomainSetup({ data: { organizationId, domainId: view.domain.id } })
@@ -222,7 +240,7 @@ export function MailOnboardingFlow({
             <Button size="sm" loading={start.isPending} disabled={(useSubdomain && !prefixValid) || (accounts.length > 0 && !reusable && !addNew)}
               onClick={() => {
                 if (reusable && !manual) {
-                  start.mutate({ domain: chosenDomain, providerId: reusable.id, manual: false })
+                  startWithAccount(reusable)
                   return
                 }
                 setConnected(reusable ?? null)
@@ -265,7 +283,7 @@ export function MailOnboardingFlow({
           <Footer className={footerStyle}>
             <Button variant="outline" size="sm" disabled={start.isPending} onClick={() => setStep(1)}>{t('common.back')}</Button>
             <Button size="sm" loading={start.isPending} disabled={!connected} onClick={() => {
-              if (connected) start.mutate({ domain: chosenDomain, providerId: connected.id, manual })
+              if (connected) startWithAccount(connected)
             }}>
               {t('common.continue')}
             </Button>
@@ -274,7 +292,7 @@ export function MailOnboardingFlow({
       )}
       {step === 3 && view && (
         <RecordsStep organizationId={organizationId} variant={variant} view={view} onView={next => { setView(next); onChanged?.() }}
-          onContinue={() => setStep(4)} onClose={() => { void onFinished(view) }} />
+          onSuggestSubdomain={suggestSubdomain} onContinue={() => setStep(4)} onClose={() => { void onFinished(view) }} />
       )}
       {step === 4 && view && (
         <TestStep organizationId={organizationId} variant={variant} view={view}
@@ -801,6 +819,10 @@ export function TestStep({
                   {t('onboarding.test.domainSuffix', { domain })}
                 </span>
               </div>
+              {view.domain.subaddressing && view.services.receiving && (
+                <PlusAddressingHint domain={domain} native={view.native}
+                  name={localPart.trim() || t('inboxes.emailLocalPartPlaceholder')} />
+              )}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor={`${inboxField}-name`}>{t('inboxes.displayName')}</Label>
@@ -916,8 +938,10 @@ function SendTest({
               : outcome === 'delivered' || outcome === 'bounced' || outcome === 'failed'
                 ? t(`inbox.status.${outcome}`) : t('onboarding.test.waiting')}
           </TestRow>
+          <DeliveryFeedback status={outcome} responseCode={status.data?.responseCode}
+            deliveryIssue={status.data && 'deliveryIssue' in status.data ? status.data.deliveryIssue : undefined} />
           {test.mode === 'loopback' && status.data?.received && <p className="px-3 py-2 text-xs text-success">{t('onboarding.test.confirmed')}</p>}
-          {test.mode === 'loopback' && <ReceivedRow receivedAt={status.data?.receivedAt} timedOut={timedOut} />}
+          {test.mode === 'loopback' && outcome !== 'failed' && outcome !== 'bounced' && <ReceivedRow receivedAt={status.data?.receivedAt} timedOut={timedOut} />}
         </div>
       )}
       {status.isError && <p className={mutedText} role="status">{t('onboarding.test.statusUnavailable')}</p>}

@@ -164,10 +164,64 @@ test("queues idempotently, keeps BCC private in MIME, and records recipient outc
   expect(bounce?.outboundAttemptId).toBe(attempt!.id);
 });
 
+test("provider-visible Message-IDs thread incoming replies and are used by replies and forwards", async () => {
+  const id = "<assigned@provider.example>";
+  const queued = await mail.send(owner, { inboxId, to: [sender], subject: "Provider ID", idempotencyKey: "visible-id" });
+  await finishSend(async () => ({ messageId: "tracking-only", messageIdHeader: id, accepted: [sender.address] }));
+  const locator = { inboxId, messageId: queued.messageId };
+  const original = await mail.getMessage(owner, locator);
+  expect(original.messageId).not.toBe(id);
+  expect(original.subaddress).toBeNull();
+  for (const [key, headers] of [
+    ["provider-reply", { inReplyTo: id }], ["provider-refs", { references: [id] }], ["local-reply", { inReplyTo: original.messageId! }],
+  ] satisfies [string, { inReplyTo?: string; references?: string[] }][]) {
+    const incoming = await receive(key, await composeMimeBytes({
+      from: sender, to: [recipient], subject: key, text: "Different subject", ...headers,
+    }));
+    expect((await mail.getMessage(owner, { inboxId, messageId: incoming.messageId! })).threadId).toBe(original.threadId);
+  }
+  const reply = await mail.reply(owner, { ...locator, idempotencyKey: "visible-reply", textBody: "Follow-up" });
+  const forward = await mail.forward(owner, { ...locator, to: [secondRecipient], idempotencyKey: "visible-forward" });
+  const headers: OutboundMessage["headers"][] = [];
+  for (const target of [sender, secondRecipient]) {
+    await finishSend(async (outbound) => {
+      headers.push(outbound.headers);
+      return { messageId: "follow-up-" + target.address, accepted: [target.address] };
+    });
+  }
+  expect(headers).toContainEqual({ "In-Reply-To": id, References: id });
+  expect(headers).toContainEqual({ References: id });
+  for (const { messageId } of [reply, forward]) {
+    expect((await mail.getMessage(owner, { inboxId, messageId })).references).toEqual([id]);
+  }
+});
+
+test("Resend sent callbacks attach RFC IDs before or after submission without marking mail delivered", async () => {
+  for (const timing of ["early", "late"]) {
+    const id = `<${timing}@resend.example>`;
+    const tracking = `resend-${timing}`;
+    const queued = await mail.send(owner, { inboxId, to: [sender], subject: tracking, idempotencyKey: tracking });
+    const callback = () => mail.recordDeliveryEvents("mail-org", "send-test", [{
+      id: tracking, messageId: tracking, rfcMessageId: id, status: "accepted",
+      recipients: [sender.address], occurredAt: new Date(), type: "email.sent",
+    }]);
+    if (timing === "early") await callback();
+    await finishSend(async () => ({ messageId: tracking, accepted: [sender.address] }));
+    await callback();
+    const [row] = await db.select().from(messages).where(eq(messages.id, queued.messageId));
+    expect(row).toMatchObject({ status: "sent", deliveredMessageId: id });
+    const incoming = await receive(`response-${tracking}`, await composeMimeBytes({
+      from: sender, to: [recipient], subject: "Changed subject for " + timing, inReplyTo: id, text: "Reply",
+    }));
+    expect((await mail.getMessage(owner, { inboxId, messageId: incoming.messageId! })).threadId).toBe(row!.threadId);
+  }
+});
+
 test("retries only a definitive temporary failure and never retries an ambiguous submission", async () => {
   const queued = await mail.send(owner, { inboxId, to: [sender], subject: "Retry", idempotencyKey: "retry" });
   const first = await finishSend(async () => { throw new ProviderError("temporary", "temporary", "451"); });
   expect(first.retryAt).toBeInstanceOf(Date);
+  expect((await mail.getMessage(owner, { inboxId, messageId: queued.messageId })).deliveryIssue).toEqual({ state: "retrying" });
   await db.update(backgroundJobs).set({ runAt: new Date(0) }).where(eq(backgroundJobs.id, queued.jobId));
   const second = await finishSend(async () => { throw new ProviderError("ambiguous", "unknown"); });
   expect(second.retryAt).toBeUndefined();
@@ -175,6 +229,7 @@ test("retries only a definitive temporary failure and never retries an ambiguous
   const attempts = await db.select().from(outboundAttempts).where(eq(outboundAttempts.messageId, queued.messageId))
     .orderBy(outboundAttempts.attemptNumber);
   expect(attempts.map(({ status }) => status)).toEqual(["deferred", "unknown"]);
+  expect(await mail.getMessage(owner, { inboxId, messageId: queued.messageId })).not.toHaveProperty("deliveryIssue");
   expect((await mail.getMessage(owner, { inboxId, messageId: queued.messageId })).status).toBe("unknown");
 });
 
@@ -191,6 +246,7 @@ test("retries only deferred recipients and keeps earlier acceptance across attem
     ],
   }));
   expect(first.retryAt).toBeInstanceOf(Date);
+  expect((await mail.getMessage(owner, { inboxId, messageId: queued.messageId })).deliveryIssue).toEqual({ state: "retrying" });
   await db.update(backgroundJobs).set({ runAt: new Date(0) }).where(eq(backgroundJobs.id, queued.jobId));
   const second = await finishSend(async ({ to, cc, bcc }) => {
     expect(to).toEqual([deferred]);

@@ -1,9 +1,10 @@
-import { domains, inboxAliases, inboxes, providerConnections, type Db } from "@openagentinbox/db";
+import { domains, providerConnections, type Db } from "@openagentinbox/db";
 import { limitMimeSource, parseMime } from "@openagentinbox/mail-engine";
 import { createProviderWebhook, type InboundMessage } from "@openagentinbox/providers";
 import { NotFoundError, ValidationError } from "@openagentinbox/shared";
 import { INBOUND_STAGING_PREFIX, type AttachmentStorage } from "@openagentinbox/storage";
-import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { domainOf, inboundTargets } from "./inbound-routing";
 import type { MessageService } from "./message-service";
 import type { ProviderService } from "./provider-service";
 
@@ -47,13 +48,14 @@ export class ProviderIngressService {
         const parsed = await parseMime(await this.storage.download(stageKey));
         addresses = [...parsed.to, ...parsed.cc, ...parsed.bcc].map(({ address }) => address);
       }
-      const recipients = [...new Set(addresses.map((address) => address.trim().toLowerCase()).filter(Boolean))];
+      const recipients = [...new Set(addresses.map((address) => address.trim()).filter(Boolean))];
       const targets = await this.findTargets(organizationId, providerId, recipients);
       for (const [inboxId, route] of targets) {
         const raw = await this.storage.download(stageKey);
         try {
           await this.messages.ingest({
             organizationId, inboxId, route, providerConnectionId: providerId, providerMessageKey: message.key,
+            legacyProviderMessageKey: message.legacyKey,
             envelopeSender: message.sender, originalRaw: message.originalRaw, raw,
           });
         } catch (error) {
@@ -71,9 +73,8 @@ export class ProviderIngressService {
   }
 
   private async findTargets(organizationId: string, providerId: string, recipients: string[]) {
-    const domainOf = (recipient: string) => recipient.slice(recipient.lastIndexOf("@") + 1);
     const names = [...new Set(recipients.filter((recipient) => recipient.includes("@")).map(domainOf))];
-    const served = names.length ? await this.db.select({ id: domains.id, name: sql<string>`lower(${domains.name})` })
+    const served = names.length ? await this.db.select({ id: domains.id, name: domains.name, subaddressing: domains.subaddressing })
       .from(domains).where(and(
         eq(domains.organizationId, organizationId), eq(domains.status, "verified"),
         eq(domains.receiveProviderId, providerId), inArray(sql`lower(${domains.name})`, names),
@@ -81,31 +82,8 @@ export class ProviderIngressService {
     const targets = new Map<string, { domainId: string; recipient: string }>();
     let unroutable = recipients.length === 0 ? 1 : 0;
     if (served.length) {
-      const domainIds = served.map(({ id }) => id);
-      const [direct, aliases] = await Promise.all([
-        this.db.select({ inboxId: inboxes.id, domainId: inboxes.domainId, email: inboxes.email, catchAll: inboxes.isCatchAll })
-          .from(inboxes).where(and(
-            eq(inboxes.organizationId, organizationId), eq(inboxes.active, true), inArray(inboxes.domainId, domainIds),
-            or(eq(inboxes.isCatchAll, true), inArray(sql`lower(${inboxes.email})`, recipients)),
-          )),
-        this.db.select({ inboxId: inboxAliases.inboxId, domainId: inboxAliases.domainId, email: inboxAliases.email })
-          .from(inboxAliases).innerJoin(inboxes, and(
-            eq(inboxes.organizationId, inboxAliases.organizationId), eq(inboxes.id, inboxAliases.inboxId), eq(inboxes.active, true),
-          )).innerJoin(domains, and(
-            eq(domains.organizationId, inboxes.organizationId), eq(domains.id, inboxes.domainId), eq(domains.status, "verified"),
-          )).where(and(
-            eq(inboxAliases.organizationId, organizationId), eq(inboxAliases.active, true),
-            inArray(inboxAliases.domainId, domainIds), inArray(sql`lower(${inboxAliases.email})`, recipients),
-          )),
-      ]);
-      const byName = new Map(served.map(({ id, name }) => [name, id]));
-      const exact = new Map([...direct, ...aliases].map((target) => [target.email.toLowerCase(), target]));
-      const catchAll = new Map(direct.filter((target) => target.catchAll).map((target) => [target.domainId, target]));
-      for (const recipient of recipients) {
-        const domainId = recipient.includes("@") ? byName.get(domainOf(recipient)) : undefined;
-        const match = exact.get(recipient);
-        const target = domainId && (match?.domainId === domainId ? match : catchAll.get(domainId));
-        if (target && domainId) targets.set(target.inboxId, { domainId, recipient });
+      for (const target of await inboundTargets(this.db, organizationId, served, recipients)) {
+        if (target) targets.set(target.inboxId, { domainId: target.domainId, recipient: target.recipient });
         else unroutable++;
       }
     } else {

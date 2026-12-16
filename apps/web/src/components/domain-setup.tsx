@@ -1,4 +1,4 @@
-import type { DomainSetupView, ServiceLink } from '@openagentinbox/core'
+import type { DomainSetupView } from '@openagentinbox/core'
 import { formatTime } from '@openagentinbox/i18n'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
@@ -21,13 +21,12 @@ import {
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ProviderBrandIcon } from '@/components/brand-icons'
-import { SetupModeChoice, TestStep } from '@/components/mail-onboarding'
-import { ProviderCapabilityBadges } from '@/components/provider-capability-badges'
+import { MailOnboardingFlow, TestStep } from '@/components/mail-onboarding'
+import { DomainLanes } from '@/components/domain-lanes'
 import { DnsRecordsTable } from '@/components/dns-records-table'
 import {
   errorText,
   NumberedStep,
-  Stepper,
 } from '@/components/provider-setup'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -45,7 +44,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useToast } from '@/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -59,22 +57,13 @@ import {
   disconnectDomainDns,
   exportDomainZoneFile,
   getDomain,
-  linkDomainServices,
   updateDomain,
 } from '@/server/domains.functions'
 
 export type { DomainSetupView }
-type Connection = DomainSetupView['connections'][number]
 type AutoResult = Awaited<ReturnType<typeof autoConfigureDomain>>
 type Review = Extract<AutoResult, { status: 'needsConfirmation' }>
 type RoutingChoice = 'addresses' | 'all'
-type DriverKey = Connection['driver']
-
-function useDriverName() {
-  const { t } = useTranslation()
-  return (driver: string) => t(`providers.drivers.${driver as DriverKey}`)
-}
-
 // ---------------------------------------------------------------------------
 // Dialog
 // ---------------------------------------------------------------------------
@@ -86,7 +75,8 @@ export function DomainSetupDialog({
   const { t } = useTranslation()
   const { organizationId } = useWorkspace()
   const navigate = useNavigate()
-  const [step, setStep] = useState(2)
+  const [testing, setTesting] = useState(false)
+  const [subdomain, setSubdomain] = useState<string>()
   const [view, setView] = useState<DomainSetupView | null>(null)
   const [checkedAt, setCheckedAt] = useState<Date | null>(null)
 
@@ -97,8 +87,7 @@ export function DomainSetupDialog({
   }
 
   const check = useMutation({
-    mutationFn: (routing?: RoutingChoice) =>
-      checkDomainSetup({ data: { organizationId: organizationId!, domainId, routing } }),
+    mutationFn: () => checkDomainSetup({ data: { organizationId: organizationId!, domainId } }),
     onSuccess: updateView,
   })
 
@@ -107,26 +96,24 @@ export function DomainSetupDialog({
     setView(null)
     setCheckedAt(null)
     check.reset()
-    setStep(2)
-    check.mutate(undefined, { onSuccess: (data) => setStep(linkedProviderId(data.domain) ? 2 : 1) })
+    setTesting(false)
+    setSubdomain(undefined)
+    check.mutate()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, organizationId, domainId])
 
-  const labels: string[] = [t('domains.steps.domain'), t('metrics.filterProvider'), t('domains.steps.records')]
   const needsTest = view && awaitingTest(view)
-  if (needsTest || step === 3) labels.push(t('onboarding.steps.test'))
-  const title = view?.domain.name ?? domainName ?? t('domains.title')
+  const title = subdomain ?? view?.domain.name ?? domainName ?? t('domains.title')
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent padded={false} className="max-w-2xl">
+      <DialogContent padded={false} className="max-w-4xl overflow-clip">
         <DialogHeader
-          className="border-b border-border/70 px-6 py-4 space-y-3"
+          className="border-b border-border/70 px-5 py-4 pr-14"
           icon={<div className="inline-flex size-9 items-center justify-center rounded-xl bg-primary/12 text-primary"><Globe className="size-4.5" /></div>}
         >
-          <DialogTitle className={cn(view && 'font-mono')}>{title}</DialogTitle>
+          <DialogTitle className="break-all font-mono">{title}</DialogTitle>
           <DialogDescription>{t('domains.subtitle')}</DialogDescription>
-          <Stepper labels={labels} current={step} />
         </DialogHeader>
 
         {!view && (
@@ -144,25 +131,22 @@ export function DomainSetupDialog({
           </DialogBody>
         )}
 
-        {step === 1 && view && (
-          <ServicesStep
-            view={view}
-            onSaved={(next) => { updateView(next); setStep(2) }}
-          />
+        {subdomain && organizationId && (
+          <MailOnboardingFlow organizationId={organizationId} variant="dialog" initialDomain={subdomain}
+            onChanged={onChanged} onFinished={() => onOpenChange(false)} onCancel={() => setSubdomain(undefined)} />
         )}
-
-        {step === 2 && view && organizationId && (
+        {!subdomain && !testing && view && organizationId && (
           <RecordsStep
             organizationId={organizationId}
             view={view}
             onView={updateView}
             checkedAt={checkedAt}
-            onChangeServices={() => setStep(1)}
-            onContinue={needsTest ? () => setStep(3) : undefined}
+            onSuggestSubdomain={() => setSubdomain(`agents.${view.domain.name}`)}
+            onContinue={needsTest ? () => setTesting(true) : undefined}
             onClose={() => onOpenChange(false)}
           />
         )}
-        {step === 3 && view && organizationId && (
+        {testing && view && organizationId && (
           <TestStep organizationId={organizationId} variant="dialog" view={view}
             onDone={() => { check.mutate(undefined); onOpenChange(false) }}
             onOpenInbox={async (inbox) => {
@@ -179,137 +163,13 @@ export function cleanDomainName(value: string) {
   return value.trim().replace(/^https?:\/\//i, '').replace(/[/?#].*$/, '').replace(/^.*@/, '').toLowerCase()
 }
 
-// ---------------------------------------------------------------------------
-// Step 2: services
-// ---------------------------------------------------------------------------
-
-// A split legacy domain needs an explicit choice before its existing routes can change.
-export function linkedProviderId({ receiveProviderId, sendProviderId }: Pick<DomainSetupView['domain'], 'receiveProviderId' | 'sendProviderId'>) {
-  if (receiveProviderId && sendProviderId && receiveProviderId !== sendProviderId) return undefined
-  return receiveProviderId ?? sendProviderId
-}
-
-function ServicesStep({
-  view, onSaved,
-}: { view: DomainSetupView; onSaved: (view: DomainSetupView) => void }) {
-  const { t } = useTranslation()
-  const linked = linkedProviderId(view.domain)
-  const [providerId, setProviderId] = useState(linked)
-  const [manual, setManual] = useState(view.manual ?? false)
-  const connections = view.connections.filter((c) => c.enabled && (c.capabilities.receive || c.capabilities.send))
-  const selected = connections.find((connection) => connection.id === providerId)
-  const movesMail = view.mailHost && selected?.capabilities.receive && view.mailHost.id !== selected.driver
-
-  const save = useMutation({
-    mutationFn: (providerId: string | null) => linkDomainServices({
-      data: { organizationId: view.domain.organizationId, domainId: view.domain.id, input: { providerId, manual: providerId ? manual : false } },
-    }),
-    onSuccess: onSaved,
-  })
-
-  return (
-    <>
-      <DialogBody className="space-y-5">
-        <p className="text-sm text-muted-foreground">{t('providerSetup.chooserDescription')}</p>
-        {linked === undefined && (
-          <Alert variant="warning">
-            <AlertTriangle />
-            <AlertTitle>{t('domains.services.changeServices')}</AlertTitle>
-            <AlertDescription>
-              <div>{t('domains.service.receiving')} <strong>{view.services.receiving?.name}</strong></div>
-              <div>{t('domains.service.sending')} <strong>{view.services.sending?.name}</strong></div>
-            </AlertDescription>
-          </Alert>
-        )}
-        <ServiceChoice
-          connections={connections}
-          selected={providerId}
-          onSelect={setProviderId}
-          service={linked ? view.services.receiving ?? view.services.sending : null}
-        />
-        {(selected || view.manual) && <SetupModeChoice manual={manual} onChange={setManual} disabled={save.isPending} />}
-        {movesMail && view.mailHost && (
-          <Alert variant="warning">
-            <AlertTriangle />
-            <AlertDescription>{t('domains.services.movesMail', { domain: view.domain.name, host: view.mailHost.name })}</AlertDescription>
-          </Alert>
-        )}
-        {save.isError && (
-          <Alert variant="destructive">
-            <XCircle />
-            <AlertDescription>{errorText(save.error, t('common.unexpectedError'))}</AlertDescription>
-          </Alert>
-        )}
-      </DialogBody>
-      <DialogFooter className="border-t border-border/70 bg-muted/30 px-6 py-3.5">
-        <Button size="sm" onClick={() => providerId !== undefined && save.mutate(providerId)}
-          loading={save.isPending} disabled={(!selected && !(providerId === null && linked))}>
-          <span>{t('common.continue')}</span>
-        </Button>
-      </DialogFooter>
-    </>
-  )
-}
-
-export function ServiceChoice({
-  connections, selected, onSelect, service,
-}: {
-  connections: Connection[]
-  selected: string | null | undefined
-  onSelect: (id: string | null) => void
-  service: ServiceLink | null
-}) {
-  const { t } = useTranslation()
-  const connection = connections.find((candidate) => candidate.id === selected)
-  const unavailable = service && !connections.some((candidate) => candidate.id === service.id) ? service : null
-  return (
-    <div className="space-y-2">
-      {(connections.length > 0 || service) && (
-        <>
-          <Label htmlFor="domain-provider">{t('metrics.filterProvider')}</Label>
-          <Select value={selected ?? ''} onValueChange={(value) => onSelect(value === '__none__' ? null : value)}>
-            <SelectTrigger id="domain-provider" className="w-full">
-              <SelectValue placeholder={t('domains.services.none')}>{connection?.name ?? unavailable?.name}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {service && <SelectItem value="__none__">{t('domains.services.none')}</SelectItem>}
-              {unavailable && <SelectItem value={unavailable.id} disabled>{unavailable.name}</SelectItem>}
-              {connections.map((candidate) => (
-                <SelectItem key={candidate.id} value={candidate.id}>{candidate.name}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </>
-      )}
-      {connection && (
-        <>
-          <ProviderCapabilityBadges capabilities={connection.capabilities} />
-          <p className="text-xs text-muted-foreground">
-            {t(connection.driver === 'cloudflare' ? 'domains.services.managedByCloudflare' : 'domains.services.needsDns')}
-          </p>
-        </>
-      )}
-      {selected && !connection && <p className="text-xs text-muted-foreground">{t('domains.services.turnedOff')}</p>}
-      {!connections.length && (
-        <Link to="/providers" className="text-xs font-medium text-primary underline-offset-4 hover:underline">
-          {t('domains.services.addProvider')}
-        </Link>
-      )}
-    </div>
-  )
-}
-
-// ---------------------------------------------------------------------------
-// Step 3: DNS records
-// ---------------------------------------------------------------------------
-
 function awaitingTest(view: DomainSetupView) {
   const reason = view.services.receiving?.reason
   return reason === 'cloudflareAwaitingAddresses' || reason === 'awaitingInboundTest'
 }
 
 export function RecordsStep({
-  organizationId, view, onView, variant = 'dialog', checkedAt, onContinue, onChangeServices, onClose,
+  organizationId, view, onView, variant = 'dialog', checkedAt, onContinue, onSuggestSubdomain, onClose,
 }: {
   organizationId: string
   view: DomainSetupView
@@ -317,7 +177,7 @@ export function RecordsStep({
   variant?: 'page' | 'dialog'
   checkedAt?: Date | null
   onContinue?: () => void
-  onChangeServices?: () => void
+  onSuggestSubdomain?: () => void
   onClose: () => void
 }) {
   const { t } = useTranslation()
@@ -334,19 +194,34 @@ export function RecordsStep({
   const [lastCheck, setLastCheck] = useState(checkedAt ?? null)
   const automationReady = !view.manual && view.automation?.state === 'ready'
   const sending = view.services.sending
-  const canContinue = view.ready || (awaitingTest(view)
-    && view.domain.status === 'verified' && requiredDone === required.length
-    && (!sending || sending.status === 'ready' || sending.status === 'info'))
-  const canAutomate = !view.manual && Boolean(view.automation) && (pending || managed)
+  const needsManagedDns = view.native.some(row => row.fix === 'auto'
+    && ['routingEnabled', 'sendingDomain', 'subaddressing'].includes(row.key))
+  const canAutomate = !view.manual && Boolean(view.automation)
+    && (pending || managed || (needsManagedDns && view.automation?.state === 'needsToken'))
   const updateView = (next: DomainSetupView) => {
     setLastCheck(new Date())
     onView(next)
   }
 
+  const automation = useAutomation(organizationId, view, updateView)
+  const result = automation.run.data
+  const provisioned = result && result.view.domain.sendProviderId === view.domain.sendProviderId
+    && (result.status === 'needsReview' || (result.status === 'applied' && result.providerAdjusted)) ? result : null
+  const needsReview = provisioned?.status === 'needsReview'
+  const canContinue = !needsReview && (view.ready || (awaitingTest(view)
+    && view.domain.status === 'verified' && requiredDone === required.length
+    && (!sending || sending.status === 'ready' || sending.status === 'info')))
   const { mutate: check, isPending: checking, error: checkError } = useMutation({
-    mutationFn: (routing?: RoutingChoice) => checkDomainSetup({ data: { organizationId, domainId, routing } }),
-    onSuccess: updateView,
+    mutationFn: (input: { routing?: RoutingChoice; prepareNative?: boolean }) =>
+      checkDomainSetup({ data: { organizationId, domainId, ...input } }),
+    onSuccess: next => {
+      if (needsReview) automation.run.reset()
+      updateView(next)
+    },
   })
+  const [editing, setEditing] = useState(false)
+  const autoTarget = useRef<HTMLDivElement>(null)
+  const busy = checking || automation.run.isPending || automation.disconnect.isPending || !!automation.review || editing
   const download = useMutation({
     mutationFn: () => exportDomainZoneFile({ data: { organizationId, domainId } }),
     onSuccess: ({ filename, content, included, manual }) => {
@@ -367,14 +242,29 @@ export function RecordsStep({
   const manualCount = download.data?.manual.length ?? 0
 
   useEffect(() => {
-    if (view.ready || checking) return
-    const timer = setInterval(() => check(undefined), 30_000)
+    if (view.ready || busy || needsReview || view.services.sending?.previewErrors?.length) return
+    const timer = setInterval(() => check({}), 30_000)
     return () => clearInterval(timer)
-  }, [check, checking, view.ready])
+  }, [check, busy, needsReview, view.ready, view.services.sending?.previewErrors])
 
-  const onCheck = (routing?: RoutingChoice) => {
-    if (!checking) check(routing)
+  function applySettings(action: 'dns' | 'native') {
+    if (busy) return
+    if (action === 'dns' && view.automation?.state === 'needsToken') {
+      autoTarget.current?.scrollIntoView({ block: 'nearest' })
+      return
+    }
+    if (action === 'dns') automation.run.mutate({})
+    else check({ prepareNative: true })
   }
+  function onAuto(key: string) {
+    const needsRouting = view.services.receiving?.reason === 'cloudflareRoutingOff'
+      && ['routingMode', 'catchAllTarget'].includes(key)
+    // Zone-wide plus addressing requires the signed review returned by autoConfigureDomain.
+    applySettings(needsRouting || ['routingEnabled', 'sendingDomain', 'subaddressing'].includes(key) ? 'dns' : 'native')
+  }
+  useEffect(() => {
+    if (automation.review || automation.run.isError || provisioned) autoTarget.current?.scrollIntoView({ block: 'nearest' })
+  }, [automation.review, automation.run.isError, provisioned])
   const Body = variant === 'page' ? CardContent : DialogBody
   const Footer = variant === 'page' ? CardFooter : DialogFooter
   const error = checkError ?? download.error
@@ -382,7 +272,7 @@ export function RecordsStep({
   return (
     <>
       <Body className="space-y-5">
-        {view.ready ? (
+        {view.ready && !needsReview ? (
           <div className="flex items-start gap-3 rounded-xl border border-success-border bg-success-soft p-4">
             <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-success" />
             <div className="min-w-0 space-y-2">
@@ -398,7 +288,7 @@ export function RecordsStep({
             </div>
           </div>
         ) : (
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 empty:hidden">
             {required.length > 0 && (
               <>
                 <p className="text-xs font-medium">{t('domains.records.progress', { done: requiredDone, total: required.length })}</p>
@@ -412,9 +302,24 @@ export function RecordsStep({
           </div>
         )}
 
-        <ServicesStatus view={view} onCheck={onCheck} />
+        <DomainLanes managed={managed} view={view} onView={updateView} onSuggestSubdomain={onSuggestSubdomain}
+          busy={busy} onEditing={setEditing} onAuto={onAuto}
+          onPlusChanged={subaddressing => {
+            onView({ ...view, domain: { ...view.domain, subaddressing } })
+            check({})
+          }}
+          onRoute={routing => check({ routing, prepareNative: false })} />
 
-        {canAutomate && <Automation organizationId={organizationId} view={view} onView={updateView} />}
+        <div ref={autoTarget} className="space-y-3 empty:hidden">
+          {provisioned && (
+            <SendingRecordsNotice records={provisioned.provisionedRecords} needsReview={needsReview}
+              adjusted={provisioned.providerAdjusted} />
+          )}
+          {(canAutomate || automation.review || automation.run.isError) && (
+            <Automation organizationId={organizationId} view={view} onView={updateView}
+              automation={automation} busy={busy} onStart={() => applySettings('dns')} />
+          )}
+        </div>
 
         {manual.length > 0 && (
           <details className="space-y-3" open={pending && !automationReady}>
@@ -463,12 +368,11 @@ export function RecordsStep({
 
         <CustomRecords organizationId={organizationId} domainId={domainId} domain={domain} />
 
-        {!view.ready && !onContinue && <p className="text-2xs text-muted-foreground leading-relaxed">{t('domains.records.propagation')}</p>}
+        {requiredDone < required.length && !onContinue && <p className="text-2xs text-muted-foreground leading-relaxed">{t('domains.records.propagation')}</p>}
         {error && <Alert variant="destructive"><XCircle /><AlertDescription>{errorText(error, t('common.unexpectedError'))}</AlertDescription></Alert>}
       </Body>
       <Footer className="flex-wrap gap-2 border-t border-border/70 bg-muted/30 px-6 py-3.5 sm:justify-between">
         <div className="flex flex-wrap items-center gap-2">
-          {onChangeServices && <Button variant="ghost" size="sm" onClick={onChangeServices}>{t('domains.services.changeServices')}</Button>}
           {onContinue && <Button variant="ghost" size="sm" onClick={onClose}>{t('onboarding.dns.continueLater')}</Button>}
           {lastCheck && (
             <span className="text-2xs text-muted-foreground">
@@ -486,12 +390,12 @@ export function RecordsStep({
             </TooltipTrigger>
             <TooltipContent>{t('dnsTable.zoneFile.hint')}</TooltipContent>
           </Tooltip>}
-          <Button variant="outline" size="sm" onClick={() => onCheck()} disabled={checking}>
+          <Button variant="outline" size="sm" onClick={() => check({})} disabled={busy}>
             {checking ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
             <span>{checking ? t('domains.records.checking') : t('domains.records.check')}</span>
           </Button>
           {onContinue ? (
-            <Button size="sm" onClick={onContinue} disabled={!canContinue}>{t('common.continue')}</Button>
+            <Button size="sm" onClick={onContinue} disabled={busy || !canContinue}>{t('common.continue')}</Button>
           ) : (
             <Button size="sm" onClick={onClose}>{t('common.close')}</Button>
           )}
@@ -510,91 +414,7 @@ function managedEmailService(view: DomainSetupView) {
   return null
 }
 
-function ServicesStatus({ view, onCheck }: { view: DomainSetupView; onCheck: (routing?: RoutingChoice) => void }) {
-  const services = [view.services.receiving, view.services.sending].filter((service): service is ServiceLink => Boolean(service))
-  if (!services.length) return null
-  return (
-    <ul className="divide-y divide-border/70 rounded-xl border border-border/80">
-      {services.map((service) => (
-        <ServiceRow key={`${service.role}-${service.id}`} service={service} manual={view.manual} managed={service === managedEmailService(view)} domain={view.domain.name} onCheck={onCheck} />
-      ))}
-    </ul>
-  )
-}
-
-function ServiceRow({ service, manual, managed, domain, onCheck }: { service: ServiceLink; manual?: boolean; managed: boolean; domain: string; onCheck: (routing?: RoutingChoice) => void }) {
-  const { t } = useTranslation()
-  const driverName = useDriverName()
-  const provider = driverName(service.driver)
-  const routingChoice = service.reason === 'cloudflareCatchAllConflict' || service.reason === 'cloudflareRoutingChoice'
-  const manualRouting = manual && service.driver === 'cloudflare' && service.role === 'receive'
-  const message = service.status === 'error'
-    ? t('domains.service.vendorError', { provider, message: service.message ?? '' })
-    : manualRouting && (routingChoice || service.reason === 'cloudflareAwaitingAddresses') ? t('domains.service.manualRoutingCheck')
-    : manual && (service.reason === 'resendNotAdded' || service.reason === 'sesNotAdded') ? t('onboarding.connect.manualHint')
-    : service.reason === 'cloudflareCatchAllConflict' ? t('providerSetup.cloudflare.catchAllTitle')
-    : service.reason === 'cloudflareRoutingChoice' ? t('providerSetup.cloudflare.routingTitle')
-    : managed && service.reason === 'cloudflareManagesSending' ? t('domains.services.managedByCloudflare')
-    : service.reason && service.reason !== 'vendorError'
-      ? t(`domains.service.${service.reason}`)
-      : service.status === 'pending'
-        ? t('domains.service.pending', { provider })
-        : null
-  const Icon = service.status === 'ready' ? CheckCircle2 : service.status === 'error' ? XCircle
-    : service.status === 'action' ? AlertTriangle : CircleDashed
-  return (
-    <li className="flex items-start gap-3 px-4 py-3">
-      <ProviderBrandIcon driver={service.driver} size="sm" />
-      <div className="min-w-0 flex-1 space-y-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-2xs uppercase tracking-wide text-muted-foreground">
-            {t(service.role === 'receive' ? 'domains.service.receiving' : 'domains.service.sending')}
-          </span>
-          <span className="truncate text-sm font-medium">{service.name}</span>
-        </div>
-        {message && <p className="text-xs text-muted-foreground leading-relaxed break-words">{message}</p>}
-        {manualRouting && service.reason === 'awaitingInboundTest' && (
-          <p className="text-xs text-muted-foreground">{t('domains.service.manualRoutingCheck')}</p>
-        )}
-        {!manual && routingChoice && (
-          <div className="space-y-2">
-            <p className="text-xs">{service.reason === 'cloudflareCatchAllConflict' && service.message
-              ? t('providerSetup.cloudflare.catchAllBody', { target: service.message })
-              : t('providerSetup.cloudflare.reviewRule', { domain })}</p>
-            <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" onClick={() => onCheck('addresses')}>{t('providerSetup.cloudflare.routingAddresses')}</Button>
-              <Button size="sm" onClick={() => onCheck('all')}>{t(service.reason === 'cloudflareCatchAllConflict' ? 'providerSetup.cloudflare.confirmReplace' : 'providerSetup.cloudflare.routingAll')}</Button>
-            </div>
-          </div>
-        )}
-        {!managed && ((manualRouting && service.status !== 'ready') || service.requiresDashboard || service.reason === 'cloudflareManagesSending' || service.reason === 'cloudflareSendingPermission' || service.reason === 'cloudflareRoutingOff') && (
-          <Button asChild size="sm" variant="outline" className="h-7">
-            <a href="https://dash.cloudflare.com/" target="_blank" rel="noreferrer">
-              <span>{t('domains.service.openCloudflare')}</span>
-              <ExternalLink className="size-3" />
-            </a>
-          </Button>
-        )}
-      </div>
-      <Icon
-        className={cn(
-          'mt-0.5 size-4 shrink-0',
-          service.status === 'ready' && 'text-success',
-          service.status === 'error' && 'text-destructive',
-          service.status === 'action' && 'text-warning',
-          (service.status === 'pending' || service.status === 'info') && 'text-muted-foreground',
-        )}
-        aria-label={service.status === 'ready' ? t('domains.service.ready') : undefined}
-      />
-    </li>
-  )
-}
-
-function Automation({ organizationId, view, onView }: {
-  organizationId: string
-  view: DomainSetupView
-  onView: (view: DomainSetupView) => void
-}) {
+function useAutomation(organizationId: string, view: DomainSetupView, onView: (view: DomainSetupView) => void) {
   const { t } = useTranslation()
   const domain = view.domain.name
   const [notice, setNotice] = useState<{ tone: 'success' | 'warning'; text: string } | null>(null)
@@ -610,10 +430,14 @@ function Automation({ organizationId, view, onView }: {
       switch (result.status) {
         case 'needsConfirmation':
           setReview(result)
+          onView(result.view)
           setNotice(null)
           return
         case 'applied':
-          setNotice(result.applied ? { tone: 'success', text: t('domains.automatic.applied', { count: result.applied }) } : null)
+          setNotice(result.applied && !result.providerAdjusted ? { tone: 'success', text: t('domains.automatic.applied', { count: result.applied }) } : null)
+          break
+        case 'needsReview':
+          setNotice(null)
           break
         case 'done':
           setNotice({ tone: 'success', text: t('domains.automatic.nothingToDo') })
@@ -634,48 +458,128 @@ function Automation({ organizationId, view, onView }: {
     onSuccess: onView,
   })
 
-  if (!view.automation) return null
-  if (view.automation.state === 'needsToken') return <ConnectCloudflare organizationId={organizationId} view={view} onView={onView} />
+  return { run, review, setReview, confirmed, setConfirmed, notice, disconnect }
+}
+
+type DnsChange = Review['changes'][number]
+type DnsRecord = Extract<DnsChange, { action: 'create' }>['after']
+
+function DnsRecordValue({ record }: { record: DnsRecord }) {
+  const { t } = useTranslation()
+  return (
+    <span className="block min-w-0 break-all font-mono">
+      <span className="block font-medium">{record.type} {record.name}</span>
+      <span className="block">{record.content}</span>
+      <span className="flex flex-wrap gap-x-3 font-sans text-2xs text-muted-foreground">
+        {record.priority !== undefined && <span>{t('dnsTable.priority', { n: record.priority })}</span>}
+        {record.ttl !== undefined && <span>{t('domains.review.ttl', { value: record.ttl })}</span>}
+      </span>
+    </span>
+  )
+}
+
+export function SendingRecordsNotice({ records, needsReview, adjusted }: {
+  records: DnsRecord[]
+  needsReview: boolean
+  adjusted: boolean
+}) {
+  const { t } = useTranslation()
+  return (
+    <section role={needsReview ? 'alert' : 'status'}
+      className={cn('space-y-3 rounded-xl border p-4', needsReview ? 'border-warning-border bg-warning-soft/40' : 'bg-muted/40')}>
+      {needsReview && <p className="text-sm font-medium">{t('domains.review.needsReview')}</p>}
+      {adjusted && (!needsReview || records.length > 0) && (
+        <p className="text-sm">{t('domains.review.adjusted')}</p>
+      )}
+      {records.length > 0 && (
+        <ul className="space-y-1.5">
+          {records.map((record, i) => (
+            <li key={i} className="rounded-lg bg-card px-3 py-2 text-xs ring-1 ring-border/70">
+              <DnsRecordValue record={record} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+export function DnsChangeReview({ view, changes, enableSubaddressing }: {
+  view: DomainSetupView
+  changes: DnsChange[]
+  enableSubaddressing: boolean
+}) {
+  const { t } = useTranslation()
+  const existing = changes.some(change => change.action !== 'create')
+  const sending = view.services.sending?.reason === 'cloudflareManagesSending'
+  return (
+    <>
+      <div className="space-y-1">
+        <p className="text-sm font-semibold">
+          {t(!changes.length ? 'domains.services.plus' : existing ? 'domains.review.title' : 'domains.review.addTitle')}
+        </p>
+        {changes.length > 0 && (
+          <p className="text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+            {t(existing ? 'domains.review.description' : 'domains.review.addDescription', { domain: view.domain.name })}
+          </p>
+        )}
+        {sending && <p className="text-xs leading-relaxed">{t('domains.review.managedSending')}</p>}
+      </div>
+      {enableSubaddressing && (
+        <Alert variant="warning"><AlertTriangle /><AlertDescription>{t('domains.services.zoneConfirm')}</AlertDescription></Alert>
+      )}
+      {existing && view.replacesMailHost && view.mailHost && (
+        <Alert variant="warning">
+          <AlertTriangle />
+          <AlertDescription>{t('domains.review.movesMail', { host: view.mailHost.name })}</AlertDescription>
+        </Alert>
+      )}
+      {changes.length > 0 && (
+        <ul className="space-y-1.5">
+          {changes.map((change, index) => (
+            <li key={index} className="space-y-1.5 rounded-lg bg-card px-3 py-2 text-xs ring-1 ring-border/70">
+              <div className="flex flex-wrap gap-1.5">
+                <Badge variant={change.action === 'delete' ? 'destructive' : change.action === 'update' ? 'warning' : 'success'}>
+                  {t(`domains.review.${change.action}`)}
+                </Badge>
+                {change.vendorManaged && <Badge variant="outline">{t('domains.review.vendorManaged')}</Badge>}
+              </div>
+              {change.action === 'update' && <del className="block text-muted-foreground"><DnsRecordValue record={change.before} /></del>}
+              <DnsRecordValue record={change.action === 'delete' ? change.before : change.after} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  )
+}
+
+function Automation({ organizationId, view, onView, automation, busy, onStart }: {
+  organizationId: string
+  view: DomainSetupView
+  onView: (view: DomainSetupView) => void
+  automation: ReturnType<typeof useAutomation>
+  busy: boolean
+  onStart: () => void
+}) {
+  const { t } = useTranslation()
+  const domain = view.domain.name
+  const { run, review, setReview, confirmed, setConfirmed, notice, disconnect } = automation
+  if (!view.automation && !review && !run.isError) return null
+  if (view.automation?.state === 'needsToken') return <ConnectCloudflare organizationId={organizationId} view={view} onView={onView} />
 
   const managed = managedEmailService(view)
   if (review) {
     return (
       <section className="space-y-3 rounded-xl border border-warning-border bg-warning-soft/40 p-4">
-        <div className="space-y-1">
-          <p className="text-sm font-semibold">{t('domains.review.title')}</p>
-          <p className="text-xs text-muted-foreground leading-relaxed">{t('domains.review.description', { domain })}</p>
-        </div>
-        {view.replacesMailHost && view.mailHost && (
-          <Alert variant="warning">
-            <AlertTriangle />
-            <AlertDescription>{t('domains.review.movesMail', { host: view.mailHost.name })}</AlertDescription>
-          </Alert>
-        )}
-        <ul className="space-y-1.5">
-          {review.changes.map((change, index) => {
-            const record = change.action === 'delete' ? change.before : change.after
-            return (
-              <li key={index} className="flex items-start gap-2 rounded-lg bg-card px-3 py-2 text-xs ring-1 ring-border/70">
-                <Badge variant={change.action === 'delete' ? 'destructive' : change.action === 'update' ? 'warning' : 'success'} className="shrink-0">
-                  {t(`domains.review.${change.action}`)}
-                </Badge>
-                <span className="min-w-0 font-mono break-all">
-                  {record.type} {record.name}
-                  {change.action === 'update' && <span className="text-muted-foreground line-through"> {change.before.content}</span>}
-                  {' â†’ '}{record.priority !== undefined ? `${record.priority} ` : ''}{record.content}
-                  {change.vendorManaged && <Badge variant="outline" className="ms-2 font-sans">{t('domains.review.vendorManaged')}</Badge>}
-                </span>
-              </li>
-            )
-          })}
-        </ul>
+        <DnsChangeReview view={view} changes={review.changes} enableSubaddressing={review.enableSubaddressing} />
         <label className="flex items-start gap-2 text-sm">
           <Checkbox checked={confirmed} onCheckedChange={(value) => setConfirmed(value === true)} className="mt-0.5" />
           <span>{t('domains.review.confirm')}</span>
         </label>
         {run.isError && <p role="alert" className="text-xs text-destructive">{errorText(run.error, t('common.unexpectedError'))}</p>}
-        <div className="flex justify-end gap-2">
-          <Button variant="ghost" size="sm" onClick={() => setReview(null)}>{t('common.cancel')}</Button>
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="ghost" size="sm" disabled={run.isPending} onClick={() => setReview(null)}>{t('common.cancel')}</Button>
           <Button
             size="sm"
             loading={run.isPending} disabled={!confirmed}
@@ -697,7 +601,7 @@ function Automation({ organizationId, view, onView }: {
           <p className="text-xs text-muted-foreground leading-relaxed">{managed ? t(managed.role === 'receive' ? 'domains.service.receiving' : 'domains.service.sending') : t('domains.automatic.description', { domain })}</p>
         </div>
       </div>
-      <Button className="w-full" onClick={() => run.mutate({})} disabled={run.isPending}>
+      <Button className="w-full" onClick={onStart} disabled={busy}>
         {run.isPending ? <Loader2 className="size-4 animate-spin" /> : <Wand2 className="size-4" />}
         <span>{run.isPending ? t('domains.automatic.working') : managed ? t('providers.automaticSetup') : t('domains.automatic.button')}</span>
       </Button>
@@ -708,7 +612,7 @@ function Automation({ organizationId, view, onView }: {
       {view.domain.dnsConnected && (
         <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
           <span className="flex items-center gap-1"><CheckCircle2 className="size-3 text-success" />{t('domains.automatic.connected')}</span>
-          <button type="button" className="underline-offset-2 hover:underline cursor-pointer" onClick={() => disconnect.mutate()} disabled={disconnect.isPending}>
+          <button type="button" className="underline-offset-2 hover:underline cursor-pointer" onClick={() => disconnect.mutate()} disabled={busy}>
             {t('domains.automatic.disconnect')}
           </button>
         </div>
@@ -870,7 +774,7 @@ function CustomRecords({ organizationId, domainId, domain }: { organizationId: s
                     : record.status === 'failed' ? <AlertTriangle className="size-3.5 shrink-0 text-warning" />
                       : <CircleDashed className="size-3.5 shrink-0 text-muted-foreground" />}
                   <span className="min-w-0 flex-1 truncate font-mono" title={`${record.type} ${record.name} ${record.value}`}>
-                    {record.type} {record.name} â†’ {record.type === 'MX' ? `${record.details.priority ?? 10} ` : ''}{record.value}
+                    {record.type} {record.name} → {record.type === 'MX' ? `${record.details.priority ?? 10} ` : ''}{record.value}
                   </span>
                   <Button
                     variant="ghost"

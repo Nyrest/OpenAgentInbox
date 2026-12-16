@@ -9,7 +9,7 @@ import {
 } from "@openagentinbox/shared";
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { AuthzService } from "./authz";
+import { domainRestriction, type AuthzService } from "./authz";
 import { resolveMailProviderSettings } from "./provider-settings";
 
 const fieldValues = providerSettingsInputSchema.shape.fields.unwrap();
@@ -97,7 +97,7 @@ export class ProviderService {
       this.db.select().from(providerConnections)
         .where(and(eq(providerConnections.organizationId, organizationId), isNull(providerConnections.archivedAt)))
         .orderBy(providerConnections.name, providerConnections.id),
-      this.domainLinks(this.db, organizationId),
+      this.domainLinks(this.db, organizationId, undefined, actor),
     ]);
     return rows.map((row) => this.view(row, links.get(row.id) ?? []));
   }
@@ -105,7 +105,7 @@ export class ProviderService {
   async get(actor: ActorContext, organizationId: string, providerId: string) {
     await this.authorize(actor, organizationId);
     const row = await this.load(organizationId, providerId);
-    const links = await this.domainLinks(this.db, organizationId, providerId);
+    const links = await this.domainLinks(this.db, organizationId, providerId, actor);
     return this.view(row, links.get(providerId) ?? []);
   }
 
@@ -157,7 +157,7 @@ export class ProviderService {
             and ${domainDnsRecords.name} = '_openagentinbox.' || ${domains.name}
             and (${domains.receiveProviderId} = ${providerId} or ${domains.sendProviderId} = ${providerId}))`);
         }
-        return this.view(updated, links);
+        return this.view(updated, links.filter(({ id }) => !actor.domainIds || actor.domainIds.includes(id)));
       });
     } catch (error) {
       if (sqlCode(error) === "23505") throw new ConflictError("Provider name is already in use");
@@ -266,11 +266,12 @@ export class ProviderService {
     if (!row) throw new NotFoundError();
   }
 
-  private async domainLinks(db: ProviderReader, organizationId: string, providerId?: string) {
+  private async domainLinks(db: ProviderReader, organizationId: string, providerId?: string, actor?: ActorContext) {
     const rows = await db.select({
       id: domains.id, name: domains.name, receive: domains.receiveProviderId, send: domains.sendProviderId,
     }).from(domains).where(and(
       eq(domains.organizationId, organizationId),
+      actor && domainRestriction(actor, domains.id),
       providerId ? or(eq(domains.receiveProviderId, providerId), eq(domains.sendProviderId, providerId)) : undefined,
     )).orderBy(domains.name, domains.id);
     const links = new Map<string, DomainLink[]>();

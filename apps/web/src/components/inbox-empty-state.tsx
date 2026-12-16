@@ -5,7 +5,8 @@ import { useTranslation } from 'react-i18next'
 import { EmptyState } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { verifiedDomainsOptions } from '@/lib/queries/mail'
+import { domainsOptions } from '@/lib/queries/mail'
+import { hasMailService } from '@/lib/workspace-setup'
 import { canManage } from '@/lib/queries/session'
 import { useWorkspace } from '@/lib/workspace'
 
@@ -13,7 +14,7 @@ export function InboxEmptyState() {
   const { t } = useTranslation()
   const { organizationId, activeOrganization, openCreateWorkspace } = useWorkspace()
   const manager = canManage(activeOrganization)
-  const domains = useQuery({ ...verifiedDomainsOptions(organizationId), enabled: manager })
+  const domains = useQuery({ ...domainsOptions(organizationId), enabled: manager })
   if (!organizationId) return (
     <EmptyState icon={Mail} title={t('common.noWorkspace')}
       action={<Button size="sm" onClick={openCreateWorkspace}>{t('common.createWorkspace')}</Button>} />
@@ -26,7 +27,7 @@ export function InboxEmptyState() {
     <EmptyState icon={Mail} title={t('common.unexpectedError')}
       action={<Button size="sm" onClick={() => void domains.refetch()}>{t('common.retry')}</Button>} />
   )
-  const ready = Boolean(domains.data?.length)
+  const ready = domains.data?.some(hasMailService)
   return (
     <EmptyState
       icon={Mail}

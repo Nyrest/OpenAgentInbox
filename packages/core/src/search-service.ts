@@ -40,6 +40,7 @@ type LexicalCursor = Extract<SearchCursor, { mode: "lexical" }>;
 const summary = {
   id: messages.id, inboxId: messages.inboxId, organizationId: messages.organizationId, threadId: messages.threadId,
   subject: messages.subject, fromAddress: messages.fromAddress, fromName: messages.fromName, direction: messages.direction,
+  subaddress: messages.subaddress,
   messageAt: messages.messageAt, createdAt: messages.createdAt,
 };
 

@@ -1,6 +1,5 @@
 type SetupResources = {
-  providers: { enabled: boolean }[]
-  verifiedDomains: { id: string }[]
+  domains: { status: string; receiveProviderId: string | null; sendProviderId: string | null }[]
   inboxes: { active: boolean }[]
   keys: { enabled: boolean | null; expiresAt: Date | string | null }[]
   grants: { id: string }[]
@@ -11,12 +10,14 @@ export function hasAgentCredential(keys: SetupResources['keys'], grants: SetupRe
   return grants.length > 0 || keys.some(k => k.enabled && (!k.expiresAt || new Date(k.expiresAt).getTime() > now))
 }
 
-export function workspaceSteps({ providers, verifiedDomains, inboxes, keys, grants, hasMcpSubscription }: SetupResources, now = Date.now()) {
+export function hasMailService(domain: SetupResources['domains'][number]) {
+  return domain.status === 'verified' && Boolean(domain.receiveProviderId || domain.sendProviderId)
+}
+
+export function workspaceSteps({ domains, inboxes, keys, grants, hasMcpSubscription }: SetupResources, now = Date.now()) {
   const steps = [
-    { id: 'connectProvider', action: 'dashboard.addProvider', to: '/providers',
-      done: providers.some(p => p.enabled), unlockMessage: 'needsProvider' },
     { id: 'verifyDomain', action: 'domains.addDomain', to: '/domains',
-      done: verifiedDomains.length > 0, unlockMessage: 'needsDomain' },
+      done: domains.some(hasMailService), unlockMessage: 'needsDomain' },
     { id: 'createInbox', action: 'inboxes.createButton', to: '/inboxes',
       done: inboxes.some(i => i.active), unlockMessage: 'needsInbox' },
     { id: 'connectAgent', action: 'nav.developer', to: '/developer',

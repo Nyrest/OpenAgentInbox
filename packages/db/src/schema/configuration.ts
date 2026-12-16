@@ -48,6 +48,7 @@ export const domains = pgTable("domains", {
   cloudflareZoneId: text("cloudflare_zone_id"),
   receiveProviderId: text("receive_provider_id"),
   sendProviderId: text("send_provider_id"),
+  subaddressing: boolean("subaddressing").notNull().default(true),
   /** Encrypted DNS API credentials the user connected for one-click record setup. Never returned to clients. */
   dnsCredentials: jsonb("dns_credentials").$type<{ encrypted: string }>(),
   lastVerifiedAt: time("last_verified_at"),

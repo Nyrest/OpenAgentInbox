@@ -3,7 +3,7 @@ import {
   attachments, backgroundJobs, deliveryEvents, domains, drafts, inboxAccessRules, inboxes, messageRecipients, messages, outboundAttempts, outboundSendReceipts,
   organization, outboxEvents, providerConnections, scheduledMessages, threads,
 } from "@openagentinbox/db";
-import { composeMime, limitMimeSource, normalizeSubject, sanitizeEmailHtml, type MailAddress } from "@openagentinbox/mail-engine";
+import { composeMime, limitMimeSource, normalizeMessageId, normalizeSubject, sanitizeEmailHtml, type MailAddress } from "@openagentinbox/mail-engine";
 import { ProviderError, type DeliveryEvent, type OutboundProvider, type OutboundSubmission } from "@openagentinbox/providers";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError, type ActorContext, type DeliveryStatus } from "@openagentinbox/shared";
 import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
@@ -21,6 +21,16 @@ type Inbox = typeof inboxes.$inferSelect;
 type ProviderConnection = typeof providerConnections.$inferSelect;
 type Message = typeof messages.$inferSelect;
 type OutboundAttempt = typeof outboundAttempts.$inferSelect;
+export type DeliveryIssue = { state: "retrying" };
+
+export function deliveryIssue(
+  status: Message["status"], attempt?: Pick<OutboundAttempt, "status" | "attemptNumber">,
+): DeliveryIssue | undefined {
+  // A partially accepted submission stays queued only while deferred recipients are due for retry.
+  if (status === "queued" && (attempt?.status === "deferred" || attempt?.status === "accepted")) return { state: "retrying" };
+  if (status === "sending" && attempt?.status === "pending" && attempt.attemptNumber > 1) return { state: "retrying" };
+}
+
 export type OutboundProviderResolver = (connection: ProviderConnection) => OutboundProvider | Promise<OutboundProvider>;
 export type OutgoingMail = {
   inboxId: string;
@@ -296,6 +306,7 @@ async function lockProviderMessage(tx: MailTransaction, connectionId: string, pr
 type SubmissionOutcome = {
   status: "accepted" | "deferred" | "failed" | "unknown";
   providerMessageId?: string;
+  messageIdHeader?: string;
   responseCode?: string;
   events: Array<{ email: string; status: DeliveryStatus; responseCode?: number }>;
   providerEvents?: DeliveryEvent[];
@@ -315,7 +326,7 @@ function normalizeSubmission(result: OutboundSubmission, recipients: string[]): 
   const status = events.some((event) => event.status === "accepted") ? "accepted"
     : events.some((event) => event.status === "deferred") ? "deferred"
     : events.some((event) => event.status === "unknown") ? "unknown" : "failed";
-  return { status, providerMessageId: result.messageId || undefined, events, providerEvents: result.events };
+  return { status, providerMessageId: result.messageId || undefined, messageIdHeader: result.messageIdHeader, events, providerEvents: result.events };
 }
 
 async function deferredRecipients(tx: MailTransaction, attemptId: string) {
@@ -356,6 +367,7 @@ async function completeSubmission(
       ...(responseCode !== undefined ? { payload: { responseCode } } : {}),
     }))).onConflictDoNothing();
   }
+  let deliveredMessageId = outcome.messageIdHeader;
   if (updated.providerMessageId) {
     const matches = await tx.select({ id: outboundAttempts.id }).from(outboundAttempts).where(and(
       eq(outboundAttempts.providerConnectionId, updated.providerConnectionId),
@@ -364,7 +376,10 @@ async function completeSubmission(
     const linked = matches.length === 1 ? await tx.update(deliveryEvents).set({ outboundAttemptId: updated.id }).where(and(
       eq(deliveryEvents.providerConnectionId, updated.providerConnectionId),
       eq(deliveryEvents.providerMessageId, updated.providerMessageId), sql`${deliveryEvents.outboundAttemptId} is null`,
-    )).returning({ id: deliveryEvents.id, status: deliveryEvents.status }) : [];
+    )).returning({ id: deliveryEvents.id, status: deliveryEvents.status, payload: deliveryEvents.payload }) : [];
+    // A signed acceptance event can arrive before the send response is committed.
+    const earlyId = linked.find(({ payload }) => typeof payload.rfcMessageId === "string")?.payload.rfcMessageId;
+    if (typeof earlyId === "string") deliveredMessageId ??= earlyId;
     if (linked.length) await tx.insert(outboxEvents).values(linked.map((event) => ({
       organizationId: message.organizationId, inboxId: message.inboxId,
       eventType: ["delivered", "bounced", "complained"].includes(event.status) ? `message.${event.status}` : `delivery.${event.status}`,
@@ -373,7 +388,9 @@ async function completeSubmission(
   }
   const messageStatus = retry ? "queued" : alreadyAccepted || outcome.status === "accepted" ? "sent"
     : outcome.status === "unknown" ? "unknown" : "failed";
-  await tx.update(messages).set({ status: messageStatus, updatedAt: now }).where(eq(messages.id, message.id));
+  await tx.update(messages).set({
+    status: messageStatus, deliveredMessageId, updatedAt: now,
+  }).where(eq(messages.id, message.id));
   if (scheduledId) {
     const status = messageStatus === "sent" ? "sent" : retry ? "queued" : "failed";
     await tx.update(scheduledMessages).set({ status, updatedAt: now })
@@ -572,11 +589,20 @@ export async function recordDeliveryEvents(
           isNotNull(outboundAttempts.providerMessageId),
         )).limit(2);
       const attempt = matches.length === 1 ? matches[0] : undefined;
+      const rfcMessageId = event.status === "accepted" && event.rfcMessageId && Buffer.byteLength(event.rfcMessageId) <= 998
+        ? normalizeMessageId(event.rfcMessageId) : null;
       const addresses = event.recipients.length ? [...new Set(event.recipients.map((email) => email.toLowerCase()))] : [null];
       const inserted = await tx.insert(deliveryEvents).values(addresses.map((recipientAddress) => ({
         providerConnectionId: connectionId, outboundAttemptId: attempt?.id, providerMessageId: event.messageId,
         providerEventId: event.id, providerEventType: event.type, recipientAddress, status: event.status, occurredAt: event.occurredAt,
+        ...(rfcMessageId ? { payload: { rfcMessageId } } : {}),
       }))).onConflictDoNothing().returning({ id: deliveryEvents.id });
+      if (inserted.length && attempt && rfcMessageId) {
+        await tx.update(messages).set({ deliveredMessageId: rfcMessageId, updatedAt: new Date() }).where(and(
+          eq(messages.organizationId, organizationId), eq(messages.inboxId, attempt.inboxId), eq(messages.id, attempt.messageId),
+          eq(messages.direction, "outbound"), isNull(messages.deliveredMessageId),
+        ));
+      }
       if (inserted.length && attempt) await tx.insert(outboxEvents).values({
         organizationId: connection.organizationId, inboxId: attempt.inboxId,
         eventType: ["delivered", "bounced", "complained"].includes(event.status) ? `message.${event.status}` : `delivery.${event.status}`,

@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { AuthzService } from "./authz";
 import { mailAddressSchema, mailIdSchema, parseMailInput } from "./mail-input";
 import type { MessageService } from "./message-service";
+import { deliveryIssue, type DeliveryIssue } from "./outbound-mail";
 
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const subjectFor = (token: string) => `OpenAgentInbox delivery test ${token}`;
@@ -23,6 +24,8 @@ export type DeliveryTestStatusInput = z.input<typeof deliveryTestStatusInputSche
 export type DeliveryTestStart = { token: string; to: string; mode: "loopback" | "outbound" };
 export type DeliveryTestStatus = {
   sent: "queued" | "accepted" | "delivered" | "bounced" | "failed" | "unknown";
+  responseCode?: string;
+  deliveryIssue?: DeliveryIssue;
   received: boolean;
   receivedAt: string | null;
 };
@@ -98,8 +101,13 @@ export class MailDeliveryTest {
       ));
     }
     let sent: DeliveryTestStatus["sent"] = "unknown";
+    let responseCode: string | null = null;
+    let issue: DeliveryIssue | undefined;
     if (outbound) {
-      const [evidence] = await this.db.select({ delivery: deliveryEvents.status, submission: outboundAttempts.status })
+      const [evidence] = await this.db.select({
+        delivery: deliveryEvents.status, status: outboundAttempts.status, responseCode: outboundAttempts.responseCode,
+        attemptNumber: outboundAttempts.attemptNumber,
+      })
         .from(outboundAttempts).leftJoin(deliveryEvents, and(
           eq(deliveryEvents.outboundAttemptId, outboundAttempts.id), ne(deliveryEvents.status, "complained"),
         )).where(and(
@@ -111,12 +119,17 @@ export class MailDeliveryTest {
           sql`(${deliveryEvents.status} <> 'unknown') desc nulls last`, desc(deliveryEvents.createdAt), desc(deliveryEvents.id),
         ).limit(1);
       const delivery = evidence?.delivery;
-      const outcome = delivery ?? evidence?.submission;
+      const outcome = delivery ?? evidence?.status;
       if (delivery === "delivered" || delivery === "bounced") sent = delivery;
-      else if (outcome === "accepted" || (outcome === "deferred" && evidence?.submission === "accepted")) sent = "accepted";
+      else if (outcome === "accepted" || (outcome === "deferred" && evidence?.status === "accepted")) sent = "accepted";
       else if (outcome === "failed" || outbound.status === "failed" || outbound.status === "cancelled") sent = "failed";
       else if (outbound.status === "queued" || outbound.status === "sending") sent = "queued";
+      if (sent === "failed") responseCode = evidence?.responseCode ?? null;
+      if (sent === "queued") issue = deliveryIssue(outbound.status, evidence);
     }
-    return { sent, received: !!inbound, receivedAt: inbound?.receivedAt.toISOString() ?? null };
+    return {
+      sent, ...(issue ? { deliveryIssue: issue } : {}), ...(responseCode ? { responseCode } : {}),
+      received: !!inbound, receivedAt: inbound?.receivedAt.toISOString() ?? null,
+    };
   }
 }

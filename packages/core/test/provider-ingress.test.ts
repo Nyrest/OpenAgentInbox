@@ -5,7 +5,7 @@ import { createDbClient, domains, inboxAliases, inboxes, member, messages, organ
 import { NotFoundError, type ActorContext } from "@openagentinbox/shared";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
 import { eq } from "drizzle-orm";
-import { AuthzService, InboxService, MessageService, ProviderIngressService, ProviderService } from "../src";
+import { AuthzService, DomainService, InboxService, MessageService, ProviderIngressService, ProviderService } from "../src";
 
 const { db, close } = createDbClient({ pglite: new PGlite() });
 const storage = new MemoryStreamingStorage();
@@ -83,6 +83,102 @@ test("verified ingress routes envelope aliases by their domain, preserves MIME b
   expect(rows).toHaveLength(1);
   expect(await new Response(await storage.download(rows[0]!.rawStorageKey)).text()).toBe(raw);
   expect(await db.select().from(outboxEvents)).toMatchObject([{ eventType: "message.received", inboxId: "authorized" }]);
+});
+
+test("exact aliases win over plus delivery, which wins over catch-all, and retries are scoped by envelope address", async () => {
+  const provider = await providers.create(actor, "a", { driver: "cloudflare", name: "Plus worker", fields: { webhookSecret: secret } });
+  const domainId = "plus-domain";
+  const scope = { organizationId: "a", domainId };
+  await db.insert(domains).values({
+    id: domainId, name: "plus.example", organizationId: "a", status: "verified", receiveProviderId: provider.id,
+  });
+  await db.insert(inboxes).values([
+    { ...scope, id: "plus", email: "base@plus.example" },
+    { ...scope, id: "literal", email: "exact@plus.example" },
+    { ...scope, id: "fallback", email: "catch@plus.example", isCatchAll: true },
+  ]);
+  await db.insert(inboxAliases).values([
+    { ...scope, inboxId: "literal", email: "base+literal@plus.example" },
+    { ...scope, inboxId: "plus", email: "alias@plus.example" },
+  ]);
+  const body = "From: sender@example.org\r\nTo: blind@example.org\r\nSubject: Test\r\n\r\nMessage-ID: <body@example.org>\r\n";
+  const raw = "Message-ID: <retry@example.org>\r\n" + body;
+  const deliver = (recipient: string, mime = raw) => ingress.receive(provider.id, signedRequest(provider.id, recipient, mime));
+  await deliver("base+literal@plus.example");
+  await deliver("base+Tag+two@plus.example", "Received: by first.example\r\n" + raw);
+  await deliver("base+Tag+two@plus.example", "Received: by second.example\r\n" + raw);
+  await deliver("alias+other@plus.example");
+  await deliver("base@plus.example");
+  const list = async (inboxId: string) => (await messageService.listMessages(actor, { inboxId })).items;
+  expect((await list("literal")).map((row) => row.subaddress)).toEqual(["literal"]);
+  const received = await list("plus");
+  expect(received.map((row) => row.subaddress).sort()).toEqual(["Tag+two", null, "other"]);
+  const tagged = received.find((row) => row.subaddress === "Tag+two")!;
+  expect((await messageService.getMessage(actor, { inboxId: "plus", messageId: tagged.id })).subaddress).toBe("Tag+two");
+  const [event] = await db.select().from(outboxEvents).where(eq(outboxEvents.inboxId, "plus"));
+  expect(Object.keys(event!.metadata).sort()).toEqual(["messageId", "threadId"]);
+  await expect(messageService.ingest({
+    organizationId: "a", inboxId: "fallback", route: { domainId, recipient: "base+wrong@plus.example" },
+    providerConnectionId: provider.id, providerMessageKey: "stale", raw: Buffer.from(raw),
+  })).rejects.toBeInstanceOf(NotFoundError);
+  await new DomainService(db, authz).update(actor, "a", domainId, { subaddressing: false });
+  await deliver("base+disabled@plus.example");
+  await deliver("missing@plus.example", body);
+  await deliver("missing@plus.example", body + "Other delivery\r\n");
+  expect((await list("fallback")).map((row) => row.subaddress).sort()).toEqual(["disabled", null, null]);
+});
+
+async function legacyWorker(name: string) {
+  const provider = await providers.create(actor, "a", { driver: "cloudflare", name: name + " worker", fields: { webhookSecret: secret } });
+  const domainId = name + "-domain";
+  const inboxId = name + "-inbox";
+  const recipient = `team@${name}.example`;
+  await db.insert(domains).values({
+    id: domainId, name: name + ".example", organizationId: "a", status: "verified", receiveProviderId: provider.id,
+  });
+  await db.insert(inboxes).values({ organizationId: "a", domainId, id: inboxId, email: recipient });
+  const seed = (raw: string) => messageService.ingest({
+    organizationId: "a", inboxId, route: { domainId, recipient }, providerConnectionId: provider.id,
+    providerMessageKey: "cloudflare:" + createHash("sha256").update(raw).digest("hex"), raw: Buffer.from(raw),
+  });
+  const deliver = (raw: string, to = recipient) => ingress.receive(provider.id, signedRequest(provider.id, to, raw));
+  const list = async () => (await messageService.listMessages(actor, { inboxId })).items;
+  return { seed, deliver, list };
+}
+
+test("Cloudflare preserves a tagged delivery arriving before an untagged legacy retry", async () => {
+  const { seed, deliver, list } = await legacyWorker("reverse");
+  const raw = "From: sender@example.org\r\nSubject: Pre-upgrade\r\n\r\nSame bytes\r\n";
+  const original = await seed(raw);
+  await deliver(raw, "team+other@reverse.example");
+  const beforeRetry = await list();
+  expect(beforeRetry).toHaveLength(2);
+  expect(beforeRetry.find((row) => row.id !== original.messageId)?.subaddress).toBe("other");
+  await deliver(raw);
+  expect((await list()).map((row) => row.id).sort()).toEqual(beforeRetry.map((row) => row.id).sort());
+});
+
+test("Cloudflare upgrades legacy digests and deduplicates ID-less replays by bytes and recipient", async () => {
+  const { seed, deliver, list } = await legacyWorker("legacy");
+  const body = "From: sender@example.org\r\nSubject: Pre-upgrade\r\n\r\nMessage-ID: <body@example.org>\r\n";
+  const raw = "Message-ID: <legacy@example.org>\r\n" + body;
+  const original = await seed(raw);
+  await Promise.all([deliver(raw), deliver(raw)]);
+  await deliver("Received: by later.example\r\n" + raw);
+  expect((await list()).map(({ id }) => id)).toEqual([original.messageId!]);
+  await deliver(raw, "team+other@legacy.example");
+  expect(await list()).toHaveLength(2);
+  const idless = await seed(body);
+  await Promise.all([deliver(body), deliver(body)]);
+  expect((await list()).filter((row) => !row.messageId).map((row) => row.id)).toEqual([idless.messageId!]);
+  await deliver(body);
+  expect(await list()).toHaveLength(3);
+  const different = body + "Unrelated delivery\r\n";
+  await deliver(different);
+  await deliver(different);
+  expect(await list()).toHaveLength(4);
+  await deliver(body, "team+other@legacy.example");
+  expect(await list()).toHaveLength(5);
 });
 
 test("unmatched recipients use their domain's catch-all and preserve raw source and remote image status", async () => {

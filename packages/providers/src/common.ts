@@ -118,6 +118,7 @@ export async function encodeAttachments(message: OutboundMessage, limit = maxMes
 
 export async function requestJson(
   fetcher: ProviderFetch, url: string, request: RequestInit = {}, idempotent = false,
+  rejection?: (status: number, body: Record<string, unknown>) => ProviderError,
 ): Promise<Record<string, unknown>> {
   const method = request.method ?? "GET";
   let response: Response;
@@ -127,6 +128,15 @@ export async function requestJson(
     throw new ProviderError("Provider connection did not return a response", method === "GET" || idempotent ? "temporary" : "unknown");
   }
   if (!response.ok) {
+    if (rejection) {
+      let payload = {};
+      try {
+        if (response.body) payload = parseJson((await readBytes(response.body, 4 * 1024 * 1024)).toString("utf8"));
+      } catch {
+        // A proxy may return HTML. The HTTP status is still authoritative.
+      }
+      throw rejection(response.status, payload);
+    }
     await response.body?.cancel().catch(() => {});
     const outcome = response.status === 429 ? "temporary" : response.status >= 500
       ? method === "GET" || idempotent ? "temporary" : "unknown"

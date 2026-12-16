@@ -1,5 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { nodeReadable } from "@openagentinbox/mail-engine";
+import { nodeReadable, parseMime } from "@openagentinbox/mail-engine";
 import { ValidationError } from "@openagentinbox/shared";
 import { resolveAndValidateHostname } from "@openagentinbox/shared/ssrf";
 import { createTransport } from "nodemailer";
@@ -30,15 +30,55 @@ export function cloudflareOutboundCapabilities(fields: ProviderFields): Outbound
   };
 }
 
+function cloudflareRejection(status: number, payload: Record<string, unknown>) {
+  const code = Array.isArray(payload.errors) ? payload.errors.find((error) => Number.isInteger(error?.code))?.code : undefined;
+  const retry = status === 409 || status === 429 || status >= 500 || code === 10206 || code === 10004 || code === 10100;
+  return new ProviderError("Cloudflare API rejected the request", retry ? "temporary" : "permanent", `cloudflare:${code ?? status}`);
+}
+
 export async function cloudflareApi(
   apiToken: string, apiPath: string, fetcher: ProviderFetch = fetch, init: RequestInit = {},
 ) {
   const payload = await requestJson(fetcher, apiOrigin + apiPath, {
     ...init,
     headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/json" },
-  });
-  if (payload.success !== true) throw new ProviderError("Cloudflare API rejected the request", "permanent");
+  }, false, cloudflareRejection);
+  if (payload.success !== true) throw cloudflareRejection(400, payload);
   return payload;
+}
+
+const generatedHeaders = new Set([
+  "date", "message-id", "mime-version", "content-type", "content-transfer-encoding", "dkim-signature", "return-path",
+  "received", "feedback-id", "from", "to", "cc", "bcc", "subject", "reply-to",
+]);
+const allowedHeaders = new Set([
+  "in-reply-to", "references", "thread-index", "thread-topic", "list-unsubscribe", "list-unsubscribe-post", "list-id",
+  "list-archive", "list-help", "list-owner", "list-post", "list-subscribe", "precedence", "auto-submitted",
+  "content-language", "keywords", "comments", "importance", "priority", "sensitivity", "organization",
+  "require-recipient-valid-since", "expires", "reply-by", "archived-at", "otp-token",
+]);
+
+function sendHeaders(headers?: Record<string, string>) {
+  if (!headers) return;
+  let standardCount = 0;
+  let payloadBytes = 0;
+  return Object.fromEntries(Object.entries(headers).filter(([name, value]) => {
+    const key = name.toLowerCase();
+    if (generatedHeaders.has(key) || /^(arc|tls|cfbl)-/.test(key)) return false;
+    const standard = allowedHeaders.has(key);
+    const valueBytes = Buffer.byteLength(value);
+    if ((!standard && !/^x-[a-z0-9_-]+$/i.test(name)) || name.length > 100
+      || !valueBytes || valueBytes > 2048 || /[\r\n\0]/.test(value)) {
+      throw new ProviderError("Cloudflare does not allow this header", "permanent", "header_not_allowed");
+    }
+    // https://developers.cloudflare.com/email-service/reference/headers/ counts ": " and CRLF for every retained header.
+    if (standard) standardCount++;
+    payloadBytes += name.length + 2 + valueBytes + 2;
+    if (standardCount > 20 || payloadBytes > 16 * 1024) {
+      throw new ProviderError("Cloudflare custom headers exceed the count or size limit", "permanent", "header_limits");
+    }
+    return true;
+  }));
 }
 
 export function createCloudflareOutbound(fields: ProviderFields, options: ProviderOptions = {}): OutboundProvider {
@@ -58,7 +98,7 @@ export function createCloudflareOutbound(fields: ProviderFields, options: Provid
         mime_message: (await readBytes(message.raw, cfMaxBytes)).toString("utf8"),
       } : {
         from: message.from, to: message.to, cc: message.cc, bcc: message.bcc, subject: message.subject,
-        text: message.text, html: message.html, headers: message.headers, reply_to: message.replyTo?.[0],
+        text: message.text, html: message.html, headers: sendHeaders(message.headers), reply_to: message.replyTo?.[0],
         attachments: (await encodeAttachments(message, cfMaxBytes)).map(({ content, filename, contentType }) => ({
           content, filename, type: contentType ?? "application/octet-stream", disposition: "attachment",
         })),
@@ -80,7 +120,7 @@ export function createCloudflareOutbound(fields: ProviderFields, options: Provid
         messageId, status, recipients: emails, occurredAt, type: `cloudflare.submission.${status}`,
       }));
       return {
-        messageId,
+        messageId, messageIdHeader: messageId,
         accepted: [...groups[0][1], ...strings(result.queued)],
         rejected: [...groups[1][1], ...groups[2][1]],
         events,
@@ -189,8 +229,15 @@ export function createCloudflareInbound(fields: ProviderFields, options: Provide
       const expected = createHmac("sha256", secret)
         .update([stamp, from, to, new URL(request.url).pathname, digest].join("\n")).digest();
       if (!timingSafeEqual(expected, Buffer.from(signature, "hex"))) throw new WebhookVerificationError();
+      // Received headers change on retry. Parse just the signed header block, never an ID in the body.
+      const boundary = raw.indexOf("\r\n\r\n");
+      const end = boundary >= 0 ? boundary + 4 : raw.indexOf("\n\n") + 2;
+      const { messageId } = end > 1 ? await parseMime(raw.subarray(0, end)) : { messageId: null };
+      // Without a usable ID only byte-identical replays for this envelope recipient can be recognized.
+      const key = createHash("sha256").update(JSON.stringify([to.trim().toLowerCase(), messageId ?? { digest }])).digest("hex");
       return { ...emptyWebhook(), messages: [{
-        key: `cloudflare:${digest}`, raw, sender: from || undefined, recipients: [to], originalRaw: true,
+        key: `cloudflare:${key}`, legacyKey: `cloudflare:${digest}`,
+        raw, sender: from || undefined, recipients: [to], originalRaw: true,
       }] };
     },
   };
