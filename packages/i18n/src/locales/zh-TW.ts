@@ -39,13 +39,29 @@ export const zhTW: TranslationCatalog = {
       action: "連接",
       connected: "已連接",
       connecting: "正在驗證並自動設定 {{provider}}…",
-      cloudflareInstructions: "建立一個包含以下權限的 API 權杖。標有「需手動新增」的權限請在 Cloudflare 表單中手動補上。",
+      cloudflareInstructions: "該連結會自動填好所需權限。選擇此權杖可用的帳號和 Zone，然後建立即可。",
       resendInstructions: "建立一個具有完整存取權限（Full access）的 API 金鑰。",
       openResendKeys: "開啟 Resend API 金鑰",
       sesInstructions: "為具備以下原則的 IAM 使用者建立存取金鑰。",
       pasteToken: "貼上 API 權杖",
       pasteKey: "貼上 API 金鑰",
-      addManually: "需手動新增",
+      permissionsIncluded: "包含的權限",
+      checks: {
+        token: "權杖有效",
+        zones: "可檢視你的網域",
+        dns: "可讀取 DNS 記錄",
+        zoneSettings: "可讀取 Email Routing 設定",
+        routingRules: "可讀取 Email Routing 規則",
+        workers: "可存取 Workers",
+        sending: "可使用 Email Sending"
+      },
+      addPermission: "為此權杖新增 {{permission}}",
+      sendingUnavailable: "此 Cloudflare 帳號目前尚未提供 Email Sending。",
+      invalidToken: "此權杖無效。請透過上方連結建立新權杖。",
+      incompleteToken: "請在 Cloudflare 中編輯此權杖，補上缺少的權限後再重新檢查。",
+      openTokens: "開啟 API 權杖",
+      checkAgain: "重新檢查",
+      receiveOnly: "僅使用收信繼續",
       moreOptions: "更多選項",
       optionalSessionToken: "工作階段權杖（選填）",
       invalidCredentials: "此金鑰驗證未通過。請確認已完整複製。",
@@ -63,7 +79,7 @@ export const zhTW: TranslationCatalog = {
         zoneSettings: "Zone · Zone Settings: Edit",
         dns: "Zone · DNS: Edit",
         emailRoutingRules: "Zone · Email Routing Rules: Edit",
-        emailSending: "Zone · Email Sending: Edit"
+        emailSending: "Email Sending: Edit"
       }
     },
     dns: {

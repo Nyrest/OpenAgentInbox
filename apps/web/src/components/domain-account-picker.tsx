@@ -18,6 +18,10 @@ type Connection = DomainSetupView['connections'][number]
 type Role = ServiceLink['role']
 type Selection = Record<Role, string | null>
 
+export function selectConnectedAccount(previous: Selection, role: Role, account: Pick<Connection, 'id' | 'capabilities'>): Selection {
+  return account.capabilities[role] ? { ...previous, [role]: account.id } : previous
+}
+
 export function serviceLinkInput(selection: Selection, manual: boolean) {
   return { providerId: selection.receive, sendProviderId: selection.send, manual }
 }
@@ -93,7 +97,7 @@ export function DomainAccountPicker({ view, role, onSaved, onClose }: {
   function connected(account: Omit<Connection, 'enabled'> | null) {
     if (!connecting || !account) return
     setAdded(previous => [{ ...account, enabled: true }, ...previous.filter(c => c.id !== account.id)])
-    setSelection(previous => ({ ...previous, [connecting]: account.id }))
+    setSelection(previous => selectConnectedAccount(previous, connecting, account))
     void queryClient.invalidateQueries({ queryKey: providersOptions(organizationId).queryKey })
     setConnecting(undefined)
     setDriver(undefined)

@@ -39,13 +39,29 @@ export const ja: TranslationCatalog = {
       action: "接続する",
       connected: "接続済み",
       connecting: "{{provider}} に接続して設定しています…",
-      cloudflareInstructions: "以下の権限を付けた API トークンを作成してください。「手動で追加」と表示された権限は Cloudflare の画面で手動追加してください。",
+      cloudflareInstructions: "リンクを開くと必要な権限が入力済みになります。トークンで使用するアカウントとゾーンを選んで作成してください。",
       resendInstructions: "フルアクセス（Full access）の API キーを作成してください。",
       openResendKeys: "Resend の API キーを開く",
       sesInstructions: "以下のポリシーを付与した IAM ユーザーのアクセスキーを作成してください。",
       pasteToken: "API トークンを貼り付け",
       pasteKey: "API キーを貼り付け",
-      addManually: "手動で追加",
+      permissionsIncluded: "含まれる権限",
+      checks: {
+        token: "トークンが有効",
+        zones: "ドメインを参照できる",
+        dns: "DNS レコードを読み取れる",
+        zoneSettings: "Email Routing の設定を読み取れる",
+        routingRules: "Email Routing のルールを読み取れる",
+        workers: "Workers にアクセスできる",
+        sending: "Email Sending を利用できる"
+      },
+      addPermission: "このトークンに {{permission}} を追加してください",
+      sendingUnavailable: "この Cloudflare アカウントでは、まだ Email Sending を利用できません。",
+      invalidToken: "このトークンは無効です。上のリンクから新しく作成してください。",
+      incompleteToken: "Cloudflare でトークンを編集して不足している権限を追加してから、もう一度確認してください。",
+      openTokens: "API トークンを開く",
+      checkAgain: "もう一度確認",
+      receiveOnly: "受信のみで続ける",
       moreOptions: "その他のオプション",
       optionalSessionToken: "セッショントークン（任意）",
       invalidCredentials: "このキーでは接続できませんでした。すべてコピーできているか確認してください。",
@@ -63,7 +79,7 @@ export const ja: TranslationCatalog = {
         zoneSettings: "Zone · Zone Settings: Edit",
         dns: "Zone · DNS: Edit",
         emailRoutingRules: "Zone · Email Routing Rules: Edit",
-        emailSending: "Zone · Email Sending: Edit"
+        emailSending: "Email Sending: Edit"
       }
     },
     dns: {

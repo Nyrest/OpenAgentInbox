@@ -9,7 +9,7 @@ import { useTranslation } from 'react-i18next'
 import { ProviderBrandIcon, StatusPulse } from '@/components/brand-icons'
 import { DomainUsage } from '@/components/domain-usage'
 import { CopyButton } from '@/components/copy-button'
-import { ConnectAccountCard } from '@/components/mail-onboarding'
+import { CloudflareChecklist, ConnectAccountCard } from '@/components/mail-onboarding'
 import { EmptyState, PageHeader } from '@/components/page-header'
 import { ProviderCapabilityBadges } from '@/components/provider-capability-badges'
 import { ProviderCreateForm, providerTestLabels, ProviderTestResult, TEST_STATUS } from '@/components/provider-create-form'
@@ -174,13 +174,14 @@ function ProvidersPage() {
     const fields = editing ? changedFields(provider) : {}
     const testingChanges = Object.keys(fields).length > 0
     setPending({ id: provider.id, action: 'test' })
-    if (editing) setEditTestResult(null)
+    if (provider.driver === 'cloudflare' && !editing) openDetail(provider)
+    if (editing || provider.driver === 'cloudflare') setEditTestResult(null)
     try {
       const result = await testProviderConnection({
         data: { organizationId, connectionId: provider.id, configuration: testingChanges ? { fields } : {} },
       })
       if (!testingChanges) await refreshProviders()
-      if (editing) setEditTestResult(result)
+      if (editing || result.cloudflare) setEditTestResult(result)
       else {
         for (const label of providerTestLabels(result)) notify(t(label), TEST_STATUS[result.status].toast)
       }
@@ -357,7 +358,7 @@ function ProvidersPage() {
                       type="button"
                       aria-pressed={detailTab === tab}
                       disabled={busy}
-                      onClick={() => setDetailTab(tab)}
+                      onClick={() => { setEditTestResult(null); setDetailTab(tab) }}
                       className={cn(
                         'inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition-colors cursor-pointer',
                         detailTab === tab
@@ -441,6 +442,9 @@ function ProvidersPage() {
                         ))}
                       </div>
                     )}
+                  {selected.driver === 'cloudflare' && (editTestResult?.cloudflare || pending?.action === 'test') && (
+                    <CloudflareChecklist result={editTestResult?.cloudflare} retry={() => void testExisting(selected)} />
+                  )}
                   </DialogBody>
 
                   <DialogFooter className="border-t border-border/70 bg-muted/35 px-6 py-3.5">
@@ -458,7 +462,7 @@ function ProvidersPage() {
                         <Button
                           size="sm"
                           variant="default"
-                          onClick={() => setDetailTab('edit')}
+                          onClick={() => { setEditTestResult(null); setDetailTab('edit') }}
                         >
                           <Pencil className="size-3.5" />
                           <span>{t('common.edit')}</span>
@@ -507,7 +511,9 @@ function ProvidersPage() {
                         disabled={busy}
                         twoColumns
                       />
-                      <ProviderTestResult result={editTestResult} />
+                      {selected.driver === 'cloudflare' && (editTestResult?.cloudflare || pending?.action === 'test')
+                        ? <CloudflareChecklist result={editTestResult?.cloudflare} retry={() => void testExisting(selected, true)} />
+                        : <ProviderTestResult result={editTestResult} />}
                     </div>
                   </DialogBody>
                   <DialogFooter className="border-t border-border/70 bg-muted/35 px-6 py-3.5">

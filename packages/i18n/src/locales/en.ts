@@ -37,13 +37,29 @@ export const en = {
       action: "Connect",
       connected: "Connected",
       connecting: "Connecting and setting up {{provider}}…",
-      cloudflareInstructions: "Create an API token with the permissions below. Add the ones marked “Add manually” yourself on Cloudflare's form.",
+      cloudflareInstructions: "The link fills in the required permissions. Choose the account and zones the token can use, then create it.",
       resendInstructions: "Create an API key with full access.",
       openResendKeys: "Open Resend API keys",
       sesInstructions: "Create an access key for an IAM user with the policy below.",
       pasteToken: "Paste your API token",
       pasteKey: "Paste your API key",
-      addManually: "Add manually",
+      permissionsIncluded: "Permissions included",
+      checks: {
+        token: "Token is active",
+        zones: "Can see your domains",
+        dns: "Can read DNS records",
+        zoneSettings: "Can read Email Routing settings",
+        routingRules: "Can read Email Routing rules",
+        workers: "Can access Workers",
+        sending: "Can use Email Sending"
+      },
+      addPermission: "Add {{permission}} to this token",
+      sendingUnavailable: "Email Sending isn’t available on this Cloudflare account yet.",
+      invalidToken: "This token isn’t active. Create a new one with the link above.",
+      incompleteToken: "Edit the token in Cloudflare to add the missing permissions, then check again.",
+      openTokens: "Open API tokens",
+      checkAgain: "Check again",
+      receiveOnly: "Continue with receiving only",
       moreOptions: "More options",
       optionalSessionToken: "Session token (optional)",
       invalidCredentials: "This key didn't work. Check that you copied all of it.",
@@ -61,7 +77,7 @@ export const en = {
         zoneSettings: "Zone · Zone Settings: Edit",
         dns: "Zone · DNS: Edit",
         emailRoutingRules: "Zone · Email Routing Rules: Edit",
-        emailSending: "Zone · Email Sending: Edit"
+        emailSending: "Email Sending: Edit"
       }
     },
     dns: {

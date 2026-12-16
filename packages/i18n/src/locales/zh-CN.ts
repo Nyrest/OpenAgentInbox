@@ -39,13 +39,29 @@ export const zhCN: TranslationCatalog = {
       action: "连接",
       connected: "已连接",
       connecting: "正在验证并自动配置 {{provider}}…",
-      cloudflareInstructions: "创建一个包含以下权限的 API 令牌。标有“需手动添加”的权限请在 Cloudflare 页面中手动补充。",
+      cloudflareInstructions: "该链接会自动填好所需权限。选择此令牌可用的账号和 Zone，然后创建即可。",
       resendInstructions: "创建一个具有完全访问权限（Full access）的 API 密钥。",
       openResendKeys: "打开 Resend API 密钥",
       sesInstructions: "为拥有以下策略的 IAM 用户创建访问密钥。",
       pasteToken: "粘贴 API 令牌",
       pasteKey: "粘贴 API 密钥",
-      addManually: "需手动添加",
+      permissionsIncluded: "包含的权限",
+      checks: {
+        token: "令牌有效",
+        zones: "可查看你的域名",
+        dns: "可读取 DNS 记录",
+        zoneSettings: "可读取 Email Routing 设置",
+        routingRules: "可读取 Email Routing 规则",
+        workers: "可访问 Workers",
+        sending: "可使用 Email Sending"
+      },
+      addPermission: "为此令牌添加 {{permission}}",
+      sendingUnavailable: "此 Cloudflare 账号暂不支持 Email Sending。",
+      invalidToken: "此令牌无效。请通过上方链接创建新令牌。",
+      incompleteToken: "请在 Cloudflare 中编辑此令牌，补齐缺少的权限后再重新检查。",
+      openTokens: "打开 API 令牌",
+      checkAgain: "重新检查",
+      receiveOnly: "仅使用收信继续",
       moreOptions: "更多选项",
       optionalSessionToken: "会话令牌（可选）",
       invalidCredentials: "此密钥验证未通过。请确认已完整复制。",
@@ -63,7 +79,7 @@ export const zhCN: TranslationCatalog = {
         zoneSettings: "Zone · Zone Settings: Edit",
         dns: "Zone · DNS: Edit",
         emailRoutingRules: "Zone · Email Routing Rules: Edit",
-        emailSending: "Zone · Email Sending: Edit"
+        emailSending: "Email Sending: Edit"
       }
     },
     dns: {

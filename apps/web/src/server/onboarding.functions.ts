@@ -23,6 +23,17 @@ export const detectMailDomain = createServerFn()
     return onboarding.detect(actor, data.organizationId, { domain: data.domain })
   })
 
+export const checkCloudflareToken = createServerFn({ method: 'POST' })
+  .validator(organization.extend({
+    apiToken: z.string().trim().regex(/^[\x21-\x7e]{20,512}$/),
+    domain: detectMailDomainInputSchema.shape.domain.optional(),
+    accountId: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).optional(),
+  }))
+  .handler(async ({ data }) => {
+    const { actor, providers } = await requireWebSession()
+    return providers.checkCloudflareToken(actor, data.organizationId, data)
+  })
+
 export const connectMailAccount = createServerFn({ method: 'POST' })
   .validator(organization.extend({ input: connectMailAccountInputSchema }))
   .handler(async ({ data }) => {

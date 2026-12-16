@@ -9,7 +9,8 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { PreferencesProvider } from '@/lib/preferences'
 import { DnsChangeReview, RecordsStep, SendingRecordsNotice, type DomainSetupView } from './domain-setup'
 import { DomainUsage } from './domain-usage'
-import { ServiceChoice, serviceLinkInput } from './domain-account-picker'
+import { selectConnectedAccount, ServiceChoice, serviceLinkInput } from './domain-account-picker'
+import { ReceivingOnlyButton } from './mail-onboarding'
 import { DeliveryFeedback, SubaddressChip } from './delivery-feedback'
 
 const i18n = createI18n('en')
@@ -23,6 +24,21 @@ const renderUi = (ui: React.ReactNode) => renderToStaticMarkup(
     <I18nextProvider i18n={i18n}>{ui}</I18nextProvider>
   </RouterContextProvider>,
 )
+
+test('the sending picker hides the receiving fallback and rejects a receive-only account', () => {
+  const selection = { receive: null, send: 'existing' }
+  const account = { id: 'inbound', capabilities: { receive: true, send: false, deliveryEvents: false } }
+  expect(selectConnectedAccount(selection, 'send', account)).toEqual(selection)
+  expect(selectConnectedAccount(selection, 'receive', account)).toEqual({ ...selection, receive: account.id })
+  for (const state of ['missing', 'unavailable'] as const) {
+    const render = (receive: boolean) => renderUi(
+      <ReceivingOnlyButton roles={{ receive, send: true }} disabled={false} onClick={() => {}}
+        check={{ status: 'incomplete', checks: [{ key: 'token', state: 'pass' }, { key: 'sending', state }] }} />,
+    )
+    expect(render(false)).toBe('')
+    expect(render(true)).toContain(i18n.t('onboarding.connect.receiveOnly'))
+  }
+})
 
 test('the sending picker keeps the receiver and includes an explicit sending override or disconnect', () => {
   const account = { id: 'smtp', name: 'Marketing account', driver: 'resend', enabled: true,

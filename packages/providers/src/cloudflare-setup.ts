@@ -11,15 +11,14 @@ export const cloudflareSetupPermissions = [
   { id: "zone", templateKey: "zone", type: "read" },
   { id: "zoneSettings", templateKey: "zone_settings", type: "edit" },
   { id: "dns", templateKey: "dns", type: "edit" },
-  // No documented template key exists for Email Routing Rules, so it must be added on the token form.
-  { id: "emailRoutingRules", templateKey: null, type: "edit" },
-  { id: "emailSending", templateKey: null, type: "edit" },
+  { id: "emailSending", templateKey: "email_sending", type: "edit" },
+  { id: "emailRoutingRules", templateKey: "email_routing_rule", type: "edit" },
 ] as const;
 export type CloudflarePermissionId = (typeof cloudflareSetupPermissions)[number]["id"];
 
 /** Prefilled Cloudflare "Create API token" page (documented token template URL format). */
 export function cloudflareTokenTemplateUrl(name = "OpenAgentInbox"): string {
-  const keys = cloudflareSetupPermissions.flatMap(({ templateKey, type }) => templateKey ? [{ key: templateKey, type }] : []);
+  const keys = cloudflareSetupPermissions.map(({ templateKey, type }) => ({ key: templateKey, type }));
   const url = new URL("https://dash.cloudflare.com/profile/api-tokens");
   url.searchParams.set("permissionGroupKeys", JSON.stringify(keys));
   url.searchParams.set("accountId", "*");
@@ -142,6 +141,18 @@ export function requiredRuleCount(usage: { addressRulesUsed: number | null; addr
   return (usage.addressRulesUsed ?? 0) + emails.filter((email) => !existing.has(email.toLowerCase())).length;
 }
 
+export const cloudflareChecks = {
+  token: null, zones: "zone", dns: "dns", zoneSettings: "zoneSettings",
+  routingRules: "emailRoutingRules", workers: "workersScripts", sending: "emailSending",
+} as const satisfies Record<string, CloudflarePermissionId | null>;
+type CheckKey = keyof typeof cloudflareChecks;
+type CheckState = "pass" | "missing" | "unavailable" | "skipped";
+export type CloudflareTokenResult = {
+  status: "ready" | "incomplete" | "invalid";
+  accountId?: string;
+  checks: Array<{ key: CheckKey; state: CheckState }>;
+};
+
 export class CloudflareSetupClient {
   private readonly token: string;
 
@@ -149,6 +160,53 @@ export class CloudflareSetupClient {
     const trimmed = token.trim();
     if (!/^[\x21-\x7e]{20,512}$/.test(trimmed)) throw new ValidationError("This doesn't look like a Cloudflare API token");
     this.token = trimmed;
+  }
+
+  async checkToken(accountId?: string, domain?: string, roles = { receive: true, send: true }): Promise<CloudflareTokenResult> {
+    const checks: CloudflareTokenResult["checks"] = [];
+    const probe = async <T>(key: CheckKey, run?: () => Promise<T>) => {
+      if (!run) {
+        checks.push({ key, state: "skipped" });
+        return;
+      }
+      try {
+        const value = await run();
+        checks.push({ key, state: value ? "pass" : "missing" });
+        return value;
+      } catch (error) {
+        if (!(error instanceof CloudflareApiError) || error.status >= 500 || error.status === 429) throw error;
+        if (key === "sending" && error.status === 403 && error.codes.includes(10105)) {
+          checks.push({ key, state: "unavailable" });
+        } else if ([401, 403].includes(error.status) || error.codes.some(code => [10000, 9109, 10102].includes(code))) {
+          checks.push({ key, state: "missing" });
+        } else throw error;
+      }
+    };
+    const active = await probe("token", async () => {
+      const response = await this.call("/user/tokens/verify").catch(error => {
+        if (accountId && error instanceof CloudflareApiError && error.status < 500 && error.codes.includes(10103)) {
+          return this.call(`/accounts/${identifier(accountId)}/tokens/verify`);
+        }
+        throw error;
+      });
+      return parseObject(response.result).status === "active";
+    });
+    const zone = await probe("zones", active && roles.receive ? async () => {
+      const zones = await this.listZones();
+      return domain ? matchingCloudflareZone(zones, domain, accountId) : zones.find(z => !accountId || z.accountId === accountId);
+    } : undefined);
+    const z = zone && `/zones/${identifier(zone.id)}`;
+    accountId ??= zone?.accountId;
+    const a = active && accountId && `/accounts/${identifier(accountId)}`;
+    await probe("dns", z ? () => this.call(z + "/dns_records?per_page=1") : undefined);
+    await probe("zoneSettings", z ? () => this.call(z + "/email/routing") : undefined);
+    await probe("routingRules", z ? () => this.call(z + "/email/routing/rules/catch_all") : undefined);
+    await probe("workers", a && roles.receive ? () => this.call(a + "/workers/scripts") : undefined);
+    await probe("sending", a && roles.send ? () => this.call(a + "/email/sending/limits") : undefined);
+    const ready = checks.every(({ key, state }) =>
+      state === "pass" || (key === "sending" ? !roles.send : key !== "token" && !roles.receive));
+    const status = !active ? "invalid" : ready ? "ready" : "incomplete";
+    return { status, accountId, checks };
   }
 
   /** Returns the active zones this token can see, with the account that owns each zone. */
@@ -164,7 +222,7 @@ export class CloudflareSetupClient {
         const id = textField(zone.id);
         const name = textField(zone.name);
         const accountId = textField(account.id);
-        if (id && name && accountId) zones.push({ id, name: name.toLowerCase().replace(/\.$/, ""), accountId });
+        if ((!zone.status || zone.status === "active") && id && name && accountId) zones.push({ id, name: name.toLowerCase().replace(/\.$/, ""), accountId });
       }
       const info = payload.result_info ? parseObject(payload.result_info) : {};
       if (!list.length || (typeof info.total_pages === "number" ? page >= info.total_pages : list.length < perPage)) break;
@@ -462,7 +520,7 @@ export class CloudflareSetupClient {
     if (!response.ok || payload.success !== true) {
       const errors = Array.isArray(payload.errors) ? payload.errors.map((item) => parseObject(item)) : [];
       const codes = errors.flatMap((error) => typeof error.code === "number" ? [error.code] : []);
-      const message = errors.map((error) => textField(error.message)).filter(Boolean).join("; ") || "Cloudflare rejected the request";
+      const message = errors.map((error) => textField(error.message)).filter(Boolean).join("; ").replaceAll(this.token, "[redacted]") || "Cloudflare rejected the request";
       throw new CloudflareApiError(message, response.ok ? 400 : response.status, codes);
     }
     return payload;

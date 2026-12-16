@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 ﻿import { decryptSecret, domainDnsRecords, domains, encryptSecret, organization, providerConnections, type Db } from "@openagentinbox/db";
 import {
-  cloudflareWorkerName, createInboundProvider, createOutboundProvider, getProviderCapabilities, type ProviderDriver,
+  CloudflareSetupClient, cloudflareWorkerName, createInboundProvider, createOutboundProvider, getProviderCapabilities,
+  type CloudflareTokenResult, type ProviderFetch, type ProviderDriver,
 } from "@openagentinbox/providers";
 import {
   ConflictError, NotFoundError, providerDriverSchema, providerSettingsInputSchema,
@@ -20,7 +21,7 @@ type StoredProvider = typeof providerConnections.$inferSelect;
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type ProviderReader = Pick<Db, "select">;
 type ProviderAdapter = { testConnection(): Promise<void> };
-type ProviderTestResult = { status: "passed" | "unavailable" } | { status: "failed"; failed: Role[] };
+type ProviderTestResult = { cloudflare?: CloudflareTokenResult } & ({ status: "passed" | "unavailable" } | { status: "failed"; failed: Role[] });
 type DomainLink = { id: string; name: string; role: Role };
 
 export const createProviderConnectionSchema = z.strictObject({
@@ -33,11 +34,12 @@ export const testProviderConnectionSchema = z.strictObject({
   driver: providerDriverSchema.optional(), fields: fieldValues.optional(),
 });
 const encryptedProviderSettings = z.strictObject({
-  organizationId: z.string(), driver: providerDriverSchema, fields: fieldValues,
+  organizationId: z.string(), driver: providerDriverSchema, fields: fieldValues, receiveOnly: z.boolean().optional(),
 });
 
 export type ProviderServiceOptions = {
   encryptionKey?: string;
+  cloudflareFetch?: ProviderFetch;
   createInbound?: (driver: ProviderDriver, fields: Record<string, string>) => ProviderAdapter;
   createOutbound?: (driver: ProviderDriver, fields: Record<string, string>) => ProviderAdapter;
 };
@@ -109,16 +111,17 @@ export class ProviderService {
     return this.view(row, links.get(providerId) ?? []);
   }
 
-  async create(actor: ActorContext, organizationId: string, input: z.input<typeof createProviderConnectionSchema>) {
+  async create(actor: ActorContext, organizationId: string, input: z.input<typeof createProviderConnectionSchema>, receiveOnly = false) {
     await this.authorize(actor, organizationId);
     const { driver, fields, name, enabled } = parseInput(createProviderConnectionSchema, input);
     const settings = requireCompleteSettings(driver, resolveMailProviderSettings(driver, {}, fields));
+    if (driver === "cloudflare" && receiveOnly) settings.capabilities.send = false;
     return this.db.transaction(async (tx) => {
       await this.lockOrganization(tx, organizationId);
       await this.authz.requireOrganization(actor, organizationId, managers, "providers:manage", tx);
       const [row] = await tx.insert(providerConnections).values({
         organizationId, driver, enabled, name,
-        encryptedConfig: this.encrypt(organizationId, driver, settings.fields),
+        encryptedConfig: this.encrypt(organizationId, driver, settings.fields, receiveOnly),
         capabilities: settings.capabilities,
       }).onConflictDoNothing().returning();
       if (!row) throw new ConflictError("Provider name is already in use");
@@ -126,7 +129,7 @@ export class ProviderService {
     });
   }
 
-  async update(actor: ActorContext, organizationId: string, providerId: string, input: z.input<typeof updateProviderConnectionSchema>) {
+  async update(actor: ActorContext, organizationId: string, providerId: string, input: z.input<typeof updateProviderConnectionSchema>, receiveOnly?: boolean) {
     await this.authorize(actor, organizationId);
     const changes = parseInput(updateProviderConnectionSchema, input);
     try {
@@ -135,7 +138,7 @@ export class ProviderService {
         await this.authz.requireOrganization(actor, organizationId, managers, "providers:manage", tx);
         const row = await this.load(organizationId, providerId, tx);
         const links = (await this.domainLinks(tx, organizationId, providerId)).get(providerId) ?? [];
-        const { driver, settings } = this.resolveConnection(row, changes.fields);
+        const { driver, settings } = this.resolveConnection(row, changes.fields, receiveOnly);
         let configUpdate = {};
         if (changes.fields) {
           requireCompleteSettings(driver, settings);
@@ -180,6 +183,12 @@ export class ProviderService {
     });
   }
 
+  async checkCloudflareToken(actor: ActorContext, organizationId: string, input: { apiToken: string; accountId?: string; domain?: string },
+    roles?: Pick<ProviderCapabilities, "receive" | "send">) {
+    await this.authorize(actor, organizationId);
+    return new CloudflareSetupClient(input.apiToken, this.options.cloudflareFetch).checkToken(input.accountId, input.domain, roles);
+  }
+
   async testConnection(
     actor: ActorContext, organizationId: string, input: z.input<typeof testProviderConnectionSchema>, providerId?: string,
   ): Promise<ProviderTestResult> {
@@ -195,7 +204,16 @@ export class ProviderService {
       : resolveMailProviderSettings(driver, {}, candidate.fields);
     const { fields } = requireCompleteSettings(driver, settings);
     const startedAt = new Date();
-    const result = await testMailProvider(driver, fields, this.options);
+    let result: ProviderTestResult;
+    if (driver === "cloudflare" && fields.apiToken && fields.accountId && existing) {
+      const cloudflare = await this.checkCloudflareToken(actor, organizationId, {
+        apiToken: fields.apiToken, accountId: fields.accountId,
+      }, settings.capabilities);
+      const failed: Role[] = [];
+      if (settings.capabilities.receive && cloudflare.checks.some(c => c.key !== "sending" && c.state !== "pass")) failed.push("receive");
+      if (settings.capabilities.send && cloudflare.checks.some(c => c.key === "sending" && c.state !== "pass")) failed.push("send");
+      result = failed.length ? { status: "failed", failed, cloudflare } : { status: "passed", cloudflare };
+    } else result = await testMailProvider(driver, fields, this.options);
     const { status } = result;
     if (status !== "unavailable" && existing && !Object.keys(candidate.fields ?? {}).length) {
       await this.db.update(providerConnections).set({
@@ -223,7 +241,7 @@ export class ProviderService {
       const workerName = stored.workerName ?? cloudflareWorkerName(providerId);
       const webhookSecret = stored.webhookSecret ?? randomBytes(32).toString("hex");
       if (!stored.workerName || !stored.webhookSecret) {
-        const settings = resolveMailProviderSettings("cloudflare", stored, { workerName, webhookSecret });
+        const { settings } = this.resolveConnection(row, { workerName, webhookSecret });
         await tx.update(providerConnections).set({
           ...this.configUpdate(organizationId, "cloudflare", settings), updatedAt: new Date(),
         }).where(this.scope(organizationId, providerId));
@@ -303,28 +321,36 @@ export class ProviderService {
     return row;
   }
 
-  private configUpdate(organizationId: string, driver: ProviderDriver, settings: ReturnType<typeof resolveMailProviderSettings>) {
+  private configUpdate(organizationId: string, driver: ProviderDriver, settings: ReturnType<typeof resolveMailProviderSettings> & { receiveOnly: boolean }) {
     return {
-      encryptedConfig: this.encrypt(organizationId, driver, settings.fields),
+      encryptedConfig: this.encrypt(organizationId, driver, settings.fields, settings.receiveOnly),
       capabilities: settings.capabilities, health: "unknown" as const, lastHealthCheckAt: null,
     };
   }
 
-  private encrypt(organizationId: string, driver: ProviderDriver, fields: Record<string, string>) {
-    return { encrypted: encryptSecret(JSON.stringify({ organizationId, driver, fields }), this.options.encryptionKey) };
+  private encrypt(organizationId: string, driver: ProviderDriver, fields: Record<string, string>, receiveOnly: boolean) {
+    return { encrypted: encryptSecret(JSON.stringify({ organizationId, driver, fields, ...(receiveOnly && { receiveOnly }) }), this.options.encryptionKey) };
   }
 
-  private readFields(row: StoredProvider): Record<string, string> {
+  private readFields(row: StoredProvider) {
+    return this.readConfig(row).fields;
+  }
+
+  private readConfig(row: StoredProvider) {
     const stored = encryptedProviderSettings.parse(JSON.parse(decryptSecret(row.encryptedConfig.encrypted, this.options.encryptionKey)));
     if (stored.organizationId !== row.organizationId || stored.driver !== row.driver) {
       throw new Error("Invalid provider configuration binding");
     }
-    return stored.fields;
+    return stored;
   }
 
-  private resolveConnection(row: StoredProvider, input?: Record<string, string>) {
+  private resolveConnection(row: StoredProvider, input?: Record<string, string>, receiveOnly?: boolean) {
     const driver = providerDriverSchema.parse(row.driver);
-    return { driver, settings: resolveMailProviderSettings(driver, this.readFields(row), input) };
+    const stored = this.readConfig(row);
+    const settings = resolveMailProviderSettings(driver, stored.fields, input);
+    const restricted = driver === "cloudflare" && (receiveOnly ?? stored.receiveOnly ?? false);
+    if (restricted) settings.capabilities.send = false;
+    return { driver, settings: { ...settings, receiveOnly: restricted } };
   }
 
   private view(row: StoredProvider, domains: DomainLink[]) {

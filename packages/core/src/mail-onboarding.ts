@@ -1,6 +1,6 @@
 import { domains, providerConnections, type Db } from "@openagentinbox/db";
 import {
-  CloudflareApiError, CloudflareSetupClient, cloudflareWorkerName, createLiveDnsResolver, detectDnsHost, detectMailHost,
+  cloudflareChecks, CloudflareApiError, CloudflareSetupClient, cloudflareWorkerName, createLiveDnsResolver, detectDnsHost, detectMailHost,
   lookupNameservers, matchingCloudflareZone, ResendDomainsClient, ResendWebhooksClient, RESEND_WEBHOOK_EVENTS, sesInboundMxRecord, validateAwsCredentials,
   type AwsCredentials, type AwsSetupClient, type CloudflareZone, type DnsHost, type LiveDnsResolver, type MailHost,
   type ProviderDriver, type ProviderFetch,
@@ -217,10 +217,18 @@ export class MailOnboardingService {
     let accountName: string | undefined;
     try {
       client = new CloudflareSetupClient(apiToken, this.options.fetch);
-      const zones = await client.listZones();
+      const check = await client.checkToken(undefined, domain);
+      if (check.status === "invalid") return { ok: false, problem: "invalidCredentials" };
+      if (domain && check.checks.find(c => c.key === "zones")?.state === "missing") return { ok: false, problem: "zoneNotFound" };
+      const missingPermissions = check.checks.flatMap(({ key, state }) => {
+        const permission = cloudflareChecks[key];
+        return permission && state !== "pass" && (key !== "sending" || roles.send) ? [permission] : [];
+      });
+      if (missingPermissions.length) return { ok: false, problem: "missingPermissions", missingPermissions };
+      const zones = domain ? await client.listZones() : [];
       zone = domain ? matchingCloudflareZone(zones, domain) : undefined;
       if (domain && !zone) return { ok: false, problem: "zoneNotFound" };
-      const zoneAccount = zone?.accountId;
+      const zoneAccount = check.accountId;
       const accounts = await client.listAccounts().catch((error: unknown) => {
         if (zoneAccount) return []; // The zone still identifies the account for a zone-scoped token.
         throw error;
@@ -245,7 +253,7 @@ export class MailOnboardingService {
       }
     }
     const name = accountName ? `Cloudflare · ${accountName}` : "Cloudflare";
-    let saved = await this.saveConnection(actor, organizationId, "cloudflare", name, { apiToken, accountId }, { accountId });
+    let saved = await this.saveConnection(actor, organizationId, "cloudflare", name, { apiToken, accountId }, { accountId }, true, !roles.send);
     if (!roles.receive) return completed(saved, []);
     try {
       const result = await this.providerSetup.cloudflareConnect(actor, organizationId, { connectionId: saved.connection.id });
@@ -308,13 +316,13 @@ export class MailOnboardingService {
 
   private async saveConnection(
     actor: ActorContext, organizationId: string, driver: ProviderDriver, baseName: string,
-    fields: Record<string, string>, match: Record<string, string | undefined>, enabled = true,
+    fields: Record<string, string>, match: Record<string, string | undefined>, enabled = true, receiveOnly?: boolean,
   ): Promise<SavedConnection> {
     for (;;) {
       const rows = await this.connectionRows(organizationId);
       const existing = await this.findConnection(organizationId, driver, match, rows);
       if (existing) {
-        const updated = await this.providers.update(actor, organizationId, existing.id, { fields, ...(enabled && { enabled }) });
+        const updated = await this.providers.update(actor, organizationId, existing.id, { fields, ...(enabled && { enabled }) }, receiveOnly);
         return { connection: publicConnection(updated), reused: true };
       }
       const names = new Set(rows.map(({ name }) => name));
@@ -324,7 +332,7 @@ export class MailOnboardingService {
         name = baseName.slice(0, 120 - suffix.length) + suffix;
       }
       try {
-        const created = await this.providers.create(actor, organizationId, { name, driver, fields, enabled });
+        const created = await this.providers.create(actor, organizationId, { name, driver, fields, enabled }, receiveOnly);
         return { connection: publicConnection(created), reused: false };
       } catch (error) {
         if (!(error instanceof ConflictError)) throw error;

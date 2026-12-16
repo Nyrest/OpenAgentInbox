@@ -39,13 +39,29 @@ export const es: TranslationCatalog = {
       action: "Conectar",
       connected: "Conectado",
       connecting: "Conectando y configurando {{provider}}…",
-      cloudflareInstructions: "Crea un token API con los permisos de abajo. Añade manualmente en el formulario de Cloudflare los que aparecen marcados.",
+      cloudflareInstructions: "El enlace rellena los permisos necesarios. Elige la cuenta y las zonas que puede usar el token y luego créalo.",
       resendInstructions: "Crea una clave API con acceso completo (Full access).",
       openResendKeys: "Abrir claves de Resend",
       sesInstructions: "Crea una clave de acceso para un usuario de IAM con la política de abajo.",
       pasteToken: "Pega tu token API",
       pasteKey: "Pega tu clave API",
-      addManually: "Añadir manualmente",
+      permissionsIncluded: "Permisos incluidos",
+      checks: {
+        token: "El token está activo",
+        zones: "Puede ver tus dominios",
+        dns: "Puede leer los registros DNS",
+        zoneSettings: "Puede leer los ajustes de Email Routing",
+        routingRules: "Puede leer las reglas de Email Routing",
+        workers: "Puede acceder a Workers",
+        sending: "Puede usar Email Sending"
+      },
+      addPermission: "Añade {{permission}} a este token",
+      sendingUnavailable: "Email Sending aún no está disponible en esta cuenta de Cloudflare.",
+      invalidToken: "Este token no está activo. Crea uno nuevo con el enlace de arriba.",
+      incompleteToken: "Edita el token en Cloudflare para añadir los permisos que faltan y vuelve a comprobar.",
+      openTokens: "Abrir tokens API",
+      checkAgain: "Comprobar de nuevo",
+      receiveOnly: "Continuar solo con recepción",
       moreOptions: "Más opciones",
       optionalSessionToken: "Token de sesión (opcional)",
       invalidCredentials: "Esta clave no funcionó. Comprueba que la copiaste completa.",
@@ -63,7 +79,7 @@ export const es: TranslationCatalog = {
         zoneSettings: "Zone · Zone Settings: Edit",
         dns: "Zone · DNS: Edit",
         emailRoutingRules: "Zone · Email Routing Rules: Edit",
-        emailSending: "Zone · Email Sending: Edit"
+        emailSending: "Email Sending: Edit"
       }
     },
     dns: {

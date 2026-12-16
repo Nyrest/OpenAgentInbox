@@ -4,7 +4,7 @@ import { createI18n } from '@openagentinbox/i18n'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nextProvider } from 'react-i18next'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { ConnectAccountFeedback, createReceiveChallenge, MailPlanStep, SetupModeChoice } from './mail-onboarding'
+import { CloudflareChecklist, ConnectAccountFeedback, createReceiveChallenge, MailPlanStep, SetupModeChoice } from './mail-onboarding'
 
 test('mail onboarding plan recommends a subdomain for existing mail and disables Cloudflare on other DNS hosts', () => {
   const i18n = createI18n('en')
@@ -85,4 +85,22 @@ test('generates a fresh exact subject for the inbound delivery check', () => {
   expect(token).toMatch(/^[A-Z2-7]{10}$/)
   expect(subject).toBe('OpenAgentInbox delivery test ' + token)
   expect(createReceiveChallenge().token).not.toBe(token)
+})
+
+test('Cloudflare checklist distinguishes missing access, unavailable sending and invalid tokens', () => {
+  const i18n = createI18n('en')
+  const render = (status: 'invalid' | 'incomplete') => renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <CloudflareChecklist result={{ status, checks: [
+        { key: 'dns', state: 'missing' }, { key: 'sending', state: 'unavailable' },
+      ] }} retry={() => {}} />
+    </I18nextProvider>,
+  )
+  const markup = render('incomplete')
+  expect(markup).toContain('Add Zone · DNS: Edit to this token')
+  expect(markup).toContain('available on this Cloudflare account yet')
+  expect(markup).toContain('https://dash.cloudflare.com/profile/api-tokens')
+  expect(markup).toContain('Check again')
+  expect(render('invalid')).not.toContain('Can read DNS records')
+  expect(render('invalid')).toContain('Create a new one with the link above')
 })

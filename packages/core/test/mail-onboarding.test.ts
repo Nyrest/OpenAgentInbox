@@ -27,7 +27,7 @@ const incomingDomains = new Map<string, unknown>();
 const hooks = new Map<string, { id: string; events: string[]; endpoint: string }>();
 const vendorCalls: string[] = [];
 const awsCalls: string[] = [];
-let problem: "cfPermission" | "resendWebhook" | "awsCredentials" | "awsPermission" | "awsProvisioning" | undefined;
+let problem: "cfSending" | "cfPermission" | "resendWebhook" | "awsCredentials" | "awsPermission" | "awsProvisioning" | undefined;
 
 const dns: LiveDnsResolver = {
   async resolveNs(name) { return ns.get(name) ?? []; },
@@ -69,6 +69,9 @@ async function fakeFetch(input: string | URL, init?: RequestInit): Promise<Respo
     const cloudflare = (result: unknown) => Response.json({ success: true, result });
     const forbidden = () => Response.json({ success: false, errors: [{ code: 10000, message: "Permission denied" }] }, { status: 403 });
     if (!auth?.startsWith(`Bearer ${cloudflareToken}`)) return forbidden();
+    if (path === "/user/tokens/verify") return cloudflare({ status: "active" });
+    if (path === "/accounts/account-1/workers/scripts") return cloudflare([]);
+    if (path === "/accounts/account-1/email/sending/limits") return problem === "cfSending" ? forbidden() : cloudflare({});
     if (path === "/zones") return cloudflare([{ id: "zone-1", name: "example.com", account: { id: "account-1" } }]);
     if (path === "/accounts") return cloudflare([{ id: "account-1", name: "Example Cloud" }, { id: "account-2", name: "Second" }]);
     if (path === "/zones/zone-1/email/routing") return cloudflare({ enabled: false });
@@ -122,7 +125,7 @@ beforeAll(async () => {
   const authz = new AuthzService(db, {
     async verifySession() { return null; }, async verifyApiKey() { return null; }, async verifyOAuthToken() { return null; },
   });
-  providers = new ProviderService(db, authz, { encryptionKey,
+  providers = new ProviderService(db, authz, { encryptionKey, cloudflareFetch: fakeFetch,
     createOutbound: (driver, fields) => createOutboundProvider(driver, fields, { fetch: fakeFetch }),
   });
   const domains = new DomainService(db, authz, { dns });
@@ -349,4 +352,43 @@ test("distinguishes SES inspection errors from retryable provisioning errors", a
   expect(repair.steps).toEqual([{
     id: "events", status: "failed", message: `Failed to call vendor using ${" ".repeat(260)}[redacted]`,
   }]);
+});
+
+test("Cloudflare send-only health ignores zone access and checks only token and sending", async () => {
+  const org = await createOrg();
+  const { id } = await providers.create(actor, org, { driver: "cloudflare", name: "Send only",
+    fields: { apiToken: cloudflareToken, accountId: "account-1" } });
+  const tested = await providers.testConnection(actor, org, {}, id);
+  expect(vendorCalls).toEqual(["GET /user/tokens/verify", "GET /accounts/account-1/email/sending/limits"]);
+  expect(tested).toEqual({ status: "passed", cloudflare: { status: "ready", accountId: "account-1", checks: [
+    { key: "token", state: "pass" },
+    { key: "zones", state: "skipped" },
+    { key: "dns", state: "skipped" },
+    { key: "zoneSettings", state: "skipped" },
+    { key: "routingRules", state: "skipped" },
+    { key: "workers", state: "skipped" },
+    { key: "sending", state: "pass" },
+  ] } });
+  expect((await providers.get(actor, org, id)).health).toBe("healthy");
+  problem = "cfSending";
+  expect(await providers.testConnection(actor, org, {}, id)).toMatchObject({ status: "failed", failed: ["send"] });
+  expect((await providers.get(actor, org, id)).health).toBe("unhealthy");
+});
+
+test("Cloudflare receiving only survives Worker setup and settings updates", async () => {
+  const org = await createOrg();
+  problem = "cfSending";
+  const linked = await service.connectAccount(actor, org, { driver: "cloudflare", apiToken: cloudflareToken,
+    domain: "example.com", roles: { receive: true, send: false } });
+  expect(linked).toMatchObject({ ok: true, connection: { capabilities: { receive: true, send: false } } });
+  if (!linked.ok) throw new Error("Expected connection");
+  const id = linked.connection.id;
+  const tested = await providers.testConnection(actor, org, {}, id);
+  expect(tested.status).toBe("passed");
+  expect(tested.cloudflare?.status).toBe("ready");
+  expect(tested.cloudflare?.checks).toContainEqual({ key: "sending", state: "skipped" });
+  expect(JSON.stringify(tested)).not.toContain(cloudflareToken);
+  await providers.update(actor, org, id, { fields: { transport: "rest" } });
+  expect((await providers.readConnectionSettings(org, id)).capabilities.send).toBe(false);
+  await expect(providers.getRuntimeConnection(org, id, "send")).rejects.toThrow();
 });

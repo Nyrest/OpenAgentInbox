@@ -52,12 +52,13 @@ test("provider discovery keeps Resend inbound MIME support and lists Cloudflare 
   expect(zones.at(-1)?.id).toBe("501");
 });
 
-test("token template link pre-fills only documented Cloudflare permission keys", () => {
+test("token template link pre-fills all Cloudflare permission keys", () => {
   const url = new URL(cloudflareTokenTemplateUrl());
   expect(url.origin + url.pathname).toBe("https://dash.cloudflare.com/profile/api-tokens");
   expect(JSON.parse(url.searchParams.get("permissionGroupKeys")!)).toEqual([
     { key: "workers_scripts", type: "edit" }, { key: "zone", type: "read" },
     { key: "zone_settings", type: "edit" }, { key: "dns", type: "edit" },
+    { key: "email_sending", type: "edit" }, { key: "email_routing_rule", type: "edit" },
   ]);
   expect(url.searchParams.get("accountId")).toBe("*");
   expect(url.searchParams.get("zoneId")).toBe("all");
@@ -447,4 +448,45 @@ test("Resend capabilities PATCH preserves omitted roles and reads the resulting 
     records: [{ type: "MX", name: "example.com", value: "inbound.example.net", priority: 10 }],
   });
   expect(calls).toEqual(["PATCH", "GET"]);
+});
+
+const checkRoutes = {
+  "GET /user/tokens/verify": () => ok({ status: "active" }),
+  "GET /zones": () => ok([{ ...zone, account: { id: zone.accountId } }]),
+  "GET /zones/zone1/dns_records?per_page=1": () => ok([]),
+  "GET /zones/zone1/email/routing": () => ok({}),
+  "GET /zones/zone1/email/routing/rules/catch_all": () => ok({}),
+  "GET /accounts/acct1/workers/scripts": () => ok([]),
+  "GET /accounts/acct1/email/sending/limits": () => ok({}),
+};
+const denied = (code: number, status = 403) => ({ status, body: { success: false, errors: [{ code }] } });
+test("Cloudflare token checks pass with read-only requests in order", async () => {
+  const { calls, fetcher } = cloudflareFake(checkRoutes);
+  const result = await new CloudflareSetupClient(token, fetcher).checkToken(undefined, "mail.example.com");
+  expect(result.status).toBe("ready");
+  expect(result.accountId).toBe("acct1");
+  expect(calls.map(c => c.method + " " + c.path.replace("?status=active&per_page=50&page=1", ""))).toEqual(Object.keys(checkRoutes));
+  expect(JSON.stringify(result)).not.toContain(token);
+});
+for (const [key, path, response, state] of [
+  ["sending", "/accounts/acct1/email/sending/limits", denied(10105), "unavailable"],
+  ["sending", "/accounts/acct1/email/sending/limits", denied(10102, 400), "missing"],
+  ["dns", "/zones/zone1/dns_records?per_page=1", denied(10000), "missing"],
+  ["token", "/user/tokens/verify", ok({ status: "disabled" }), "missing"],
+  ["zones", "/zones", ok([]), "missing"],
+] as const) test(`Cloudflare token check: ${key} ${state}`, async () => {
+  const { fetcher, calls } = cloudflareFake({ ...checkRoutes, ["GET " + path]: () => response });
+  const result = await new CloudflareSetupClient(token, fetcher).checkToken();
+  expect(result.status).toBe(key === "token" ? "invalid" : "incomplete");
+  expect(result.checks).toContainEqual({ key, state });
+  expect(result.checks.filter(c => c.state !== "skipped")).toHaveLength(calls.length);
+});
+test("Cloudflare token check propagates 5xx even with a permission code", async () => {
+  const { fetcher } = cloudflareFake({ ...checkRoutes, "GET /zones": () => denied(10000, 503) });
+  await expect(new CloudflareSetupClient(token, fetcher).checkToken()).rejects.toMatchObject({ status: 503 });
+});
+test("Cloudflare account token retries verification on token type error", async () => {
+  const { fetcher } = cloudflareFake({ ...checkRoutes, "GET /user/tokens/verify": () => denied(10103, 401),
+    "GET /accounts/acct1/tokens/verify": () => ok({ status: "active" }) });
+  expect((await new CloudflareSetupClient(token, fetcher).checkToken("acct1")).status).toBe("ready");
 });

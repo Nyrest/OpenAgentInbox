@@ -1,9 +1,9 @@
 import type { ConnectMailAccountInput, ConnectMailAccountResult, MailDomainDetection } from '@openagentinbox/core'
-import type { CloudflarePermissionId, sesReceivingRegions } from '@openagentinbox/providers'
+import type { CloudflarePermissionId, CloudflareTokenResult, sesReceivingRegions } from '@openagentinbox/providers'
 import type { MailProviderDriver } from '@openagentinbox/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { CheckCircle2, ExternalLink, Globe, Loader2, XCircle } from 'lucide-react'
+import { CheckCircle2, ExternalLink, Globe, Loader2, Minus, XCircle } from 'lucide-react'
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ProviderBrandIcon } from '@/components/brand-icons'
@@ -29,7 +29,7 @@ import { createInbox, listInboxes } from '@/server/inboxes.functions'
 import { inboxesOptions, providersOptions } from '@/lib/queries/mail'
 import { ProviderCreateForm } from '@/components/provider-create-form'
 import { ProviderGuidePanel } from '@/components/provider-guide-panel'
-import { connectMailAccount, detectMailDomain, getDeliveryTestStatus, startDeliveryTest, startMailDomain } from '@/server/onboarding.functions'
+import { checkCloudflareToken, connectMailAccount, detectMailDomain, getDeliveryTestStatus, startDeliveryTest, startMailDomain } from '@/server/onboarding.functions'
 
 const drivers = ['cloudflare', 'resend', 'ses'] as const
 const stepLabels = ['domain', 'plan', 'connect', 'dns', 'test'] as const
@@ -529,6 +529,55 @@ export function ConnectAccountFeedback({ result, domain }: { result: ConnectionP
   }
 }
 
+const checkPermissions = {
+  token: null, zones: 'zone', dns: 'dns', zoneSettings: 'zoneSettings',
+  routingRules: 'emailRoutingRules', workers: 'workersScripts', sending: 'emailSending',
+} as const satisfies typeof import('@openagentinbox/providers').cloudflareChecks
+
+export function CloudflareChecklist({ result, retry }: { result?: CloudflareTokenResult; retry: () => void }) {
+  const { t } = useTranslation()
+  if (result?.status === 'invalid') return <InlineConnectError>{t('onboarding.connect.invalidToken')}</InlineConnectError>
+  const checks = result?.checks ?? (Object.keys(checkPermissions) as (keyof typeof checkPermissions)[]).map(key => ({ key, state: undefined }))
+  return <div className="space-y-2 text-sm" aria-live="polite">
+    {checks.map(({ key, state }) => {
+      const permission = checkPermissions[key]
+      const Icon = !state ? Loader2 : state === 'pass' ? CheckCircle2 : state === 'missing' ? XCircle : Minus
+      return <div key={key} className={cn('flex items-start gap-2', state === 'missing' && 'text-destructive',
+        state === 'unavailable' && 'text-warning-soft-foreground', (!state || state === 'skipped') && 'text-muted-foreground')}>
+        <Icon className={cn('mt-0.5 size-4 shrink-0', state === 'pass' && 'text-success', !state && 'animate-spin')} />
+        <div>
+          {t(`onboarding.connect.checks.${key}`)}
+          {permission && state === 'missing' && <p className="text-xs">{t('onboarding.connect.addPermission', { permission: t(permissionKeys[permission]) })}</p>}
+          {state === 'unavailable' && <p className="text-xs">{t('onboarding.connect.sendingUnavailable')}</p>}
+        </div>
+      </div>
+    })}
+    {result?.status === 'incomplete' && result.checks.some(c => c.state === 'missing') && <Alert variant="warning">
+      <AlertDescription>
+        <p>{t('onboarding.connect.incompleteToken')}</p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Button asChild variant="outline" size="sm"><a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noreferrer">
+            {t('onboarding.connect.openTokens')}<ExternalLink className="size-3.5" />
+          </a></Button>
+          <Button type="button" size="sm" variant="outline" onClick={retry}>{t('onboarding.connect.checkAgain')}</Button>
+        </div>
+      </AlertDescription>
+    </Alert>}
+  </div>
+}
+
+export function ReceivingOnlyButton({ roles, check, disabled, onClick }: {
+  roles: ConnectionRoles
+  check?: CloudflareTokenResult
+  disabled: boolean
+  onClick: () => void
+}) {
+  const { t } = useTranslation()
+  if (!roles.receive || check?.status !== 'incomplete' || !check.checks.every(({ key, state }) =>
+    key === 'sending' ? state === 'missing' || state === 'unavailable' : state === 'pass')) return null
+  return <Button size="sm" variant="secondary" disabled={disabled} onClick={onClick}>{t('onboarding.connect.receiveOnly')}</Button>
+}
+
 export function ConnectAccountCard({
   organizationId, driver, domain, roles, onConnected,
 }: {
@@ -567,6 +616,24 @@ export function ConnectAccountCard({
     }
   }, [accessKeyId, domain, driver, key, region, roleReceive, roleSend, secretAccessKey, sessionToken])
 
+  const [attempt, setAttempt] = useState(0)
+  const [checked, setChecked] = useState<{
+    input: ConnectMailAccountInput; organizationId: string; attempt: number; result?: CloudflareTokenResult
+  }>()
+  const validToken = input?.driver === 'cloudflare' && /^[\x21-\x7e]{20,512}$/.test(input.apiToken)
+  useEffect(() => {
+    if (!validToken || input?.driver !== 'cloudflare') return
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      const result = await checkCloudflareToken({ data: { organizationId, apiToken: input.apiToken, domain: input.domain } }).catch(() => undefined)
+      if (!cancelled) setChecked({ input, organizationId, attempt, result })
+    }, 500)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [input, organizationId, attempt, validToken])
+  const current = checked && checked.input === input && checked.organizationId === organizationId && checked.attempt === attempt ? checked : undefined
+  const check = current?.result
+  const recheck = () => setAttempt(value => value + 1)
+
   const connect = useMutation({
     gcTime: 0,
     mutationFn: (details: ConnectMailAccountInput) => connectMailAccount({ data: { organizationId, input: details } }),
@@ -594,7 +661,7 @@ export function ConnectAccountCard({
 
   useEffect(() => {
     if (!input || lastAttempt.current === input || connect.isPending) return
-    if (input.driver === 'cloudflare' && input.apiToken.length < 20) return
+    if (input.driver === 'cloudflare') return
     if (input.driver === 'resend' && (!input.apiKey.startsWith('re_') || input.apiKey.length <= 3)) return
     const timer = setTimeout(() => submit(input), 500)
     return () => clearTimeout(timer)
@@ -605,7 +672,7 @@ export function ConnectAccountCard({
   const partial = result?.ok && (
     failedSteps
     || (roles.receive && !result.connection.capabilities.receive)
-    || (roles.send && !result.connection.capabilities.send)
+    || (lastAttempt.current?.roles.send && !result.connection.capabilities.send)
   )
   const connected = result?.ok && !partial
   const publicAddressProblem = result?.ok === false && result.problem === 'publicAddress'
@@ -617,7 +684,7 @@ export function ConnectAccountCard({
   const env = environment.data
   const publicProblem = env?.publicOriginProblem
   const policy = env?.sesPolicy
-  const checklist = ['dns', 'zoneSettings', 'emailRoutingRules', 'workersScripts', ...(roles.send ? ['emailSending'] as const : [])] as const
+  const checklist = Object.values(checkPermissions).filter(permission => permission !== null)
   const retry = failedSteps || (result?.ok === false && result.problem === 'vendor') || connect.isError
   const hasCredential = driver === 'ses' ? Boolean(accessKeyId.trim() || secretAccessKey.trim() || sessionToken.trim()) : Boolean(input)
   const unavailable = !env && (driver === 'cloudflare' || driver === 'ses')
@@ -647,13 +714,11 @@ export function ConnectAccountCard({
                     {t('providerSetup.cloudflare.createTokenButton')}<ExternalLink className="size-3.5" />
                   </a>
                 </Button>}
+                <h4 className="font-medium">{t('onboarding.connect.permissionsIncluded')}</h4>
                 <ul className="list-disc space-y-1 pl-4">
                   {checklist.map((permission) => (
                     <li key={permission} className="font-mono text-xs">
                       {t(permissionKeys[permission])}
-                      {(permission === 'emailRoutingRules' || permission === 'emailSending') && (
-                        <Badge variant="outline" className="ml-2 font-sans">{t('onboarding.connect.addManually')}</Badge>
-                      )}
                     </li>
                   ))}
                 </ul>
@@ -728,6 +793,9 @@ export function ConnectAccountCard({
                   value={key} onChange={(event) => edit(setKey, event.target.value)} disabled={connect.isPending} />
               </>
             )}
+            {validToken && (current && !check
+              ? <InlineConnectError>{t('onboarding.connect.vendorError')} <Button size="sm" variant="outline" onClick={recheck}>{t('onboarding.connect.checkAgain')}</Button></InlineConnectError>
+              : <CloudflareChecklist result={check} retry={recheck} />)}
             {result?.ok === false && <ConnectAccountFeedback result={result} domain={domain} />}
             {connect.isError && <InlineConnectError>{t('onboarding.connect.vendorError')}</InlineConnectError>}
           </NumberedStep>
@@ -755,8 +823,10 @@ export function ConnectAccountCard({
       )}
       {publicAddressProblem && !env && <FlowError>{t('providerSetup.publicAddress.title')}</FlowError>}
       {!connected && hasCredential && (
-        <div className="flex justify-end">
-          <Button size="sm" variant="outline" disabled={!input || connect.isPending} onClick={() => submit(input)}>
+        <div className="flex flex-wrap justify-end gap-2">
+          {input?.driver === 'cloudflare' && <ReceivingOnlyButton roles={roles} check={check} disabled={connect.isPending}
+            onClick={() => submit({ ...input, roles: { receive: true, send: false } })} />}
+          <Button size="sm" variant="outline" disabled={!input || connect.isPending || (driver === 'cloudflare' && check?.status !== 'ready')} onClick={() => submit(input)}>
             {retry ? t('common.retry') : t('onboarding.connect.action')}
           </Button>
         </div>
