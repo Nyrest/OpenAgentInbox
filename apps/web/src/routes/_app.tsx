@@ -1,5 +1,5 @@
-import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute, Link, Outlet, redirect, useRouterState } from '@tanstack/react-router'
+import { useQuery, useSuspenseQuery, useQueryClient } from '@tanstack/react-query'
+import { createFileRoute, Link, Outlet, useHydrated, useRouter, useRouterState } from '@tanstack/react-router'
 import {
   BarChart3,
   Building2,
@@ -12,6 +12,7 @@ import {
   Menu,
   PenSquare,
   Plug,
+  Shield,
   Plus,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
@@ -45,36 +46,29 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { authClient } from '@/lib/auth-client'
 import { systemSettingsQuery } from '@/lib/system-settings'
 import { cn } from '@/lib/utils'
-import { WorkspaceContext, type WorkspaceSummary } from '@/lib/workspace'
-import { getCurrentOrganizations, getCurrentSession } from '@/server/auth.functions'
+import { WorkspaceContext } from '@/lib/workspace'
+import { canManage, isAdmin, organizationsQuery, rememberWorkspace, requireSession, sessionQueryOptions } from '@/lib/queries/session'
+import { inboxesOptions } from '@/lib/queries/mail'
 import { createOrganization } from '@/server/org.functions'
-import { getSystemSettings } from '@/server/system-settings.functions'
 
 export const Route = createFileRoute('/_app')({
-  beforeLoad: async () => {
-    const session = await getCurrentSession()
-    if (!session) throw redirect({ to: '/login' })
-    return { session }
-  },
-  loader: async ({ context }) => {
-    const [organizations, systemSettings] = await Promise.all([getCurrentOrganizations(), getSystemSettings()])
-    return { session: context.session, organizations, systemSettings }
+  beforeLoad: async ({ context }) => ({ session: await requireSession(context.queryClient) }),
+  loader: async ({ context: { queryClient } }) => {
+    await Promise.all([
+      queryClient.ensureQueryData(organizationsQuery),
+      queryClient.ensureQueryData(systemSettingsQuery),
+    ])
   },
   component: AuthenticatedApp,
 })
 
 function AuthenticatedApp() {
-  const { session } = Route.useLoaderData()
-  return <AccountApp key={session.user.id} />
-}
-
-function AccountApp() {
-  const [queryClient] = useState(() => new QueryClient())
-  return <QueryClientProvider client={queryClient}><AppShell /></QueryClientProvider>
+  const { session } = Route.useRouteContext()
+  return <AppShell key={session.user.id} />
 }
 
 type NavItem = {
-  to: '/' | '/inboxes' | '/providers' | '/domains' | '/metrics' | '/developer'
+  to: '/' | '/inboxes' | '/providers' | '/domains' | '/metrics' | '/developer' | '/workspace' | '/admin'
   key:
     | 'nav.dashboard'
     | 'nav.inboxes'
@@ -82,13 +76,15 @@ type NavItem = {
     | 'nav.domains'
     | 'nav.metrics'
     | 'nav.developer'
+    | 'nav.workspaceSettings'
+    | 'nav.administration'
   icon: typeof LayoutDashboard
   exact: boolean
   extraPrefixes?: readonly string[]
 }
 
 const NAV_GROUPS: readonly {
-  groupKey: 'nav.groups.mail' | 'nav.groups.infrastructure' | 'nav.groups.platform'
+  groupKey: 'nav.groups.mail' | 'nav.groups.infrastructure' | 'nav.groups.platform' | 'nav.settings'
   items: readonly NavItem[]
 }[] = [
   {
@@ -112,6 +108,13 @@ const NAV_GROUPS: readonly {
       { to: '/developer', key: 'nav.developer', icon: KeyRound, exact: false },
     ],
   },
+  {
+    groupKey: 'nav.settings',
+    items: [
+      { to: '/workspace', key: 'nav.workspaceSettings', icon: Building2, exact: false },
+      { to: '/admin', key: 'nav.administration', icon: Shield, exact: false },
+    ],
+  },
 ]
 
 function AppShell() {
@@ -119,11 +122,13 @@ function AppShell() {
   const { notify } = useToast()
   const queryClient = useQueryClient()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  const { session, organizations: initialOrgs, systemSettings } = Route.useLoaderData()
-  const { data: { enhancedAvatar } } = useQuery({ ...systemSettingsQuery, initialData: systemSettings, refetchInterval: 30_000 })
-
-  const [organizations, setOrganizations] = useState<WorkspaceSummary[]>(initialOrgs)
-  const [organizationId, setOrganizationIdState] = useState<string | null>(() => initialOrgs[0]?.id ?? null)
+  const router = useRouter()
+  const { session } = Route.useRouteContext()
+  const { data: { enhancedAvatar } } = useSuspenseQuery(systemSettingsQuery)
+  const { data: organizations } = useSuspenseQuery(organizationsQuery)
+  const [organizationId, setOrganizationIdState] = useState<string | null>(() =>
+    queryClient.getQueryData(sessionQueryOptions.queryKey)?.organizationId ?? organizations[0]?.id ?? null,
+  )
   const [mobileOpen, setMobileOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [createOrgOpen, setCreateOrgOpen] = useState(false)
@@ -156,28 +161,46 @@ function AppShell() {
     if (typeof window === 'undefined' || organizations.length === 0) return
     const saved = window.localStorage.getItem('oai_org_id')
     if (saved && organizations.some((o) => o.id === saved)) {
-      setOrganizationIdState(saved)
+      if (saved !== organizationId) {
+        rememberWorkspace(saved)
+        setOrganizationIdState(saved)
+        void router.invalidate()
+      }
     } else if (!organizationId || !organizations.some((o) => o.id === organizationId)) {
       setOrganizationIdState(organizations[0]!.id)
     }
-  }, [organizations, organizationId])
+  }, [organizations, organizationId, router])
 
   const setOrganizationId = useCallback((id: string) => {
     setOrganizationIdState(id)
-    if (typeof window !== 'undefined') window.localStorage.setItem('oai_org_id', id)
-  }, [])
+    rememberWorkspace(id)
+    void router.invalidate()
+  }, [router])
 
   const refreshOrganizations = useCallback(async () => {
-    const next = await getCurrentOrganizations()
-    setOrganizations(next)
-  }, [])
+    await queryClient.invalidateQueries({ queryKey: organizationsQuery.queryKey })
+  }, [queryClient])
 
   const activeOrganization = useMemo(
     () => organizations.find((o) => o.id === organizationId) ?? organizations[0] ?? null,
     [organizations, organizationId],
   )
 
-  const isPlatformAdmin = Boolean(session.user.role?.split(',').includes('admin'))
+  const isPlatformAdmin = isAdmin(session.user.role)
+  const manager = canManage(activeOrganization)
+  const groups = NAV_GROUPS.map(group => ({
+    ...group,
+    items: group.items.filter(({ to }) => {
+      if (to === '/providers' || to === '/domains') return manager
+      if (to === '/workspace') return Boolean(activeOrganization)
+      if (to === '/admin') return isPlatformAdmin
+      return true
+    }),
+  })).filter(group => group.items.length > 0)
+
+  const { data: inboxes } = useQuery(inboxesOptions(activeOrganization?.id ?? null))
+  const hydrated = useHydrated()
+  const canCompose = hydrated && inboxes?.some(inbox => inbox.active)
 
   async function handleCreateOrg(event: FormEvent) {
     event.preventDefault()
@@ -312,7 +335,19 @@ function AppShell() {
             </DropdownMenuContent>
           </DropdownMenu>
 
-          {compact ? (
+          {activeOrganization?.role === 'viewer' ? null : !canCompose ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span tabIndex={0} className="block" aria-label={t('dashboard.composeEmail')}>
+                  <Button disabled size={compact ? 'icon' : 'sm'} className="w-full h-9 rounded-xl">
+                    <PenSquare className="size-4" />
+                    {!compact && t('dashboard.composeEmail')}
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>{t('inboxes.composeRequiresInbox')}</TooltipContent>
+            </Tooltip>
+          ) : compact ? (
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button size="icon" className="size-10 rounded-xl" asChild>
@@ -343,7 +378,7 @@ function AppShell() {
           className={cn('flex-1 overflow-y-auto py-1', compact ? 'px-2 space-y-2' : 'px-3 space-y-4')}
           aria-label={t('nav.menu')}
         >
-          {NAV_GROUPS.map((group, gIdx) => (
+          {groups.map((group, gIdx) => (
             <div key={group.groupKey} className="space-y-1">
               {compact ? (
                 gIdx > 0 && <div className="mx-2 my-1.5 h-px bg-sidebar-border" />
@@ -367,15 +402,15 @@ function AppShell() {
                 <TooltipTrigger asChild>
                   <Link
                     to="/settings"
-                    search={{ tab: 'preferences' }}
+                    title={t('settings.title')}
                     onClick={() => setMobileOpen(false)}
-                    aria-label={session.user.name}
+                    aria-label={t('settings.title')}
                     className="rounded-full p-0.5 transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                   >
                     <EmailAvatar email={session.user.email} text={session.user.name || session.user.email} size="sm" />
                   </Link>
                 </TooltipTrigger>
-                <TooltipContent side="right">{session.user.name}</TooltipContent>
+                <TooltipContent side="right">{t('settings.title')}</TooltipContent>
               </Tooltip>
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -396,7 +431,8 @@ function AppShell() {
             <div className="flex items-center justify-between gap-1.5 rounded-xl px-1 py-0.5">
               <Link
                 to="/settings"
-                search={{ tab: 'preferences' }}
+                aria-label={t('settings.title')}
+                title={t('settings.title')}
                 onClick={() => setMobileOpen(false)}
                 className="flex items-center gap-2.5 min-w-0 flex-1 rounded-xl px-1.5 py-1.5 transition-colors hover:bg-muted/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
               >
@@ -506,7 +542,7 @@ function AppShell() {
           </header>
 
           <main className="flex-1 min-w-0">
-            <Outlet />
+            <Outlet key={activeOrganization?.id} />
           </main>
         </div>
       </div>

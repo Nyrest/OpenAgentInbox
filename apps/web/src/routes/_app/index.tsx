@@ -1,16 +1,13 @@
 import { formatDate, formatNumber, formatTime } from '@openagentinbox/i18n'
 import { useQuery } from '@tanstack/react-query'
-import { createFileRoute, Link } from '@tanstack/react-router'
+import { createFileRoute, Link, useHydrated } from '@tanstack/react-router'
 import {
   AlertTriangle,
   ArrowRight,
-  BookOpen,
   CheckCircle2,
-  Circle,
   Clock,
   Globe,
   Inbox,
-  KeyRound,
   LayoutDashboard,
   Mail,
   PenSquare,
@@ -37,14 +34,32 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { usePreferences } from '@/lib/preferences'
 import { useWorkspace } from '@/lib/workspace'
-import { listApiKeys } from '@/server/api-keys.functions'
-import { listDomains } from '@/server/domains.functions'
-import { listInboxes } from '@/server/inboxes.functions'
-import { listMessages } from '@/server/messages.functions'
-import { getMailMetrics, getWorkerStatus } from '@/server/metrics.functions'
-import { listProviderConnections } from '@/server/providers.functions'
+import { InboxEmptyState } from '@/components/inbox-empty-state'
+import { MetricsPending } from '@/components/page-pending'
+import { activeMcpSubscriptionOptions, apiKeysOptions, grantsOptions } from '@/lib/queries/developer'
+import { verifiedDomainsOptions, inboxesOptions, providersOptions } from '@/lib/queries/mail'
+import { overviewOptions, recentMessagesOptions, workerOptions } from '@/lib/queries/overview'
+import { canManage, currentWorkspace, isAdmin } from '@/lib/queries/session'
+import { hasAgentCredential, workspaceSteps } from '@/lib/workspace-setup'
 
 export const Route = createFileRoute('/_app/')({
+  loader: async ({ context: { session, queryClient } }) => {
+    if (isAdmin(session.user.role)) void queryClient.prefetchQuery(workerOptions)
+    const org = await currentWorkspace(queryClient)
+    if (!org) return
+    void queryClient.prefetchQuery(recentMessagesOptions(org.id))
+    if (canManage(org)) {
+      void queryClient.prefetchQuery(providersOptions(org.id))
+      void queryClient.prefetchQuery(verifiedDomainsOptions(org.id))
+      void queryClient.prefetchQuery(apiKeysOptions(org.id))
+      void queryClient.prefetchQuery(grantsOptions)
+    }
+    await Promise.all([
+      queryClient.ensureQueryData(overviewOptions(org.id)),
+      queryClient.ensureQueryData(inboxesOptions(org.id)),
+    ])
+  },
+  pendingComponent: MetricsPending,
   component: DashboardPage,
 })
 
@@ -52,56 +67,26 @@ function DashboardPage() {
   const { t } = useTranslation()
   const { locale, timezone } = usePreferences()
   const { organizationId, activeOrganization, isPlatformAdmin, openCreateWorkspace } = useWorkspace()
-  const canManageKeys = activeOrganization?.role === 'owner' || activeOrganization?.role === 'admin'
-
-  const workerQuery = useQuery({
-    queryKey: ['worker-status'],
-    queryFn: () => getWorkerStatus(),
-    enabled: isPlatformAdmin,
-    refetchInterval: 30_000,
-  })
-  const workerMissing = isPlatformAdmin && workerQuery.data === 'missing'
-
-  const metricsQuery = useQuery({
-    queryKey: ['metrics', organizationId, '7d'],
-    enabled: Boolean(organizationId),
-    queryFn: () => getMailMetrics({ data: { organizationId: organizationId!, query: { period: '7d' }, summaryOnly: true } }),
-  })
-
-  const messagesQuery = useQuery({
-    queryKey: ['messages', 'recent', organizationId],
-    enabled: Boolean(organizationId),
-    queryFn: () => listMessages({ data: { organizationId: organizationId!, limit: 8 } }),
-  })
-
-  const providersQuery = useQuery({
-    queryKey: ['providers', organizationId],
-    enabled: Boolean(organizationId),
-    queryFn: () => listProviderConnections({ data: { organizationId: organizationId! } }),
-  })
-
-  const inboxesQuery = useQuery({
-    queryKey: ['inboxes', organizationId],
-    enabled: Boolean(organizationId),
-    queryFn: () => listInboxes({ data: { organizationId: organizationId! } }),
-  })
-
-  const domainsQuery = useQuery({
-    queryKey: ['domains', organizationId],
-    enabled: Boolean(organizationId),
-    queryFn: () => listDomains({ data: { organizationId: organizationId! } }),
-  })
-
-  const keysQuery = useQuery({
-    queryKey: ['api-keys', organizationId],
-    enabled: Boolean(organizationId) && canManageKeys,
-    queryFn: () => listApiKeys({ data: { organizationId: organizationId! } }),
-  })
+  const manager = canManage(activeOrganization)
+  // Secondary requests can finish between SSR and hydration. Keep their
+  // initial placeholders stable while the streamed query results arrive.
+  const hydrated = useHydrated()
+  const workerQuery = useQuery({ ...workerOptions, enabled: isPlatformAdmin })
+  const workerMissing = hydrated && isPlatformAdmin && workerQuery.data === 'missing'
+  const metricsQuery = useQuery(overviewOptions(organizationId))
+  const messagesQuery = useQuery(recentMessagesOptions(organizationId))
+  const inboxesQuery = useQuery(inboxesOptions(organizationId))
+  const providersQuery = useQuery({ ...providersOptions(organizationId), enabled: manager })
+  const domainsQuery = useQuery({ ...verifiedDomainsOptions(organizationId), enabled: manager })
+  const keysQuery = useQuery({ ...apiKeysOptions(organizationId), enabled: manager })
+  const grantsQuery = useQuery({ ...grantsOptions, enabled: manager })
+  const checkMcp = manager && !!keysQuery.data && !!grantsQuery.data && !hasAgentCredential(keysQuery.data, grantsQuery.data)
+  const mcpQuery = useQuery({ ...activeMcpSubscriptionOptions(organizationId), enabled: checkMcp })
 
   const totals = metricsQuery.data?.totals
-  const providers = providersQuery.data ?? []
+  const providers = hydrated && manager ? providersQuery.data ?? [] : []
   const inboxes = inboxesQuery.data ?? []
-  const domains = domainsQuery.data ?? []
+  const verifiedDomains = hydrated ? domainsQuery.data ?? [] : []
   const unhealthyProviders = providers.filter((p) => p.health === 'unhealthy')
   const allProvidersHealthy = providers.length > 0 && providers.every((provider) => provider.health === 'healthy')
   const failedDeliveries = (totals?.bouncedCount ?? 0) + (totals?.failedCount ?? 0)
@@ -111,43 +96,12 @@ function DashboardPage() {
       ? formatNumber(totals.deliveryRate, locale, { style: 'percent', maximumFractionDigits: 1 })
       : t('common.notAvailable')
 
-  const checklistItems = [
-    {
-      done: providers.length > 0,
-      to: '/providers' as const,
-      icon: Plug,
-      tone: 'neutral' as IconTone,
-      label: t('dashboard.checklist.connectProvider'),
-    },
-    {
-      done: inboxes.length > 0,
-      to: '/inboxes' as const,
-      icon: Mail,
-      tone: 'neutral' as IconTone,
-      label: t('dashboard.checklist.createInbox'),
-    },
-    {
-      done: domains.length > 0,
-      to: '/domains' as const,
-      icon: Globe,
-      tone: 'neutral' as IconTone,
-      label: t('dashboard.checklist.verifyDomain'),
-    },
-    ...(canManageKeys && keysQuery.isSuccess ? [{
-      done: keysQuery.data.some((key) => key.enabled && (!key.expiresAt || new Date(key.expiresAt).getTime() > Date.now())),
-      to: '/developer' as const,
-      icon: KeyRound,
-      tone: 'neutral' as const,
-      label: t('dashboard.checklist.connectAgent'),
-    }] : []),
-  ]
-
-  const showChecklist =
-    !providersQuery.isLoading &&
-    !inboxesQuery.isLoading &&
-    !domainsQuery.isLoading &&
-    !keysQuery.isLoading &&
-    checklistItems.some((step) => !step.done)
+  const checklistItems = hydrated && manager && providersQuery.data && domainsQuery.data && inboxesQuery.data && keysQuery.data && grantsQuery.data
+    && (!checkMcp || !mcpQuery.isPending)
+    ? workspaceSteps({ providers, verifiedDomains, inboxes, keys: keysQuery.data, grants: grantsQuery.data, hasMcpSubscription: mcpQuery.data })
+    : []
+  const canCompose = activeOrganization?.role !== 'viewer' && inboxes.some(i => i.active)
+  const canCreateInbox = verifiedDomains.length > 0
 
   return (
     <div className="workspace-page animate-page-in" data-route="dashboard">
@@ -161,38 +115,46 @@ function DashboardPage() {
         }
         actions={
           <>
-            <Button size="sm" asChild>
-              <Link to="/inbox" search={{ compose: true }}>
-                <PenSquare className="size-3.5" />
-                <span>{t('dashboard.composeEmail')}</span>
-              </Link>
-            </Button>
-            {organizationId ? (
-              <Button variant="outline" size="sm" asChild>
-                <Link to="/inboxes">
-                  <Mail className="size-3.5" />
-                  <span>{t('dashboard.createInbox')}</span>
-                </Link>
+            {canCompose ? (
+              <Button size="sm" asChild>
+                <Link to="/inbox" search={{ compose: true }}><PenSquare />{t('dashboard.composeEmail')}</Link>
               </Button>
-            ) : (
-              <Button variant="outline" size="sm" onClick={openCreateWorkspace}>
-                <Mail className="size-3.5" />
-                <span>{t('common.createWorkspace')}</span>
-              </Button>
+            ) : activeOrganization?.role !== 'viewer' && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span tabIndex={0}>
+                    <Button size="sm" disabled><PenSquare />{t('dashboard.composeEmail')}</Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>{t('inboxes.composeRequiresInbox')}</TooltipContent>
+              </Tooltip>
             )}
-            <Button variant="outline" size="sm" asChild>
-              <Link to="/providers">
-                <Plug className="size-3.5" />
-                <span>{t('dashboard.addProvider')}</span>
-              </Link>
-            </Button>
-            {isPlatformAdmin && (
-              <Button variant="ghost" size="sm" asChild>
-                <Link to="/setup">
-                  <BookOpen className="size-3.5" />
-                  <span>{t('dashboard.openSetup')}</span>
-                </Link>
-              </Button>
+            {!organizationId && (
+              <Button variant="outline" size="sm" onClick={openCreateWorkspace}>{t('common.createWorkspace')}</Button>
+            )}
+            {manager && (
+              <>
+                {canCreateInbox ? (
+                  <Button variant="outline" size="sm" asChild>
+                    <Link to="/inboxes" search={{ create: true }}><Mail />{t('dashboard.createInbox')}</Link>
+                  </Button>
+                ) : (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span tabIndex={0}>
+                        <Button variant="outline" size="sm" disabled><Mail />{t('dashboard.createInbox')}</Button>
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>{t('inboxes.noVerifiedDomain')}</TooltipContent>
+                  </Tooltip>
+                )}
+                <Button variant="outline" size="sm" asChild>
+                  <Link to="/domains" search={{ add: true }}><Globe />{t('domains.addDomain')}</Link>
+                </Button>
+                <Button variant="outline" size="sm" asChild>
+                  <Link to="/providers"><Plug />{t('dashboard.addProvider')}</Link>
+                </Button>
+              </>
             )}
           </>
         }
@@ -285,7 +247,7 @@ function DashboardPage() {
       </div>
 
       {/* Interactive Getting-Started Checklist */}
-      {showChecklist && (
+      {checklistItems.length > 0 && (
         <Card>
           <CardHeader>
             <div className="flex items-center gap-2">
@@ -295,25 +257,39 @@ function DashboardPage() {
             <CardDescription>{t('dashboard.checklist.subtitle')}</CardDescription>
           </CardHeader>
           <CardContent>
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-              {checklistItems.map((step) => (
-                <Link
-                  key={step.to}
-                  to={step.to}
-                  className="flex items-center gap-3 rounded-xl border border-border/75 bg-muted/25 px-3.5 py-2.5 transition-colors hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            <ol className="space-y-2">
+              {checklistItems.map((step, index) => (
+                <li
+                  key={step.id}
+                  aria-current={!step.done && !step.locked ? 'step' : undefined}
+                  className="flex flex-wrap items-center gap-3 rounded-xl border border-transparent px-3 py-2.5 text-muted-foreground aria-[current=step]:border-primary/25 aria-[current=step]:bg-accent/40 aria-[current=step]:text-foreground"
                 >
-                  <TintedIcon icon={step.icon} tone={step.done ? 'success' : step.tone} size="sm" />
-                  <span className="text-xs font-medium text-foreground flex-1 leading-snug">
-                    {step.label}
-                  </span>
-                  {step.done ? (
-                    <CheckCircle2 className="size-4 shrink-0 text-success" />
-                  ) : (
-                    <Circle className="size-4 shrink-0 text-muted-foreground/40" />
+                  {step.done ? <CheckCircle2 aria-hidden className="size-6 text-success" /> : (
+                    <span className="grid size-6 place-items-center rounded-full border text-xs font-semibold">
+                      {formatNumber(index + 1, locale)}
+                    </span>
                   )}
-                </Link>
+                  <div className="flex-1 basis-48 text-sm font-medium">
+                    {t(`dashboard.checklist.${step.id}`)}
+                    {step.locked && step.reason && (
+                      <p className="mt-0.5 text-xs font-normal">{t(`dashboard.checklist.${step.reason}`)}</p>
+                    )}
+                  </div>
+                  {!step.done && (step.locked ? (
+                    <Button variant="outline" size="sm" disabled>{t(step.action)}</Button>
+                  ) : (
+                    <Button size="sm" asChild>
+                      <Link
+                        to={step.to}
+                        search={step.to === '/inboxes' ? { create: true } : {}}
+                      >
+                        {t(step.action)}<ArrowRight />
+                      </Link>
+                    </Button>
+                  ))}
+                </li>
               ))}
-            </div>
+            </ol>
           </CardContent>
         </Card>
       )}
@@ -321,7 +297,7 @@ function DashboardPage() {
       {/* Main Content Grid */}
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Recent Messages */}
-        <Card className="lg:col-span-8">
+        <Card className={manager ? 'lg:col-span-8' : 'lg:col-span-12'}>
           <CardHeader className="flex-row items-center justify-between space-y-0">
             <div className="flex items-center gap-2.5">
               <TintedIcon icon={Inbox} tone="neutral" size="sm" />
@@ -338,12 +314,14 @@ function DashboardPage() {
             </Button>
           </CardHeader>
           <CardContent>
-            {messagesQuery.isLoading ? (
+            {!hydrated || messagesQuery.isLoading ? (
               <div className="space-y-2.5">
                 <Skeleton className="h-14 w-full rounded-lg" />
                 <Skeleton className="h-14 w-full rounded-lg" />
                 <Skeleton className="h-14 w-full rounded-lg" />
               </div>
+            ) : !inboxes.length ? (
+              <InboxEmptyState />
             ) : (messagesQuery.data?.items.length ?? 0) === 0 ? (
               <EmptyState
                 icon={Mail}
@@ -389,78 +367,82 @@ function DashboardPage() {
         </Card>
 
         {/* Provider Health */}
-        <Card className="lg:col-span-4">
-          <CardHeader className="flex-row items-center justify-between space-y-0">
-            <div className="flex items-center gap-2.5">
-              <TintedIcon icon={Plug} tone="neutral" size="sm" />
-              <div>
-                <CardTitle>{t('dashboard.providerHealth')}</CardTitle>
-                <CardDescription>{t('nav.providers')}</CardDescription>
+        {manager && (
+          <Card className="lg:col-span-4">
+            <CardHeader className="flex-row items-center justify-between space-y-0">
+              <div className="flex items-center gap-2.5">
+                <TintedIcon icon={Plug} tone="neutral" size="sm" />
+                <div>
+                  <CardTitle>{t('dashboard.providerHealth')}</CardTitle>
+                  <CardDescription>{t('nav.providers')}</CardDescription>
+                </div>
               </div>
-            </div>
-            <Button variant="ghost" size="sm" asChild>
-              <Link to="/providers">{t('common.edit')}</Link>
-            </Button>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {providersQuery.isLoading ? (
-              <div className="space-y-2.5">
-                <Skeleton className="h-12 w-full rounded-lg" />
-                <Skeleton className="h-12 w-full rounded-lg" />
-              </div>
-            ) : providers.length === 0 ? (
-              <EmptyState
-                icon={Plug}
-                title={t('dashboard.noProviders')}
-                action={
-                  <Button variant="outline" size="sm" asChild>
-                    <Link to="/providers">{t('dashboard.addProvider')}</Link>
-                  </Button>
-                }
-              />
-            ) : (
-              <>
-                {allProvidersHealthy && (
-                  <div className="flex items-center gap-2 rounded-lg border border-success-border bg-success-soft px-3 py-2 text-xs text-success-soft-foreground">
-                    <CheckCircle2 className="size-4 shrink-0" />
-                    <span>{t('dashboard.allProvidersHealthy')}</span>
-                  </div>
-                )}
-                <div className="space-y-2">
-                  {providers.map((provider) => (
-                    <div
-                      key={provider.id}
-                      className="flex items-center justify-between gap-2.5 rounded-xl border border-border/75 bg-muted/20 px-3.5 py-2.5"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <ProviderBrandIcon driver={provider.driver} size="sm" />
-                        <div className="min-w-0">
-                          <p className="text-xs font-medium truncate">{provider.name}</p>
-                          <p className="text-2xs text-muted-foreground truncate">
-                            {t(`providers.drivers.${provider.driver}`)}
-                          </p>
-                          <div className="mt-1.5">
-                            <ProviderCapabilityBadges capabilities={provider.capabilities} />
+              {providers.length > 0 && (
+                <Button variant="ghost" size="sm" asChild>
+                  <Link to="/providers">{t('common.edit')}</Link>
+                </Button>
+              )}
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {!hydrated || providersQuery.isLoading ? (
+                <div className="space-y-2.5">
+                  <Skeleton className="h-12 w-full rounded-lg" />
+                  <Skeleton className="h-12 w-full rounded-lg" />
+                </div>
+              ) : providers.length === 0 ? (
+                <EmptyState
+                  icon={Plug}
+                  title={t('dashboard.noProviders')}
+                  action={
+                    <Button variant="outline" size="sm" asChild>
+                      <Link to="/providers">{t('dashboard.addProvider')}</Link>
+                    </Button>
+                  }
+                />
+              ) : (
+                <>
+                  {allProvidersHealthy && (
+                    <div className="flex items-center gap-2 rounded-lg border border-success-border bg-success-soft px-3 py-2 text-xs text-success-soft-foreground">
+                      <CheckCircle2 className="size-4 shrink-0" />
+                      <span>{t('dashboard.allProvidersHealthy')}</span>
+                    </div>
+                  )}
+                  <div className="space-y-2">
+                    {providers.map((provider) => (
+                      <div
+                        key={provider.id}
+                        className="flex items-center justify-between gap-2.5 rounded-xl border border-border/75 bg-muted/20 px-3.5 py-2.5"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <ProviderBrandIcon driver={provider.driver} size="sm" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium truncate">{provider.name}</p>
+                            <p className="text-2xs text-muted-foreground truncate">
+                              {t(`providers.drivers.${provider.driver}`)}
+                            </p>
+                            <div className="mt-1.5">
+                              <ProviderCapabilityBadges capabilities={provider.capabilities} />
+                            </div>
                           </div>
                         </div>
+                        <StatusPulse
+                          tone={
+                            provider.health === 'healthy'
+                              ? 'healthy'
+                              : provider.health === 'unhealthy'
+                                ? 'error'
+                                : 'neutral'
+                          }
+                          label={t(`common.${provider.health}`)}
+                        />
                       </div>
-                      <StatusPulse
-                        tone={
-                          provider.health === 'healthy'
-                            ? 'healthy'
-                            : provider.health === 'unhealthy'
-                              ? 'error'
-                              : 'neutral'
-                        }
-                        label={t(`common.${provider.health}`)}
-                      />
-                    </div>
-                  ))}
-                </div>
-              </>
-            )}
-          </CardContent>
-        </Card>
+                    ))}
+                  </div>
+                </>
+              )}
+            </CardContent>
+          </Card>
+        )}
       </div>
     </div>
   )

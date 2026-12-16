@@ -6,7 +6,7 @@ import { allowSignUpKey, AuthzService, NotificationService, OrganizationService,
 import { apikey, createDbClient, domains, inboxes, invitation, oauthAccessToken, oauthClient, oauthConsent, oauthRefreshToken, platformSettings, runMigrations, user, verification } from '@openagentinbox/db'
 import { ForbiddenError, NotFoundError, UnauthorizedError, type ActorContext } from '@openagentinbox/shared'
 import { eq } from 'drizzle-orm'
-import { issueOrganizationApiKey } from './api-keys.server'
+import { createOrganizationApiKeySchema, issueOrganizationApiKey } from './api-keys.server'
 import { createAuth, issuePasswordResetLink, type Auth } from './auth'
 import { API_KEY_CONFIG_ID, API_KEY_PERMISSIONS_NAMESPACE } from './auth-constants'
 import { createCredentialVerifier } from './credentials.server'
@@ -231,6 +231,7 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     if (!otherOrganization) throw new Error('Organization creation returned no result')
     await connection.db.insert(domains).values([
       { id: 'allowed-domain', name: 'example.test', organizationId: organization.id, status: 'verified' },
+      { id: 'pending-domain', name: 'pending.test', organizationId: organization.id, status: 'pending' },
       { id: 'other-domain', name: 'other.test', organizationId: otherOrganization.id, status: 'verified' },
     ])
     await connection.db.insert(inboxes).values([
@@ -252,6 +253,31 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     await expect(issueOrganizationApiKey(dependencies, ownerActor, {
       ...keyInput, inboxIds: ['other-inbox'],
     })).rejects.toBeInstanceOf(ForbiddenError)
+    await expect(issueOrganizationApiKey(dependencies, ownerActor, {
+      ...keyInput, domainIds: ['allowed-domain', 'other-domain'],
+    })).rejects.toBeInstanceOf(ForbiddenError)
+    await expect(issueOrganizationApiKey(dependencies, ownerActor, {
+      ...keyInput, domainIds: ['pending-domain'],
+    })).rejects.toBeInstanceOf(ForbiddenError)
+    for (const domainIds of [[], Array.from({ length: 101 }, (_, i) => String(i))]) {
+      expect(createOrganizationApiKeySchema.safeParse({ ...keyInput, domainIds }).success).toBe(false)
+    }
+    const scoped = await issueOrganizationApiKey(dependencies, ownerActor, {
+      ...keyInput, domainIds: ['allowed-domain', 'pending-domain', 'allowed-domain'],
+    })
+    const [restricted] = await connection.db.select().from(apikey).where(eq(apikey.id, scoped.id))
+    const restrictions = { domainIds: ['allowed-domain', 'pending-domain'], inboxIds: ['allowed-inbox'] }
+    expect(JSON.parse(restricted!.metadata!)).toEqual(restrictions)
+    const authenticate = () => authz.authenticate(new Headers({ 'x-api-key': scoped.key }))
+    expect(await authenticate()).toMatchObject({ ...restrictions, organizationId: organization.id, userId: null })
+    await connection.db.update(apikey).set({ metadata: JSON.stringify({ domainIds: [] }) }).where(eq(apikey.id, scoped.id))
+    await expect(authenticate()).rejects.toBeInstanceOf(UnauthorizedError)
+    await connection.db.update(apikey).set({ metadata: JSON.stringify({ domainIds: null }) }).where(eq(apikey.id, scoped.id))
+    expect((await authenticate()).domainIds).toBeUndefined()
+    const unrestricted = await issueOrganizationApiKey(dependencies, ownerActor, { ...keyInput, inboxIds: undefined })
+    const all = await authz.authenticate(new Headers({ 'x-api-key': unrestricted.key }))
+    expect(all.domainIds).toBeUndefined()
+    expect(all.inboxIds).toBeUndefined()
     const issued = await issueOrganizationApiKey(dependencies, ownerActor, keyInput)
     expect((await authPost(auth, 'api-key/update', {
       configId: API_KEY_CONFIG_ID, keyId: issued.id, metadata: {},
@@ -265,6 +291,7 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     expect(await verifier.verifyApiKey(issued.key)).toEqual({
       organizationId: organization.id,
       scopes: ['messages:read'],
+      domainIds: undefined,
       inboxIds: ['allowed-inbox'],
       credentialId: issued.id,
     })

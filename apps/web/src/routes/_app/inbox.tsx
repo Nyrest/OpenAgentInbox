@@ -61,17 +61,17 @@ import {
   cancelScheduledMessage,
   deleteDraft,
   getDraft,
-  listInboxDrafts,
-  listInboxScheduledMessages,
 } from '@/server/drafts.functions'
-import { listInboxes } from '@/server/inboxes.functions'
+import { InboxEmptyState } from '@/components/inbox-empty-state'
+import { InboxPending } from '@/components/page-pending'
+import { draftsOptions, labelsOptions, messageOptions, messagesOptions, scheduledOptions, windowedPages } from '@/lib/queries/inbox'
+import { inboxesOptions, verifiedDomainsOptions } from '@/lib/queries/mail'
+import { canManage, currentWorkspace, sessionQueryOptions } from '@/lib/queries/session'
 import {
   createInboxLabel,
   getMessage,
   getMessageRawSource,
   getThread,
-  listInboxLabels,
-  listInboxMessages,
   setMessageLabel,
   updateMessageState,
 } from '@/server/messages.functions'
@@ -92,6 +92,30 @@ const inboxSearchSchema = z.object({
 
 export const Route = createFileRoute('/_app/inbox')({
   validateSearch: inboxSearchSchema,
+  loaderDeps: ({ search: { view, inboxId, messageId } }) => ({ view, inboxId, messageId }),
+  loader: async ({ context: { queryClient }, deps: { inboxId, messageId, view = 'inbox' } }) => {
+    const org = await currentWorkspace(queryClient)
+    if (!org) return
+    if (inboxId && messageId) {
+      const remote = queryClient.getQueryData(sessionQueryOptions.queryKey)?.preferences.loadRemoteImages
+      void queryClient.prefetchQuery(messageOptions(inboxId, messageId, remote))
+      void queryClient.prefetchQuery(labelsOptions(inboxId))
+    }
+    const list = inboxesOptions(org.id)
+    // The domain choice is primary only for an empty workspace. Start it in
+    // parallel on a cold visit, then let populated inboxes render without it.
+    const domainRequest = canManage(org) && !queryClient.getQueryData(list.queryKey)?.length
+      ? queryClient.prefetchQuery(verifiedDomainsOptions(org.id))
+      : undefined
+    const [inboxes] = await Promise.all([
+      queryClient.ensureQueryData(list),
+      view === 'drafts' ? queryClient.ensureInfiniteQueryData(draftsOptions(org.id, inboxId))
+        : view === 'scheduled' ? queryClient.ensureInfiniteQueryData(scheduledOptions(org.id, inboxId))
+        : queryClient.ensureInfiniteQueryData(messagesOptions({ organizationId: org.id, inboxId, folder: view })),
+    ])
+    if (!inboxes.length) await domainRequest
+  },
+  pendingComponent: InboxPending,
   component: UnifiedInboxPage,
 })
 
@@ -151,17 +175,6 @@ function LoadMore({ query }: { query: {
   )
 }
 
-type PageParam = { cursor?: string; previous?: PageParam }
-const windowedPages = {
-  initialPageParam: {} as PageParam,
-  maxPages: 5,
-  structuralSharing: false,
-  getNextPageParam: (page: { nextCursor: string | null }, _pages: unknown[], pageParam: PageParam): PageParam | undefined =>
-    page.nextCursor ? { cursor: page.nextCursor, previous: pageParam } : undefined,
-  // The cursor chain retains navigation history without retaining the fetched messages.
-  getPreviousPageParam: (_page: unknown, _pages: unknown[], pageParam: PageParam) => pageParam.previous,
-}
-
 function LoadPrevious({ query }: { query: {
   hasPreviousPage: boolean
   isFetching: boolean
@@ -181,11 +194,21 @@ function LoadPrevious({ query }: { query: {
 }
 
 function UnifiedInboxPage() {
-  const { organizationId } = useWorkspace()
-  return <InboxPage key={organizationId} organizationId={organizationId} />
+  const { t } = useTranslation()
+  const { organizationId, activeOrganization } = useWorkspace()
+  const inboxes = useQuery(inboxesOptions(organizationId))
+  if (!organizationId || (inboxes.isSuccess && inboxes.data.length === 0)) {
+    return (
+      <div className="workspace-page" data-route="inbox">
+        <h1 className="text-xl font-bold sm:text-2xl">{t('inbox.title')}</h1>
+        <InboxEmptyState />
+      </div>
+    )
+  }
+  return <InboxPage key={organizationId} organizationId={organizationId} viewer={activeOrganization?.role === 'viewer'} />
 }
 
-function InboxPage({ organizationId }: { organizationId: string | null }) {
+function InboxPage({ organizationId, viewer }: { organizationId: string; viewer: boolean }) {
   const { t } = useTranslation()
   const { notify } = useToast()
   const { locale, timezone, loadRemoteImages } = usePreferences()
@@ -203,7 +226,7 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
       ? { inboxId: routeSearch.inboxId, messageId: routeSearch.messageId }
       : null,
   )
-  const [composeOpen, setComposeOpen] = useState(Boolean(routeSearch.compose))
+  const [composeOpen, setComposeOpen] = useState(false)
   const [composeMode, setComposeMode] = useState<ComposeMode>({ kind: 'new' })
   const [newLabelName, setNewLabelName] = useState('')
   const [labelMenuOpen, setLabelMenuOpen] = useState(false)
@@ -267,13 +290,6 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
     setFiltersOpen(false)
   }, [routeSearch.inboxId, routeSearch.messageId, view])
 
-  useEffect(() => {
-    if (routeSearch.compose) {
-      setComposeMode({ kind: 'new', defaultInboxId: routeSearch.inboxId })
-      setComposeOpen(true)
-    }
-  }, [routeSearch.compose, routeSearch.inboxId])
-
   function handleInboxChange(nextId: string) {
     setSelectedLocator(null)
     void navigate({
@@ -304,11 +320,9 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
   const searchInputRef = useRef<HTMLInputElement>(null)
   const listScrollRef = useRef<HTMLDivElement>(null)
 
-  const inboxesQuery = useQuery({
-    queryKey: ['inboxes', organizationId],
-    queryFn: () => listInboxes({ data: { organizationId: organizationId ?? undefined } }),
-  })
+  const inboxesQuery = useQuery(inboxesOptions(organizationId))
   const inboxes = inboxesQuery.data ?? []
+  const canCompose = !viewer && inboxes.some(i => i.active)
   const inboxMap = useMemo(() => new Map(inboxes.map((i) => [i.id, i])), [inboxes])
   const effectiveInboxId = routeSearch.inboxId && (!inboxesQuery.isSuccess || inboxMap.has(routeSearch.inboxId)) ? routeSearch.inboxId : undefined
   const selectedInboxId = effectiveInboxId ?? 'all'
@@ -320,17 +334,8 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
   const browse = { organizationId: organizationId ?? undefined, inboxId: effectiveInboxId, folder, criteria }
 
   const messagesQuery = useInfiniteQuery({
-    ...windowedPages,
-    queryKey: ['messages', browse],
+    ...messagesOptions(browse),
     enabled: !isDraftView && !isSearching,
-    queryFn: ({ pageParam }) =>
-      listInboxMessages({
-        data: {
-          ...browse,
-          limit: 50,
-          cursor: pageParam.cursor,
-        },
-      }),
   })
 
   const searchQuery = useInfiniteQuery({
@@ -352,21 +357,12 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
   const messageListQuery = isSearching ? searchQuery : messagesQuery
 
   const draftsQuery = useInfiniteQuery({
-    ...windowedPages,
-    queryKey: ['drafts', organizationId, effectiveInboxId],
+    ...draftsOptions(organizationId, effectiveInboxId),
     enabled: view === 'drafts',
-    queryFn: ({ pageParam }) => listInboxDrafts({ data: {
-      organizationId: organizationId ?? undefined, inboxId: effectiveInboxId, limit: 50, cursor: pageParam.cursor,
-    } }),
   })
-
   const scheduledQuery = useInfiniteQuery({
-    ...windowedPages,
-    queryKey: ['scheduled', organizationId, effectiveInboxId],
+    ...scheduledOptions(organizationId, effectiveInboxId),
     enabled: view === 'scheduled',
-    queryFn: ({ pageParam }) => listInboxScheduledMessages({ data: {
-      organizationId: organizationId ?? undefined, inboxId: effectiveInboxId, limit: 50, cursor: pageParam.cursor,
-    } }),
   })
   const draftViewQuery = view === 'drafts' ? draftsQuery : scheduledQuery
   const draftItems = draftsQuery.data?.pages.flatMap((page) => page.items) ?? []
@@ -384,11 +380,7 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
     selectedLocator && (loadRemoteImages || allowedRemoteIds.includes(selectedLocator.messageId)),
   )
 
-  const detailQuery = useQuery({
-    queryKey: ['message', selectedLocator?.inboxId, selectedLocator?.messageId, allowRemoteForSelected],
-    enabled: Boolean(selectedLocator),
-    queryFn: () => getMessage({ data: { ...selectedLocator!, allowRemoteImages: allowRemoteForSelected } }),
-  })
+  const detailQuery = useQuery(messageOptions(selectedLocator?.inboxId, selectedLocator?.messageId, allowRemoteForSelected))
 
   const rawSourceQuery = useQuery({
     queryKey: ['message-raw', selectedLocator?.inboxId, selectedLocator?.messageId],
@@ -403,11 +395,7 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
       getThread({ data: { inboxId: selectedLocator!.inboxId, threadId: detailQuery.data!.threadId! } }),
   })
 
-  const labelsQuery = useQuery({
-    queryKey: ['labels', selectedLocator?.inboxId],
-    enabled: Boolean(selectedLocator?.inboxId),
-    queryFn: () => listInboxLabels({ data: { inboxId: selectedLocator!.inboxId } }),
-  })
+  const labelsQuery = useQuery(labelsOptions(selectedLocator?.inboxId))
 
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
@@ -466,7 +454,7 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
   useHotkey('C', () => {
     setComposeMode({ kind: 'new', defaultInboxId: effectiveInboxId })
     setComposeOpen(true)
-  }, { enabled: shortcutsEnabled && inboxes.length > 0 })
+  }, { enabled: shortcutsEnabled && canCompose })
 
   useHotkey('R', () => {
     if (!detailQuery.data) return
@@ -477,7 +465,7 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
       subject: detailQuery.data.subject,
     })
     setComposeOpen(true)
-  }, { enabled: shortcutsEnabled && Boolean(detailQuery.data) })
+  }, { enabled: shortcutsEnabled && canCompose && Boolean(detailQuery.data) })
 
   useHotkey('/', (e) => {
     e.preventDefault()
@@ -490,11 +478,11 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
   }, { enabled: shortcutsEnabled && Boolean(detailQuery.data) })
 
   useEffect(() => {
-    if (routeSearch.compose && inboxes.length > 0) {
+    if (routeSearch.compose && canCompose) {
       setComposeMode({ kind: 'new', defaultInboxId: effectiveInboxId })
       setComposeOpen(true)
     }
-  }, [routeSearch.compose, inboxes.length, effectiveInboxId])
+  }, [routeSearch.compose, canCompose, effectiveInboxId])
 
   async function toggleState(patch: { read?: boolean; starred?: boolean; archived?: boolean }) {
     if (!selectedLocator) return
@@ -608,6 +596,7 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
       )}
       data-route="inbox"
     >
+      <h1 className="sr-only">{t('inbox.title')}</h1>
       {/* Unified Top Toolbar Card */}
       <div className="rounded-2xl border border-border/80 bg-card card-elevated px-3.5 py-2.5 space-y-2 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
@@ -641,7 +630,7 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
             </SelectContent>
           </Select>
 
-          {selectedInboxId !== 'all' && (
+          {!viewer && selectedInboxId !== 'all' && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button variant="ghost" size="icon-sm" className="h-9 w-9" asChild aria-label={t('inboxes.manageSettings')}>
@@ -702,7 +691,7 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
               setComposeMode({ kind: 'new', defaultInboxId: effectiveInboxId })
               setComposeOpen(true)
             }}
-            disabled={inboxes.length === 0}
+            disabled={!canCompose}
           >
             <PenSquare className="size-3.5" />
             <span>{t('inbox.compose')}</span>
@@ -1008,55 +997,59 @@ function InboxPage({ organizationId }: { organizationId: string | null }) {
                     >
                       <ArrowLeft className="size-4" />
                     </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        setComposeMode({
-                          kind: 'reply',
-                          inboxId: detail.inboxId,
-                          messageId: detail.id,
-                          subject: detail.subject,
-                        })
-                        setComposeOpen(true)
-                      }}
-                    >
-                      <Reply className="size-3.5" />
-                      <span>{t('inbox.reply')}</span>
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setComposeMode({
-                          kind: 'reply',
-                          inboxId: detail.inboxId,
-                          messageId: detail.id,
-                          replyAll: true,
-                          subject: detail.subject,
-                        })
-                        setComposeOpen(true)
-                      }}
-                    >
-                      <ReplyAll className="size-3.5" />
-                      <span className="hidden sm:inline">{t('inbox.replyAll')}</span>
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setComposeMode({
-                          kind: 'forward',
-                          inboxId: detail.inboxId,
-                          messageId: detail.id,
-                          subject: detail.subject,
-                        })
-                        setComposeOpen(true)
-                      }}
-                    >
-                      <Forward className="size-3.5" />
-                      <span className="hidden sm:inline">{t('inbox.forward')}</span>
-                    </Button>
+                    {canCompose && (
+                      <>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setComposeMode({
+                              kind: 'reply',
+                              inboxId: detail.inboxId,
+                              messageId: detail.id,
+                              subject: detail.subject,
+                            })
+                            setComposeOpen(true)
+                          }}
+                        >
+                          <Reply className="size-3.5" />
+                          <span>{t('inbox.reply')}</span>
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setComposeMode({
+                              kind: 'reply',
+                              inboxId: detail.inboxId,
+                              messageId: detail.id,
+                              replyAll: true,
+                              subject: detail.subject,
+                            })
+                            setComposeOpen(true)
+                          }}
+                        >
+                          <ReplyAll className="size-3.5" />
+                          <span className="hidden sm:inline">{t('inbox.replyAll')}</span>
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setComposeMode({
+                              kind: 'forward',
+                              inboxId: detail.inboxId,
+                              messageId: detail.id,
+                              subject: detail.subject,
+                            })
+                            setComposeOpen(true)
+                          }}
+                        >
+                          <Forward className="size-3.5" />
+                          <span className="hidden sm:inline">{t('inbox.forward')}</span>
+                        </Button>
+                      </>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-1">

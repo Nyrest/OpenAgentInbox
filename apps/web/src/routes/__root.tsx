@@ -1,24 +1,33 @@
 import { createI18n, resources } from '@openagentinbox/i18n'
-import { HeadContent, Scripts, createRootRoute, redirect } from '@tanstack/react-router'
+import { queryOptions, type QueryClient } from '@tanstack/react-query'
+import { HeadContent, Scripts, createRootRouteWithContext, redirect } from '@tanstack/react-router'
 import { useMemo, type ReactNode } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { ToastProvider } from '@/components/ui/toast'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { PreferencesProvider } from '@/lib/preferences'
-import { getShellPreferences } from '@/server/auth.functions'
+import { TopLoadingBar } from '@/components/top-loading-bar'
+import { readSession } from '@/lib/queries/session'
 import { getInitialSetupStatus } from '@/server/initial-setup.functions'
 import appCss from '../styles/app.css?url'
 
-export const Route = createRootRoute({
-  beforeLoad: async ({ location }) => {
+const setupStatus = queryOptions({
+  queryKey: ['initial-setup'],
+  queryFn: () => getInitialSetupStatus(),
+  staleTime: query => query.state.data?.needsAdmin ? 0 : Infinity,
+  gcTime: Infinity,
+})
+
+export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
+  beforeLoad: async ({ context, location }) => {
     const pathname = location.pathname.replace(/\/$/, '')
     if (pathname === '/favicon.svg' || /^\/(?:api|assets|mcp|webhooks|\.well-known)(?:\/|$)/.test(pathname)) return
 
-    const { needsAdmin } = await getInitialSetupStatus()
+    const { needsAdmin } = await context.queryClient.fetchQuery(setupStatus)
     if (needsAdmin && pathname !== '/welcome') throw redirect({ to: '/welcome' })
     if (!needsAdmin && pathname === '/welcome') throw redirect({ to: '/login' })
   },
-  loader: () => getShellPreferences(),
+  loader: async ({ context }) => (await readSession(context.queryClient)).preferences,
   head: () => ({
     meta: [
       { charSet: 'utf-8' },
@@ -63,6 +72,7 @@ function RootDocument({ children }: { children: ReactNode }) {
             initialLoadRemoteImages={loadRemoteImages}
           >
             <TooltipProvider>
+              <TopLoadingBar />
               <ToastProvider>{children}</ToastProvider>
             </TooltipProvider>
           </PreferencesProvider>

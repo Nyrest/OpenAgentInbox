@@ -18,7 +18,7 @@ type AsyncValue<T> = T | Promise<T>;
 type Installer = (server: McpServer, context: McpContext) => void;
 
 function safeFailure(error: unknown) {
-  if (error instanceof AppError) return { code: error.code, message: error.message };
+  if (error instanceof AppError) return { code: error.code, message: error.message, status: error.status };
   console.error(JSON.stringify({ event: "mcp_operation_failed" }));
   return { code: "internal_error", message: "Request failed" };
 }

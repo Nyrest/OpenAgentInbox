@@ -1,5 +1,5 @@
-import { notifications, rateLimitWindows, workerHeartbeats, type Db } from "@openagentinbox/db";
-import { and, inArray, isNotNull, lt, sql } from "drizzle-orm";
+import { mcpEventStreams, mcpEventSubscriptions, notifications, rateLimitWindows, workerHeartbeats, type Db } from "@openagentinbox/db";
+import { and, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
 import { MAIL_SEND_JOB } from "./outbound-mail";
 import { SEARCH_INDEX_JOB } from "./search-index";
 import { WEBHOOK_DELIVERY_JOB } from "./webhook-delivery";
@@ -11,6 +11,11 @@ export async function pruneWorkflowHistory(db: Db, now = new Date()): Promise<bo
   const dayAgo = new Date(now.getTime() - oneDay);
   await db.delete(workerHeartbeats).where(lt(workerHeartbeats.lastSeenAt, dayAgo));
   await db.delete(rateLimitWindows).where(lt(rateLimitWindows.windowStart, dayAgo));
+  await db.delete(mcpEventStreams).where(lt(mcpEventStreams.expiresAt, now));
+  await db.delete(mcpEventSubscriptions).where(or(
+    lt(mcpEventSubscriptions.expiresAt, now), isNotNull(mcpEventSubscriptions.revokedAt)));
+  await db.update(mcpEventSubscriptions).set({ previousSecret: null, rotateUntil: null })
+    .where(lt(mcpEventSubscriptions.rotateUntil, now));
   const jobCutoff = new Date(now.getTime() - 30 * oneDay).toISOString();
   const eventCutoff = new Date(now.getTime() - 90 * oneDay).toISOString();
   const { rows: [jobs] } = await db.execute<{ removed: number }>(sql`

@@ -93,11 +93,11 @@ function tooLarge() {
   return new TransportError("payload_too_large", "Request exceeds the size limit", 413);
 }
 
-async function readJson(request: Request): Promise<unknown> {
+export async function readJson(request: Request, limit = requestLimit): Promise<unknown> {
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")) {
     throw new TransportError("unsupported_media_type", "Use application/json for this request", 415);
   }
-  if (Number(request.headers.get("content-length")) > requestLimit) throw tooLarge();
+  if (Number(request.headers.get("content-length")) > limit) throw tooLarge();
   if (!request.body) throw new ValidationError("JSON request body is required");
   const stream = request.body.getReader();
   const parts: Uint8Array[] = [];
@@ -107,7 +107,7 @@ async function readJson(request: Request): Promise<unknown> {
       const { done, value } = await stream.read();
       if (done) break;
       length += value.byteLength;
-      if (length > requestLimit) {
+      if (length > limit) {
         void stream.cancel().catch(() => {});
         throw tooLarge();
       }

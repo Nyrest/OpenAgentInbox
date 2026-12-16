@@ -1,5 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute } from '@tanstack/react-router'
+import { PagePending } from '@/components/page-pending'
+import { domainSummariesOptions } from '@/lib/queries/mail'
+import { canManage, managerWorkspace } from '@/lib/queries/session'
+import { z } from 'zod'
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { ChevronRight, Globe, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -16,6 +20,12 @@ import { useWorkspace } from '@/lib/workspace'
 import { deleteDomain, listDomainSummaries } from '@/server/domains.functions'
 
 export const Route = createFileRoute('/_app/domains')({
+  validateSearch: z.object({ add: z.boolean().optional() }),
+  loader: async ({ context: { queryClient } }) => {
+    const org = await managerWorkspace(queryClient)
+    await queryClient.ensureQueryData(domainSummariesOptions(org.id))
+  },
+  pendingComponent: PagePending,
   component: DomainsPage,
 })
 
@@ -31,15 +41,14 @@ function domainState(domain: DomainSummary) {
 function DomainsPage() {
   const { t } = useTranslation()
   const { notify } = useToast()
-  const { organizationId } = useWorkspace()
+  const { organizationId, activeOrganization } = useWorkspace()
+  const { add } = Route.useSearch()
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [dialog, setDialog] = useState<{ open: boolean; domainId: string | null }>({ open: false, domainId: null })
 
-  const summaries = useQuery({
-    queryKey: ['domain-summaries', organizationId],
-    enabled: Boolean(organizationId),
-    queryFn: () => listDomainSummaries({ data: { organizationId: organizationId! } }),
-  })
+  const summaries = useQuery({ ...domainSummariesOptions(organizationId), enabled: canManage(activeOrganization) })
+  if (!canManage(activeOrganization)) return null
   const domains = summaries.data ?? []
 
   function refresh() {
@@ -49,6 +58,7 @@ function DomainsPage() {
   }
 
   function closeAdd() {
+    if (add) void navigate({ to: '/domains', search: {}, replace: true })
     setDialog({ open: false, domainId: null })
     refresh()
   }
@@ -92,7 +102,7 @@ function DomainsPage() {
       )}
 
       {organizationId && (
-        dialog.domainId ? (
+        dialog.domainId && !add ? (
           <DomainSetupDialog
             key={`${organizationId}-${dialog.domainId}`}
             open={dialog.open}
@@ -101,13 +111,13 @@ function DomainsPage() {
             onChanged={refresh}
           />
         ) : (
-          <Dialog open={dialog.open} onOpenChange={(open) => { if (!open) closeAdd() }}>
+          <Dialog open={dialog.open || Boolean(add)} onOpenChange={(open) => { if (!open) closeAdd() }}>
             <DialogContent padded={false} className="max-w-3xl">
               <DialogHeader className="border-b border-border/70 px-6 py-4">
                 <DialogTitle>{t('domains.addDomain')}</DialogTitle>
                 <DialogDescription>{t('domains.subtitle')}</DialogDescription>
               </DialogHeader>
-              {dialog.open && (
+              {(dialog.open || add) && (
                 <MailOnboardingFlow
                   key={organizationId}
                   organizationId={organizationId}
@@ -151,7 +161,14 @@ function DomainCard({ domain, onOpen, onRemove }: { domain: DomainSummary; onOpe
           </div>
         </div>
       </button>
-      <div className="flex items-center justify-end gap-1">
+      <div className="flex flex-wrap items-center justify-end gap-1">
+        {domain.status === 'verified' && (
+          <Button size="sm" asChild>
+            <Link to="/inboxes" search={{ create: true, domainId: domain.id }}>
+              {t('inboxes.createButton')}
+            </Link>
+          </Button>
+        )}
         <Button variant={state === 'ready' ? 'outline' : 'default'} size="sm" className="h-8 gap-1" onClick={onOpen}>
           <span>{state === 'ready' ? t('domains.manage') : t('domains.continueSetup')}</span>
           <ChevronRight className="size-3.5" />

@@ -4,5 +4,5 @@ import { getSystemSettings } from '@/server/system-settings.functions'
 export const systemSettingsQuery = queryOptions({
   queryKey: ['system-settings'],
   queryFn: () => getSystemSettings(),
-  staleTime: 30_000,
+  staleTime: 300_000,
 })

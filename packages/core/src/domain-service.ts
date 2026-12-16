@@ -6,7 +6,7 @@ import type { CloudflareDnsRecord, CloudflareDnsService } from "@openagentinbox/
 import { ConflictError, ForbiddenError, NotFoundError, orgRoleSchema, ValidationError, type ActorContext } from "@openagentinbox/shared";
 import { and, eq, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { AuthzService } from "./authz";
+import { domainRestriction, requireAllowedDomain, type AuthzService } from "./authz";
 
 const managers = ["owner", "admin"] as const;
 const notSetupRecord = sql`coalesce(${domainDnsRecords.details}->>'source', '') <> 'setup'`;
@@ -144,29 +144,31 @@ export class DomainService {
   }
 
   async list(actor: ActorContext, organizationId: string) {
-    await this.authorize(actor, organizationId);
-    const rows = await this.db.select().from(domains).where(eq(domains.organizationId, organizationId)).orderBy(domains.name, domains.id);
+    await this.authz.requireOrganization(actor, organizationId, managers, "domains:manage");
+    const rows = await this.db.select().from(domains).where(and(
+      eq(domains.organizationId, organizationId), domainRestriction(actor, domains.id),
+    )).orderBy(domains.name, domains.id);
     return rows.map(publicDomain);
   }
 
   async listVerifiedDomainOptions(actor: ActorContext, organizationId: string) {
     await this.authz.requireOrganization(actor, organizationId, orgRoleSchema.options);
     return this.db.select({ id: domains.id, name: domains.name }).from(domains).where(and(
-      eq(domains.organizationId, organizationId), eq(domains.status, "verified"),
+      eq(domains.organizationId, organizationId), eq(domains.status, "verified"), domainRestriction(actor, domains.id),
     )).orderBy(domains.name, domains.id);
   }
 
   async get(actor: ActorContext, organizationId: string, domainId: string) {
-    await this.authorize(actor, organizationId);
+    await this.authz.requireDomainManagement(actor, organizationId, domainId);
     return { ...publicDomain(await this.load(organizationId, domainId)), dnsRecords: await this.records(this.db, domainId) };
   }
 
   async create(actor: ActorContext, organizationId: string, input: z.input<typeof createDomainSchema>) {
-    await this.authorize(actor, organizationId);
+    await this.authz.requireDomainManagement(actor, organizationId, undefined);
     const settings = parseInput(createDomainSchema, input);
     const scopedCustom = settings.dnsRecords ? this.validateManagedRecords(settings.name, settings.dnsRecords) : [];
     return this.db.transaction(async (tx) => {
-      await this.authz.requireOrganization(actor, organizationId, managers, "domains:manage", tx);
+      await this.authz.requireDomainManagement(actor, organizationId, undefined, tx);
       await this.lockDomainName(tx, settings.name);
       const [domain] = await tx.insert(domains).values({ organizationId, name: settings.name }).onConflictDoNothing().returning();
       if (!domain) throw new ConflictError(domainRegistered);
@@ -184,10 +186,10 @@ export class DomainService {
   }
 
   async update(actor: ActorContext, organizationId: string, domainId: string, input: z.input<typeof updateDomainSchema>) {
-    await this.authorize(actor, organizationId);
+    await this.authz.requireDomainManagement(actor, organizationId, domainId);
     const settings = parseInput(updateDomainSchema, input);
     return this.db.transaction(async (tx) => {
-      await this.authz.requireOrganization(actor, organizationId, managers, "domains:manage", tx);
+      await this.authz.requireDomainManagement(actor, organizationId, domainId, tx);
       const domain = await this.lock(tx, organizationId, domainId);
       if (settings.dnsRecords !== undefined) {
         const scoped = this.validateManagedRecords(domain.name, settings.dnsRecords);
@@ -210,9 +212,9 @@ export class DomainService {
   }
 
   async remove(actor: ActorContext, organizationId: string, domainId: string): Promise<void> {
-    await this.authorize(actor, organizationId);
+    await this.authz.requireDomainManagement(actor, organizationId, domainId);
     await this.db.transaction(async (tx) => {
-      await this.authz.requireOrganization(actor, organizationId, managers, "domains:manage", tx);
+      await this.authz.requireDomainManagement(actor, organizationId, domainId, tx);
       await this.lock(tx, organizationId, domainId);
       const [inbox, alias] = await Promise.all([
         tx.select({ id: inboxes.id }).from(inboxes).where(and(
@@ -228,7 +230,7 @@ export class DomainService {
   }
 
   async verify(actor: ActorContext, organizationId: string, domainId: string) {
-    await this.authorize(actor, organizationId);
+    await this.authz.requireDomainManagement(actor, organizationId, domainId);
     return this.verifyDomain(organizationId, domainId, actor);
   }
 
@@ -237,6 +239,7 @@ export class DomainService {
     organizationId: string, domainId: string, actor: ActorContext | undefined,
     finish: (tx: Transaction, domain: Domain) => Promise<void>,
   ) {
+    if (actor) requireAllowedDomain(actor, domainId);
     return this.verifyDomain(organizationId, domainId, actor, finish);
   }
 
@@ -282,7 +285,7 @@ export class DomainService {
     const observedMx = mxByName.get(domain.name) ?? [];
 
     return this.db.transaction(async (tx) => {
-      if (actor) await this.authz.requireOrganization(actor, organizationId, managers, "domains:manage", tx);
+      if (actor) await this.authz.requireDomainManagement(actor, organizationId, domainId, tx);
       await this.lockDomainName(tx, domain.name, domain.id);
       await this.lock(tx, organizationId, domainId);
       const expected = await this.records(tx, domainId);
@@ -304,7 +307,7 @@ export class DomainService {
   }
 
   async detectCloudflareZone(actor: ActorContext, organizationId: string, domainId: string) {
-    await this.authorize(actor, organizationId);
+    await this.authz.requireDomainManagement(actor, organizationId, domainId);
     const domain = await this.load(organizationId, domainId);
     await this.assertNameAvailable(domain.name, domain.id);
     await this.requireDomainOwnership(domain);
@@ -317,7 +320,7 @@ export class DomainService {
   async previewCloudflare(
     actor: ActorContext, organizationId: string, domainId: string, input: z.input<typeof domainDnsRecordsInputSchema>,
   ) {
-    await this.authorize(actor, organizationId);
+    await this.authz.requireDomainManagement(actor, organizationId, domainId);
     const domain = await this.load(organizationId, domainId);
     const records = this.scopedRecords(domain.name, input);
     const { service, zone } = await this.zoneForChanges(domain);
@@ -328,7 +331,7 @@ export class DomainService {
     actor: ActorContext, organizationId: string, domainId: string, input: z.input<typeof domainDnsRecordsInputSchema>,
     confirmationToken?: string, previewExpiresAt?: string,
   ) {
-    await this.authorize(actor, organizationId);
+    await this.authz.requireDomainManagement(actor, organizationId, domainId);
     const domain = await this.load(organizationId, domainId);
     const records = this.scopedRecords(domain.name, input);
     const { service, zone } = await this.zoneForChanges(domain);
@@ -337,7 +340,7 @@ export class DomainService {
       || (confirmationToken && !z.iso.datetime().safeParse(previewExpiresAt).success)) {
       throw new ConflictError("Review and confirm the current Cloudflare MX or SPF changes");
     }
-    await this.authorize(actor, organizationId);
+    await this.authz.requireDomainManagement(actor, organizationId, domainId);
     await this.assertNameAvailable(domain.name, domain.id);
     // The provider verifies the signed expiry and the exact changes against live DNS again before applying.
     return service.apply({ ...preview, expiresAt: previewExpiresAt ?? preview.expiresAt }, confirmationToken);
@@ -412,10 +415,6 @@ export class DomainService {
     const service = await this.options.cloudflare?.(domain);
     if (!service) throw new ConflictError("Cloudflare DNS access is unavailable");
     return service;
-  }
-
-  private authorize(actor: ActorContext, organizationId: string) {
-    return this.authz.requireOrganization(actor, organizationId, managers, "domains:manage");
   }
 
   private scope(organizationId: string, domainId: string) {

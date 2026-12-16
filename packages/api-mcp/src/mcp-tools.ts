@@ -195,11 +195,11 @@ export function registerCoreTools(registry: McpExtensionRegistry): void {
       return { deleted: true };
     }, { destructiveHint: true });
 
-  readOnlyTool(registry, "events_list", "List authorized lifecycle events by cursor and filter.", eventListSchema,
+  readOnlyTool(registry, "events_list", "Read event history. Use the events/list RPC to discover event types.", eventListSchema,
     (input, { services, actor }) => services.events.listEvents(actor, input));
-  writeTool(registry, "events_subscribe", "Create a signed webhook subscription for lifecycle events.", createSubscriptionSchema,
+  writeTool(registry, "events_subscribe", "Create an organization webhook with a server-generated secret. MCP Events clients use the events/subscribe RPC.", createSubscriptionSchema,
     (input, { services, actor }) => services.events.createSubscription(actor, input), { openWorldHint: true });
-  writeTool(registry, "events_unsubscribe", "Revoke a webhook subscription.", subscriptionLocatorSchema,
+  writeTool(registry, "events_unsubscribe", "Revoke an organization webhook by ID. MCP Events clients use the events/unsubscribe RPC.", subscriptionLocatorSchema,
     (input, { services, actor }) => services.events.revokeSubscription(actor, input), { destructiveHint: true });
 
   readOnlyTool(registry, "metrics_overview", "Read delivery metrics for an authorized organization.", metricsInput,

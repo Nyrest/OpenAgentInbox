@@ -8,7 +8,7 @@ import {
 import { AppError, ConflictError, NotFoundError, providerCapabilitiesSchema, providerDriverSchema, ValidationError, type ActorContext } from "@openagentinbox/shared";
 import { and, eq, exists, gte, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { AuthzService } from "./authz";
+import { domainRestriction, type AuthzService } from "./authz";
 import { DomainDnsUnavailableError, publicDomain, type DomainService, type PublicDomain } from "./domain-service";
 import { NotificationService } from "./notification-service";
 import type { ProviderService } from "./provider-service";
@@ -208,9 +208,10 @@ export class DomainSetupService {
 
   /** Domains with their linked services and the record progress saved by the last check. */
   async summaries(actor: ActorContext, organizationId: string) {
-    await this.authorize(actor, organizationId);
+    await this.authz.requireOrganization(actor, organizationId, managers, "domains:manage");
+    const visible = and(eq(domains.organizationId, organizationId), domainRestriction(actor, domains.id));
     const [rows, connections, counts] = await Promise.all([
-      this.db.select().from(domains).where(eq(domains.organizationId, organizationId)).orderBy(domains.name, domains.id),
+      this.db.select().from(domains).where(visible).orderBy(domains.name, domains.id),
       this.connections(organizationId),
       this.db.select({
         domainId: domainDnsRecords.domainId,
@@ -219,7 +220,7 @@ export class DomainSetupService {
         total: sql<number>`count(*)::int`,
         verified: sql<number>`count(*) filter (where ${domainDnsRecords.status} = 'verified')::int`,
       }).from(domainDnsRecords).innerJoin(domains, eq(domains.id, domainDnsRecords.domainId))
-        .where(and(eq(domains.organizationId, organizationId), requiredSetupRecord))
+        .where(and(visible, requiredSetupRecord))
         .groupBy(domainDnsRecords.domainId),
     ]);
     const byId = new Map(connections.map((connection) => [connection.id, connection]));
@@ -240,7 +241,7 @@ export class DomainSetupService {
 
   /** Reads the current state without changing anything at vendors or in DNS. */
   async view(actor: ActorContext, organizationId: string, domainId: string): Promise<DomainSetupView> {
-    await this.authorize(actor, organizationId);
+    await this.authz.requireDomainManagement(actor, organizationId, domainId);
     return this.compute(organizationId, await this.load(organizationId, domainId), false);
   }
 
@@ -258,7 +259,7 @@ export class DomainSetupService {
    * Safe to call repeatedly: it only adds what's missing at the vendors.
    */
   async check(actor: ActorContext, organizationId: string, domainId: string, routing?: CloudflareRouting): Promise<DomainSetupView> {
-    await this.authorize(actor, organizationId);
+    await this.authz.requireDomainManagement(actor, organizationId, domainId);
     return (await this.checkDomain(organizationId, await this.load(organizationId, domainId), { actor, routing })).view;
   }
 
@@ -382,7 +383,7 @@ export class DomainSetupService {
   /** Bind one service and project its supported directions onto the existing routing columns. */
   async link(actor: ActorContext, organizationId: string | undefined, domainId: string, input: unknown): Promise<DomainSetupView> {
     organizationId ??= actor.organizationId ?? await this.organizationForDomain(actor, domainId);
-    await this.authorize(actor, organizationId);
+    await this.authz.requireDomainManagement(actor, organizationId, domainId);
     const parsed = parse(domainLinkInputSchema, input);
     await this.saveLinks(actor, organizationId, domainId, parsed);
     return this.check(actor, organizationId, domainId);
@@ -390,7 +391,7 @@ export class DomainSetupService {
 
   /** Saves a Cloudflare token that can edit this domain's DNS, so records can be added in one click. */
   async connectCloudflare(actor: ActorContext, organizationId: string, domainId: string, input: unknown) {
-    await this.authorize(actor, organizationId);
+    await this.authz.requireDomainManagement(actor, organizationId, domainId);
     const { apiToken } = parse(domainDnsTokenInputSchema, input);
     const domain = await this.load(organizationId, domainId);
     await this.domainService.assertNameAvailable(domain.name, domain.id);
@@ -412,7 +413,7 @@ export class DomainSetupService {
   }
 
   async disconnectDns(actor: ActorContext, organizationId: string, domainId: string): Promise<DomainSetupView> {
-    await this.authorize(actor, organizationId);
+    await this.authz.requireDomainManagement(actor, organizationId, domainId);
     const domain = await this.load(organizationId, domainId);
     await this.domainService.assertNameAvailable(domain.name, domain.id);
     await this.db.update(domains).set({ dnsCredentials: null, updatedAt: new Date() }).where(this.scope(organizationId, domainId));
@@ -424,7 +425,7 @@ export class DomainSetupService {
    * token from the preview the user reviewed; any DNS change since then requires a new review.
    */
   async autoConfigure(actor: ActorContext, organizationId: string, domainId: string, input: unknown) {
-    await this.authorize(actor, organizationId);
+    await this.authz.requireDomainManagement(actor, organizationId, domainId);
     const parsed = parse(domainAutoConfigureInputSchema, input);
     const domain = await this.load(organizationId, domainId);
     const view = await this.compute(organizationId, domain, true);
@@ -559,7 +560,7 @@ export class DomainSetupService {
       if (expiry < now || expiry > now + 300_000 || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
         return { status: "changed" as const, view };
       }
-      await this.authorize(actor, organizationId);
+      await this.authz.requireDomainManagement(actor, organizationId, id);
       await this.domainService.assertNameAvailable(name, id);
       const current = await this.load(organizationId, id);
       if (current.sendProviderId !== sendProviderId) return { status: "changed" as const, view };
@@ -593,7 +594,7 @@ export class DomainSetupService {
       const [org] = await tx.select({ id: organization.id }).from(organization)
         .where(eq(organization.id, organizationId)).for("update");
       if (!org) throw new NotFoundError();
-      await this.authz.requireOrganization(actor, organizationId, managers, "domains:manage", tx);
+      await this.authz.requireDomainManagement(actor, organizationId, domainId, tx);
       const [row] = await tx.select().from(domains).where(this.scope(organizationId, domainId)).for("update");
       if (!row) throw new NotFoundError();
       await this.domainService.assertNameAvailable(row.name, row.id, tx);
@@ -1104,10 +1105,6 @@ export class DomainSetupService {
       .parse(JSON.parse(decryptSecret(encrypted, this.options.encryptionKey)));
     if (stored.organizationId !== organizationId || stored.domainId !== domainId) throw new Error("Invalid DNS credential binding");
     return stored.token;
-  }
-
-  private authorize(actor: ActorContext, organizationId: string) {
-    return this.authz.requireOrganization(actor, organizationId, managers, "domains:manage");
   }
 
   private async organizationForDomain(actor: ActorContext, domainId: string) {

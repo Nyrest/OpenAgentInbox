@@ -7,9 +7,10 @@ import { SsrfBlockedError } from "@openagentinbox/shared";
 import { assertSafeExternalUrl, type HostResolver } from "@openagentinbox/shared/ssrf";
 import { and, eq, gt, inArray, isNull, lte, ne, notExists, or, sql } from "drizzle-orm";
 import { Webhook } from "standardwebhooks";
-import { canonicalEventType } from "./event-input";
-import { eventMetadata, subscriptionLabelIds } from "./event-service";
+import { canonicalEventType, eventMetadata } from "./event-input";
+import { subscriptionLabelIds } from "./event-service";
 import { MAIL_AUTOMATION_JOB } from "./inbound-mail";
+import { deliverMcpEvent, dispatchMcpEvents } from "./mcp-event-webhook";
 import { notifyDeliveryFailure } from "./notification-service";
 
 export const WEBHOOK_DELIVERY_JOB = "webhook.deliver";
@@ -29,7 +30,7 @@ export class WebhookDeliveryService {
   ) {}
 
   async dispatchPending(): Promise<number> {
-    return this.db.transaction(async (tx) => {
+    const dispatched = await this.db.transaction(async (tx) => {
       // Jobs whose final lease expired cannot enter their handler again.
       await tx.execute(sql`
         update ${webhookDeliveries} as delivery
@@ -81,9 +82,13 @@ export class WebhookDeliveryService {
         .where(inArray(outboxEvents.id, events.map(({ id }) => id)));
       return events.length;
     });
+    return dispatched + await dispatchMcpEvents(this.db, WEBHOOK_DELIVERY_JOB);
   }
 
-  async deliver(job: Job, signal?: AbortSignal): Promise<{ retryAt?: Date }> {
+  async deliver(job: Job, signal?: AbortSignal): Promise<{ retryAt?: Date; repeatAt?: Date }> {
+    if (job.jobType === WEBHOOK_DELIVERY_JOB && job.payload.mcpSubscriptionId) {
+      return deliverMcpEvent(this.db, this.options, job, signal);
+    }
     const { deliveryId } = job.payload;
     if (job.jobType !== WEBHOOK_DELIVERY_JOB || !job.organizationId || typeof deliveryId !== "string" || !job.lockToken) return {};
     const condition = and(eq(webhookDeliveries.id, deliveryId),

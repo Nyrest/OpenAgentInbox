@@ -1,6 +1,7 @@
 import { inboxes, inboxMembers, member, organization, user, type Db } from "@openagentinbox/db";
 import {
   actorContextSchema,
+  DomainNotAllowedError,
   ForbiddenError,
   inboxPermissionSchema,
   orgRoleSchema,
@@ -10,11 +11,12 @@ import {
   type OrgRole,
   type Scope,
 } from "@openagentinbox/shared";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
 
 type SessionIdentity = { userId: string; credentialId?: string };
 type CredentialGrants = { scopes: Scope[]; inboxIds?: string[]; credentialId?: string };
-type ApiKeyIdentity = CredentialGrants & { userId?: string | null; organizationId: string };
+type ApiKeyIdentity = CredentialGrants & { userId?: string | null; organizationId: string; domainIds?: string[] };
 type OAuthIdentity = CredentialGrants & { userId: string; organizationId?: string; audiences?: string[] };
 
 export interface AuthVerifier {
@@ -35,6 +37,18 @@ const inboxScopes: Record<InboxPermission, Scope> = {
 const organizationKeyManagementScopes = new Set<Scope>([
   "inboxes:manage", "domains:manage", "providers:manage", "events:manage",
 ]);
+
+/** Apply alongside the organization check. Provider management remains organization-wide. */
+export function domainRestriction(actor: ActorContext, column: AnyPgColumn<{ data: string }>) {
+  return actor.domainIds ? inArray(column, actor.domainIds) : undefined;
+}
+
+/** A new domain has no ID and cannot be on a key's allowlist. */
+export function requireAllowedDomain(actor: ActorContext, domainId: string | undefined) {
+  if (actor.domainIds && (!domainId || !actor.domainIds.includes(domainId))) {
+    throw new DomainNotAllowedError();
+  }
+}
 
 export class AuthzService {
   constructor(
@@ -123,6 +137,13 @@ export class AuthzService {
     return this.organizationAccess(actor, organizationId, scopedServiceAccount ? undefined : roles, db);
   }
 
+  async requireDomainManagement(
+    actor: ActorContext, organizationId: string, domainId: string | undefined, db: AuthorizationReader = this.db,
+  ) {
+    await this.requireOrganization(actor, organizationId, ["owner", "admin"], "domains:manage", db);
+    requireAllowedDomain(actor, domainId);
+  }
+
   private async organizationAccess(
     actor: ActorContext, organizationId: string, roles: readonly OrgRole[] | undefined, db: AuthorizationReader,
   ): Promise<OrganizationAccess> {
@@ -154,7 +175,7 @@ export class AuthzService {
     this.requireScope(actor, scope);
     if (actor.inboxIds !== undefined && !actor.inboxIds.includes(inboxId)) throw new ForbiddenError();
     const [inbox] = await db.select({ organizationId: inboxes.organizationId }).from(inboxes)
-      .where(eq(inboxes.id, inboxId));
+      .where(and(eq(inboxes.id, inboxId), domainRestriction(actor, inboxes.domainId)));
     if (!inbox) throw new ForbiddenError();
     const { role } = await this.organizationAccess(actor, inbox.organizationId, undefined, db);
     if (role === null || role === "owner" || role === "admin") return inbox;

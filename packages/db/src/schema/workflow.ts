@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
-  check, foreignKey, index, integer, jsonb, pgEnum, pgTable, text, unique, uniqueIndex,
+  bigint, check, foreignKey, index, integer, jsonb, pgEnum, pgTable, text, unique, uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { organization } from "./auth";
 import { createdAt, entityId, time, updatedAt, type JsonObject } from "./common";
@@ -161,8 +161,18 @@ export const inboundDedup = pgTable("inbound_dedup", {
   }),
 ]);
 
+// A transactional counter serializes inserts within each organization. A sequence
+// alone could expose a higher cursor before the preceding transaction commits.
+export const eventPositions = pgTable("event_positions", {
+  organizationId: text("organization_id").primaryKey().references(() => organization.id, { onDelete: "cascade" }),
+  head: bigint("head", { mode: "bigint" }).notNull(),
+  removedThrough: bigint("removed_through", { mode: "bigint" }).notNull().default(sql`0`),
+});
+
 export const outboxEvents = pgTable("outbox_events", {
   id: entityId(),
+  // Filled by the BEFORE INSERT trigger, including writes outside Drizzle.
+  position: bigint("position", { mode: "bigint" }).notNull().default(sql`0`),
   organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
   inboxId: text("inbox_id"),
   eventType: text("event_type").notNull(),
@@ -176,9 +186,44 @@ export const outboxEvents = pgTable("outbox_events", {
     foreignColumns: [inboxes.organizationId, inboxes.id],
   }).onDelete("cascade"),
   unique("outbox_org_id_unique").on(table.organizationId, table.id),
+  unique("outbox_org_position_unique").on(table.organizationId, table.position),
   index("outbox_org_event_idx").on(table.organizationId, table.occurredAt, table.id),
   index("outbox_pending_idx").on(table.occurredAt, table.id).where(sql`${table.publishedAt} is null`),
   index("outbox_published_idx").on(table.publishedAt, table.id).where(sql`${table.publishedAt} is not null`),
+]);
+
+export const mcpEventSubscriptions = pgTable("mcp_event_subscriptions", {
+  id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+  principal: text("principal").notNull(),
+  credentialId: text("credential_id").notNull(),
+  credential: text("credential").$type<"apiKey" | "oauth">().notNull(),
+  name: text("name").notNull(),
+  filters: jsonb("filters").$type<JsonObject>().notNull(),
+  targetUrl: text("target_url").notNull(),
+  encryptedSigningSecret: text("encrypted_signing_secret").notNull(),
+  previousSecret: text("previous_secret"),
+  rotateUntil: time("rotate_until"),
+  verifiedAt: time("verified_at").notNull(),
+  expiresAt: time("expires_at").notNull(),
+  revokedAt: time("revoked_at"),
+  position: bigint("position", { mode: "bigint" }).notNull(),
+  generation: text("generation").notNull(),
+  lastDeliveryAt: time("last_delivery_at"),
+  lastResponseStatus: integer("last_response_status"),
+}, (table) => [
+  index("mcp_event_owner_idx").on(table.principal, table.expiresAt),
+  index("mcp_event_dispatch_idx").on(table.organizationId, table.position).where(sql`${table.revokedAt} is null`),
+]);
+
+export const mcpEventStreams = pgTable("mcp_event_streams", {
+  id: entityId(),
+  principal: text("principal").notNull(),
+  requestId: text("request_id").notNull(),
+  expiresAt: time("expires_at").notNull(),
+}, (table) => [
+  unique("mcp_stream_request_unique").on(table.principal, table.requestId),
+  index("mcp_stream_expiry_idx").on(table.expiresAt),
 ]);
 
 export const eventSubscriptions = pgTable("event_subscriptions", {

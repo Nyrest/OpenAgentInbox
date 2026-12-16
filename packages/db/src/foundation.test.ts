@@ -54,6 +54,23 @@ test("initializes an encryption canary once and rejects a changed secret or plai
 });
 
 describe("PostgreSQL schema", () => {
+  test("outbox positions roll back, survive retention, and cascade with the organization", async () => {
+    const organizationId = "cursor-test";
+    const event = { organizationId, eventType: "message.received", metadata: {} };
+    await db.insert(organization).values({ id: organizationId, name: "Cursors", slug: organizationId });
+    await expect(db.transaction(async (tx) => {
+      await tx.insert(schema.outboxEvents).values(event);
+      throw new Error("abort write");
+    })).rejects.toThrow("abort write");
+    const rows = await db.insert(schema.outboxEvents).values([event, event]).returning();
+    expect(rows.map((row) => row.position)).toEqual([1n, 2n]);
+    await db.delete(schema.outboxEvents).where(eq(schema.outboxEvents.id, rows[0]!.id));
+    const positions = () => db.select().from(schema.eventPositions).where(eq(schema.eventPositions.organizationId, organizationId));
+    expect(await positions()).toEqual([{ organizationId, head: 2n, removedThrough: 1n }]);
+    await db.delete(organization).where(eq(organization.id, organizationId));
+    expect(await positions()).toHaveLength(0);
+  });
+
   test("matches the installed Better Auth model fields", () => {
     for (const [name, model] of Object.entries(getAuthTables(auth.options))) {
       const table = schema[name as keyof typeof schema];

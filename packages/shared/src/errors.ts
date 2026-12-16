@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const errorCodeSchema = z.enum([
   "unauthorized", "forbidden", "not_found", "conflict", "validation_error",
-  "ssrf_blocked", "internal_error", "rate_limited",
+  "ssrf_blocked", "internal_error", "rate_limited", "domain_not_allowed",
 ]);
 export const errorEnvelopeSchema = z.object({
   error: z.object({
@@ -36,6 +36,10 @@ export class UnauthorizedError extends AppError {
 
 export class ForbiddenError extends AppError {
   constructor(message = "Permission denied") { super("forbidden", message, 403); }
+}
+
+export class DomainNotAllowedError extends AppError {
+  constructor() { super("domain_not_allowed", "This API key cannot use the requested domain.", 403); }
 }
 
 export class NotFoundError extends AppError {

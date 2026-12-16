@@ -1,7 +1,7 @@
 import { formatDate, formatNumber, formatTime } from '@openagentinbox/i18n'
-import { scopeSchema, type Scope } from '@openagentinbox/shared'
+import { MAIL_AGENT_SCOPES, MAX_KEY_RESTRICTION_IDS, scopeSchema, type Scope } from '@openagentinbox/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, useHydrated, useNavigate } from '@tanstack/react-router'
 import {
   Activity,
   BookOpen,
@@ -20,9 +20,12 @@ import {
 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { z } from 'zod'
 import { LetterAvatar, StatusPulse, TintedIcon } from '@/components/brand-icons'
 import { CopyButton } from '@/components/copy-button'
+import { McpSubscriptions } from '@/components/mcp-subscriptions'
 import { EmptyState, PageHeader } from '@/components/page-header'
+import { PagePending } from '@/components/page-pending'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -43,22 +46,58 @@ import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useToast } from '@/components/ui/toast'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { usePreferences } from '@/lib/preferences'
+import {
+  apiKeysOptions, clientsOptions, grantsOptions, mcpSubscriptionsOptions, recentEventsOptions, subscriptionsOptions,
+} from '@/lib/queries/developer'
+import { domainsOptions, inboxesOptions } from '@/lib/queries/mail'
+import { canManage, currentWorkspace } from '@/lib/queries/session'
 import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/lib/workspace'
-import { createScopedApiKey, listApiKeys, revokeApiKey } from '@/server/api-keys.functions'
+import { createScopedApiKey, revokeApiKey } from '@/server/api-keys.functions'
 import {
   createEventSubscription,
-  listEvents,
-  listEventSubscriptions,
   listWebhookDeliveries,
   renewEventSubscription,
   revokeEventSubscription,
 } from '@/server/events.functions'
-import { listInboxes } from '@/server/inboxes.functions'
-import { listOAuthClients, listOAuthGrants, registerOAuthClient, revokeOAuthGrant } from '@/server/oauth.functions'
+import { registerOAuthClient, revokeOAuthGrant } from '@/server/oauth.functions'
+
+const developerTab = z.enum(['apiKeys', 'mcp', 'oauth', 'webhooks'])
+
+function visibleTab(tab: z.infer<typeof developerTab> | undefined, manager: boolean) {
+  return tab && tab !== 'apiKeys' ? tab : manager ? 'apiKeys' : 'oauth'
+}
 
 export const Route = createFileRoute('/_app/developer')({
+  validateSearch: z.object({ tab: developerTab.optional() }),
+  loaderDeps: ({ search }) => ({ tab: search.tab }),
+  loader: async ({ context: { queryClient }, deps }) => {
+    void queryClient.prefetchQuery(clientsOptions)
+    void queryClient.prefetchQuery(grantsOptions)
+    const org = await currentWorkspace(queryClient)
+    const manager = canManage(org)
+    const tab = visibleTab(deps.tab, manager)
+    if (tab === 'oauth') {
+      await Promise.all([queryClient.ensureQueryData(clientsOptions), queryClient.ensureQueryData(grantsOptions)])
+    }
+    if (!org) return
+    void queryClient.prefetchQuery(recentEventsOptions(org.id))
+    if (manager) {
+      void queryClient.prefetchQuery(inboxesOptions(org.id))
+      void queryClient.prefetchQuery(subscriptionsOptions(org.id))
+      await queryClient.ensureQueryData(apiKeysOptions(org.id))
+    }
+    if (tab === 'webhooks') {
+      await Promise.all([
+        queryClient.ensureQueryData(recentEventsOptions(org.id)),
+        manager && queryClient.ensureQueryData(subscriptionsOptions(org.id)),
+        manager && queryClient.ensureInfiniteQueryData(mcpSubscriptionsOptions(org.id)),
+      ])
+    }
+  },
+  pendingComponent: PagePending,
   component: DeveloperPage,
 })
 
@@ -73,16 +112,7 @@ const CORE_EVENT_TYPES = [
 
 const SCOPE_PRESETS: Record<'readOnly' | 'mailAgent' | 'events' | 'full', Scope[]> = {
   readOnly: ['inboxes:read', 'messages:read', 'attachments:read', 'metrics:read', 'events:read'],
-  mailAgent: [
-    'inboxes:read',
-    'messages:read',
-    'messages:send',
-    'drafts:manage',
-    'attachments:read',
-    'labels:manage',
-    'events:read',
-    'events:manage',
-  ],
+  mailAgent: [...MAIL_AGENT_SCOPES],
   events: ['inboxes:read', 'messages:read', 'events:read', 'events:manage'],
   full: [...scopeSchema.options],
 }
@@ -180,18 +210,108 @@ function OAuthRegistration() {
   )
 }
 
+function KeyAccessSelector({ kind, options, ids, onChange, status }: {
+  kind: 'domains' | 'inboxes'
+  options: { id: string; label: string; verified?: boolean }[]
+  ids: string[] | null
+  onChange: (ids: string[] | null) => void
+  status: 'pending' | 'error' | 'success'
+}) {
+  const { t } = useTranslation()
+  const domains = kind === 'domains'
+  return (
+    <fieldset className="space-y-2">
+      <legend className="text-xs font-medium">{t(domains ? 'nav.domains' : 'nav.inboxes')}</legend>
+      <div className="flex flex-wrap items-start gap-x-4 gap-y-2 text-sm">
+        <label className="flex items-start gap-2">
+          <input type="radio" name={kind} className="mt-1" checked={ids === null} onChange={() => onChange(null)} />
+          <span>
+            {t(domains ? 'developer.keyAllDomains' : 'developer.keyAllDomainInboxes')}
+            {domains && <span className="block text-xs text-muted-foreground">{t('developer.keyAllDomainsHint')}</span>}
+          </span>
+        </label>
+        <label className="flex items-center gap-2">
+          <input type="radio" name={kind} checked={ids !== null} onChange={() => onChange([])} />
+          {t(domains ? 'developer.keySelectedDomains' : 'developer.keySelectedInboxes')}
+        </label>
+      </div>
+      {ids !== null && (
+        <div className="flex max-h-40 flex-wrap gap-2 overflow-y-auto">
+          {options.length === 0 && (
+            <p className="text-xs text-muted-foreground" role="status">
+              {status === 'pending' ? t('common.loading') : status === 'error' ? t('common.unexpectedError')
+                : t(domains ? 'domains.emptyTitle' : 'inboxes.emptyTitle')}
+            </p>
+          )}
+          {options.map(({ id, label, verified }) => {
+            const selected = ids.includes(id)
+            return (
+              <label
+                key={id}
+                className={cn(
+                  'inline-flex max-w-full items-center gap-2 rounded-md border px-3 py-1.5 text-xs cursor-pointer transition-colors',
+                  selected ? 'border-primary/40 bg-accent text-accent-foreground' : 'bg-card hover:bg-muted',
+                )}
+              >
+                <Checkbox
+                  checked={selected}
+                  disabled={!selected && ids.length >= MAX_KEY_RESTRICTION_IDS}
+                  onCheckedChange={(checked) => onChange(checked ? [...ids, id] : ids.filter((value) => value !== id))}
+                />
+                {!domains && <Inbox className="size-3 shrink-0 text-muted-foreground" />}
+                <span className="break-all font-mono text-2xs">{label}</span>
+                {domains && <Badge variant="outline">{t(verified ? 'common.verified' : 'developer.keyUnverified')}</Badge>}
+              </label>
+            )
+          })}
+        </div>
+      )}
+    </fieldset>
+  )
+}
+
+function KeyAccessSummary({ domains, inboxes }: { domains?: string[]; inboxes?: string[] }) {
+  const { t } = useTranslation()
+  const summary = t('developer.keyAccessSummary', {
+    domains: domains ? t('developer.keyDomainCount', { count: domains.length }) : t('developer.keyAllDomains'),
+    inboxes: inboxes ? t('developer.keyInboxCount', { count: inboxes.length }) : t('metrics.allInboxes'),
+  })
+  return (
+    <div className="mt-1 text-xs text-muted-foreground">
+      {!domains && !inboxes ? summary : (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span tabIndex={0} className="cursor-help">{summary}</span>
+          </TooltipTrigger>
+          <TooltipContent className="max-h-56 overflow-y-auto break-all">
+            {domains?.map((name) => <div key={name}>{name}</div>)}
+            {inboxes?.map((email) => <div key={email}>{email}</div>)}
+          </TooltipContent>
+        </Tooltip>
+      )}
+    </div>
+  )
+}
+
 function DeveloperPage() {
   const { t } = useTranslation()
   const { notify } = useToast()
   const { locale, timezone } = usePreferences()
-  const { organizationId, isPlatformAdmin } = useWorkspace()
+  const { organizationId, activeOrganization, isPlatformAdmin } = useWorkspace()
+  const manager = canManage(activeOrganization)
+  const managedId = manager ? organizationId : null
+  const navigate = useNavigate()
+  const tab = visibleTab(Route.useSearch().tab, manager)
+  const hydrated = useHydrated()
   const queryClient = useQueryClient()
 
   // API Key creation state
   const [keyOpen, setKeyOpen] = useState(false)
   const [keyName, setKeyName] = useState('')
   const [keyScopes, setKeyScopes] = useState<Scope[]>(SCOPE_PRESETS.mailAgent)
-  const [keyInboxIds, setKeyInboxIds] = useState<string[]>([])
+  // null grants all, while an empty selection must never be submitted as unrestricted.
+  const [keyDomainIds, setKeyDomainIds] = useState<string[] | null>(null)
+  const [keyInboxIds, setKeyInboxIds] = useState<string[] | null>(null)
   const [keyExpiryDays, setKeyExpiryDays] = useState('90')
   const [issuedSecret, setIssuedSecret] = useState<string | null>(null)
 
@@ -204,42 +324,39 @@ function DeveloperPage() {
   const [selectedSubId, setSelectedSubId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const inboxesQuery = useQuery({
-    queryKey: ['inboxes', organizationId],
-    enabled: Boolean(organizationId),
-    queryFn: () => listInboxes({ data: { organizationId: organizationId! } }),
+  const inboxesQuery = useQuery(inboxesOptions(managedId))
+  const keysQuery = useQuery(apiKeysOptions(managedId))
+  const domainsQuery = useQuery({
+    ...domainsOptions(managedId),
+    enabled: Boolean(managedId && (keyOpen || keysQuery.data?.some((key) => key.domainIds))),
   })
-  const keysQuery = useQuery({
-    queryKey: ['api-keys', organizationId],
-    enabled: Boolean(organizationId),
-    queryFn: () => listApiKeys({ data: { organizationId: organizationId! } }),
-  })
-  const oauthClientsQuery = useQuery({
-    queryKey: ['oauth-clients'],
-    queryFn: () => listOAuthClients(),
-  })
-  const oauthGrantsQuery = useQuery({
-    queryKey: ['oauth-grants'],
-    queryFn: () => listOAuthGrants(),
-  })
-  const subsQuery = useQuery({
-    queryKey: ['event-subs', organizationId],
-    enabled: Boolean(organizationId),
-    queryFn: () => listEventSubscriptions({ data: { organizationId: organizationId!, limit: 50 } }),
-  })
-  const eventsQuery = useQuery({
-    queryKey: ['events-recent', organizationId],
-    enabled: Boolean(organizationId),
-    queryFn: () => listEvents({ data: { organizationId: organizationId!, limit: 20 } }),
-  })
+  const keyDomains = domainsQuery.data ?? []
+  const allInboxes = inboxesQuery.data ?? []
+  const keyInboxes = allInboxes.filter((inbox) => !keyDomainIds || keyDomainIds.includes(inbox.domainId))
+  const domainNames = new Map(keyDomains.map(({ id, name }) => [id, name]))
+  const inboxNames = new Map(allInboxes.map(({ id, email }) => [id, email]))
+  const invalidAccess = keyDomainIds?.length === 0 || keyInboxIds?.length === 0
+
+  function changeKeyDomains(ids: string[] | null) {
+    setKeyDomainIds(ids)
+    if (ids && keyInboxIds) {
+      setKeyInboxIds(allInboxes.filter((inbox) => ids.includes(inbox.domainId) && keyInboxIds.includes(inbox.id))
+        .map((inbox) => inbox.id))
+    }
+  }
+
+  const oauthClientsQuery = useQuery(clientsOptions)
+  const oauthGrantsQuery = useQuery(grantsOptions)
+  const subsQuery = useQuery(subscriptionsOptions(managedId))
+  const eventsQuery = useQuery(recentEventsOptions(organizationId))
   const deliveriesQuery = useQuery({
-    queryKey: ['webhook-deliveries', organizationId, selectedSubId],
-    enabled: Boolean(organizationId && selectedSubId),
+    queryKey: ['webhook-deliveries', managedId, selectedSubId],
+    enabled: Boolean(managedId && selectedSubId),
     queryFn: () =>
-      listWebhookDeliveries({ data: { organizationId: organizationId!, subscriptionId: selectedSubId!, limit: 25 } }),
+      listWebhookDeliveries({ data: { organizationId: managedId!, subscriptionId: selectedSubId!, limit: 25 } }),
   })
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-domain.example'
+  const origin = hydrated ? window.location.origin : 'https://your-domain.example'
   const mcpUrl = `${origin}/mcp`
   const mcpSnippet = JSON.stringify(
     {
@@ -257,7 +374,7 @@ function DeveloperPage() {
 
   async function handleCreateKey(event: FormEvent) {
     event.preventDefault()
-    if (!organizationId || keyScopes.length === 0) return
+    if (!manager || !organizationId || keyScopes.length === 0 || invalidAccess) return
     setBusy(true)
     try {
       const days = Math.max(1, Math.min(365, Number(keyExpiryDays) || 90))
@@ -266,14 +383,16 @@ function DeveloperPage() {
           organizationId,
           name: keyName.trim(),
           scopes: keyScopes,
-          ...(keyInboxIds.length > 0 ? { inboxIds: keyInboxIds } : {}),
+          ...(keyDomainIds && { domainIds: keyDomainIds }),
+          ...(keyInboxIds && { inboxIds: keyInboxIds }),
           expiresIn: days * 86400,
         },
       })
       setIssuedSecret(created.key)
       setKeyOpen(false)
       setKeyName('')
-      setKeyInboxIds([])
+      setKeyDomainIds(null)
+      setKeyInboxIds(null)
       void queryClient.invalidateQueries({ queryKey: ['api-keys', organizationId] })
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
@@ -284,7 +403,7 @@ function DeveloperPage() {
 
   async function handleCreateSub(event: FormEvent) {
     event.preventDefault()
-    if (!organizationId || subEvents.length === 0) return
+    if (!manager || !organizationId || subEvents.length === 0) return
     setBusy(true)
     try {
       const days = Math.max(1, Math.min(365, Number(subDays) || 30))
@@ -336,7 +455,7 @@ function DeveloperPage() {
         }
       />
 
-      {issuedSecret && (
+      {manager && issuedSecret && (
         <Alert variant="warning">
           <ShieldAlert className="size-4" />
           <AlertTitle>{t('developer.keyCreatedNotice')}</AlertTitle>
@@ -354,7 +473,7 @@ function DeveloperPage() {
         </Alert>
       )}
 
-      {issuedWebhookSecret && (
+      {manager && issuedWebhookSecret && (
         <Alert variant="warning">
           <ShieldAlert className="size-4" />
           <AlertTitle>{t('developer.signingSecretNotice')}</AlertTitle>
@@ -372,9 +491,11 @@ function DeveloperPage() {
         </Alert>
       )}
 
-      <Tabs defaultValue="apiKeys">
+      <Tabs value={tab} onValueChange={next => void navigate({
+        to: '/developer', search: next === 'apiKeys' ? {} : { tab: developerTab.parse(next) }, replace: true,
+      })}>
         <TabsList>
-          <TabsTrigger value="apiKeys" className="gap-1.5">
+          {manager && <TabsTrigger value="apiKeys" className="gap-1.5">
             <KeyRound className="size-3.5" />
             <span>{t('developer.tabs.apiKeys')}</span>
             {activeKeyCount > 0 && (
@@ -382,7 +503,7 @@ function DeveloperPage() {
                 {activeKeyCount}
               </Badge>
             )}
-          </TabsTrigger>
+          </TabsTrigger>}
           <TabsTrigger value="mcp" className="gap-1.5">
             <Cpu className="size-3.5" />
             <span>{t('developer.tabs.mcp')}</span>
@@ -394,7 +515,7 @@ function DeveloperPage() {
           <TabsTrigger value="webhooks" className="gap-1.5">
             <Webhook className="size-3.5" />
             <span>{t('developer.tabs.webhooks')}</span>
-            {activeSubCount > 0 && (
+            {manager && hydrated && activeSubCount > 0 && (
               <Badge variant="secondary" className="px-1.5 py-0 tabular-nums">
                 {activeSubCount}
               </Badge>
@@ -403,7 +524,7 @@ function DeveloperPage() {
         </TabsList>
 
         {/* API Keys */}
-        <TabsContent value="apiKeys">
+        {manager && <TabsContent value="apiKeys">
           <Card>
             <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-4 border-b">
               <div className="flex items-start gap-3">
@@ -471,6 +592,10 @@ function DeveloperPage() {
                               </Badge>
                             )}
                           </div>
+                          <KeyAccessSummary
+                            domains={k.domainIds?.map((id) => domainNames.get(id) ?? id)}
+                            inboxes={k.inboxIds?.map((id) => inboxNames.get(id) ?? id)}
+                          />
                         </TableCell>
                         <TableCell className="text-right tabular-nums font-medium">
                           {formatNumber(k.requestsInWindow ?? 0, locale)}
@@ -496,6 +621,7 @@ function DeveloperPage() {
                                 if (!organizationId) return
                                 await revokeApiKey({ data: { organizationId, keyId: k.id } })
                                 void queryClient.invalidateQueries({ queryKey: ['api-keys', organizationId] })
+                                void queryClient.invalidateQueries({ queryKey: ['mcp-event-subs', organizationId] })
                                 notify(t('common.savedSuccessfully'), 'success')
                               }}
                             >
@@ -510,7 +636,7 @@ function DeveloperPage() {
               )}
             </CardContent>
           </Card>
-        </TabsContent>
+        </TabsContent>}
 
         {/* MCP Server */}
         <TabsContent value="mcp">
@@ -610,6 +736,7 @@ function DeveloperPage() {
                         onClick={async () => {
                           await revokeOAuthGrant({ data: { grantId: grant.id } })
                           void queryClient.invalidateQueries({ queryKey: ['oauth-grants'] })
+                          void queryClient.invalidateQueries({ queryKey: ['mcp-event-subs'] })
                           notify(t('common.savedSuccessfully'), 'success')
                         }}
                       >
@@ -661,7 +788,7 @@ function DeveloperPage() {
 
         {/* Events & Webhooks */}
         <TabsContent value="webhooks" className="space-y-5">
-          <Card>
+          {manager && <Card>
             <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-4 border-b">
               <div className="flex items-start gap-3">
                 <TintedIcon icon={Webhook} tone="neutral" />
@@ -803,7 +930,9 @@ function DeveloperPage() {
                 </div>
               )}
             </CardContent>
-          </Card>
+          </Card>}
+
+          {managedId && <McpSubscriptions organizationId={managedId} />}
 
           <Card>
             <CardHeader className="pb-3">
@@ -839,7 +968,7 @@ function DeveloperPage() {
       </Tabs>
 
       {/* Redesigned Create API Key Modal */}
-      <Dialog open={keyOpen} onOpenChange={setKeyOpen}>
+      <Dialog open={manager && keyOpen} onOpenChange={setKeyOpen}>
         <DialogContent padded={false} className="max-w-2xl">
           <div className="border-b px-6 py-4">
             <DialogHeader icon={<TintedIcon icon={KeyRound} tone="primary" />}>
@@ -957,45 +1086,36 @@ function DeveloperPage() {
                 </div>
               </div>
 
-              {(inboxesQuery.data?.length ?? 0) > 0 && (
-                <div className="space-y-2">
-                  <Label>{t('developer.keyInboxScope')}</Label>
-                  <div className="flex flex-wrap gap-2">
-                    {inboxesQuery.data!.map((inbox) => {
-                      const selected = keyInboxIds.includes(inbox.id)
-                      return (
-                        <label
-                          key={inbox.id}
-                          className={cn(
-                            'inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs cursor-pointer transition-colors',
-                            selected
-                              ? 'border-primary/40 bg-accent text-accent-foreground'
-                              : 'bg-card hover:bg-muted',
-                          )}
-                        >
-                          <Checkbox
-                            checked={selected}
-                            onCheckedChange={(isChecked) =>
-                              setKeyInboxIds((prev) =>
-                                isChecked ? [...prev, inbox.id] : prev.filter((id) => id !== inbox.id),
-                              )
-                            }
-                          />
-                          <Inbox className="size-3 text-muted-foreground" />
-                          <span className="font-mono text-2xs">{inbox.email}</span>
-                        </label>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
+              <fieldset className="space-y-3">
+                <legend className="text-sm font-medium">{t('developer.keyAccess')}</legend>
+                <KeyAccessSelector
+                  kind="domains"
+                  ids={keyDomainIds}
+                  options={keyDomains.map(({ id, name, status }) => ({ id, label: name, verified: status === 'verified' }))}
+                  status={domainsQuery.status}
+                  onChange={changeKeyDomains}
+                />
+                {keyDomainIds && !keyInboxIds && keyScopes.includes('providers:manage') && (
+                  <p className="text-xs text-muted-foreground" role="note">{t('developer.keyProviderScopeHint')}</p>
+                )}
+                <KeyAccessSelector
+                  kind="inboxes"
+                  ids={keyInboxIds}
+                  options={keyInboxes.map(({ id, email }) => ({ id, label: email }))}
+                  status={inboxesQuery.status}
+                  onChange={setKeyInboxIds}
+                />
+                {keyInboxIds && keyScopes.includes('inboxes:manage') && (
+                  <p className="text-xs text-muted-foreground" role="note">{t('developer.keyInboxLimitHint')}</p>
+                )}
+              </fieldset>
             </DialogBody>
 
             <DialogFooter className="border-t bg-muted/40 px-6 py-3.5">
               <Button type="button" variant="outline" onClick={() => setKeyOpen(false)}>
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" disabled={busy || keyScopes.length === 0}>
+              <Button type="submit" disabled={busy || keyScopes.length === 0 || invalidAccess}>
                 <KeyRound className="size-3.5" />
                 <span>{busy ? t('common.creating') : t('common.create')}</span>
               </Button>
@@ -1005,7 +1125,7 @@ function DeveloperPage() {
       </Dialog>
 
       {/* Redesigned Create Webhook Subscription Modal */}
-      <Dialog open={subOpen} onOpenChange={setSubOpen}>
+      <Dialog open={manager && subOpen} onOpenChange={setSubOpen}>
         <DialogContent padded={false} className="max-w-lg">
           <div className="border-b px-6 py-4">
             <DialogHeader icon={<TintedIcon icon={Webhook} tone="primary" />}>

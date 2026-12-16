@@ -43,7 +43,8 @@ OpenAgentInbox is an open-source, self-hosted, multi-user, agent-native email pl
    - `message_embeddings` (stored arrays, generated `pgvector` column when enabled, model and source revision, chunk index).
    - `ai_provider_configs` (admin-configured embedding & reranker endpoints/models, encrypted API keys).
 8. **Events, Webhooks & Durable Jobs:**
-   - `outbox_events` (transactional outbox populated in the same DB transaction as state changes).
+   - `outbox_events` (transactional outbox populated in the same DB transaction as state changes) and `event_positions` (per-organization cursor and retention boundary).
+   - `mcp_event_subscriptions` and `mcp_event_streams` (principal-scoped callbacks, retry positions and cancellable POST stream leases). See [MCP Events](mcp-events.md).
    - `event_subscriptions` (org/inbox filters, event types, target URL, encrypted signing secret, expiration, active/revoked status).
    - `webhook_deliveries` (Standard Webhooks ID, attempt count, next retry timestamp, response status, error).
    - `background_jobs` (Postgres `FOR UPDATE SKIP LOCKED` durable job queue with `job_type`, `payload`, `run_at`, `attempts`, `max_attempts`, `locked_at`, `locked_by`, `last_error`).

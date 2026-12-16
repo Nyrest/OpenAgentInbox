@@ -17,10 +17,15 @@ type CreateAdministratorResult =
   | { ok: true }
   | { ok: false; code: InitialAdminError['code'] | 'invalid_token' }
 
+let initialized = false
+
 export const getInitialSetupStatus = createServerFn().handler(async () => {
   setResponseHeader('Cache-Control', 'private, no-store')
-  const { db } = await getWebRuntime()
-  return { needsAdmin: !(await hasPlatformAdmin(db)) }
+  if (!initialized) {
+    const { db } = await getWebRuntime()
+    if (await hasPlatformAdmin(db)) initialized = true
+  }
+  return { needsAdmin: !initialized }
 })
 
 export const createInitialAdministrator = createServerFn({ method: 'POST' })

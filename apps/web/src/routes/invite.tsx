@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -17,6 +18,7 @@ export const Route = createFileRoute('/invite')({
 })
 
 function InvitationPage() {
+  const queryClient = useQueryClient()
   const { t } = useTranslation()
   const [target, setTarget] = useState<Awaited<ReturnType<typeof getOrganizationInvitation>> | undefined>(undefined)
   const [token, setToken] = useState('')
@@ -76,6 +78,7 @@ function InvitationPage() {
     try {
       const result = await authClient.signOut()
       if (result.error) throw new Error()
+      queryClient.clear()
       window.location.assign('/invite')
     } catch {
       setError(true)

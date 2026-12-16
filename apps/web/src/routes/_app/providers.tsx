@@ -1,3 +1,6 @@
+import { PagePending } from '@/components/page-pending'
+import { providersOptions } from '@/lib/queries/mail'
+import { canManage, managerWorkspace } from '@/lib/queries/session'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { BookOpen, CheckCircle2, ChevronRight, ExternalLink, Pencil, Plug, Plus, Sparkles, Trash2, Wand2, Webhook } from 'lucide-react'
@@ -29,7 +32,14 @@ import { fieldLabel, VERIFIED_VENDOR_LINKS, type MailProviderDriver } from '@/li
 import { useWorkspace } from '@/lib/workspace'
 import { deleteProviderConnection, listProviderConnections, testProviderConnection, updateProviderConnection } from '@/server/providers.functions'
 
-export const Route = createFileRoute('/_app/providers')({ component: ProvidersPage })
+export const Route = createFileRoute('/_app/providers')({
+  loader: async ({ context: { queryClient } }) => {
+    const org = await managerWorkspace(queryClient)
+    await queryClient.ensureQueryData(providersOptions(org.id))
+  },
+  pendingComponent: PagePending,
+  component: ProvidersPage,
+})
 
 type ProviderRow = Awaited<ReturnType<typeof listProviderConnections>>[number]
 type TestResult = Awaited<ReturnType<typeof testProviderConnection>>
@@ -108,9 +118,9 @@ function GuidedProviderCreate({ organizationId, driver, onManual, onConnected, o
 function ProvidersPage() {
   const { t, i18n } = useTranslation()
   const { notify } = useToast()
-  const { organizationId } = useWorkspace()
+  const { organizationId, activeOrganization } = useWorkspace()
   const queryClient = useQueryClient()
-  const queryKey = ['providers', organizationId]
+  const queryKey = providersOptions(organizationId).queryKey
   const refreshProviders = () => queryClient.invalidateQueries({ queryKey })
 
   const [chooserOpen, setChooserOpen] = useState(false)
@@ -128,11 +138,7 @@ function ProvidersPage() {
   const [manualCreate, setManualCreate] = useState(false)
   const [setup, setSetup] = useState<{ id: string; driver: 'cloudflare' | 'ses'; region?: string } | null>(null)
 
-  const providersQuery = useQuery({
-    queryKey,
-    enabled: Boolean(organizationId),
-    queryFn: () => listProviderConnections({ data: { organizationId: organizationId! } }),
-  })
+  const providersQuery = useQuery({ ...providersOptions(organizationId), enabled: canManage(activeOrganization) })
   const providers = providersQuery.data ?? []
   const selected = providers.find((provider) => provider.id === selectedId)
   const selectedNames = selected ? domainNames(selected) : []
@@ -284,6 +290,7 @@ function ProvidersPage() {
     )
   }
 
+  if (!canManage(activeOrganization)) return null
   return (
     <div className="workspace-page animate-page-in" data-route="providers">
       <PageHeader
@@ -497,7 +504,7 @@ function ProvidersPage() {
                         </Button>
                         {createdId === selected.id && (
                           <Button size="sm" asChild>
-                            <Link to="/domains" onClick={closeDetail}>{t('providers.addDomain')}</Link>
+                            <Link to="/domains" search={{ add: true }} onClick={closeDetail}>{t('providers.addDomain')}</Link>
                           </Button>
                         )}
                       </div>

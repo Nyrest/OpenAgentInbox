@@ -8,7 +8,7 @@ import {
 import { ConflictError, NotFoundError, ValidationError, type ActorContext, type ProviderCapabilities } from "@openagentinbox/shared";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { AuthzService } from "./authz";
+import { requireAllowedDomain, type AuthzService } from "./authz";
 import { MailDeliveryTest, type DeliveryTestStatusInput, type StartDeliveryTestInput } from "./delivery-test";
 import { createDomainSchema, DomainDnsUnavailableError, type DomainService } from "./domain-service";
 import type { DomainSetupService, DomainSetupView } from "./domain-setup";
@@ -103,8 +103,9 @@ export class MailOnboardingService {
   async detect(actor: ActorContext, organizationId: string, input: DetectMailDomainInput): Promise<MailDomainDetection> {
     await this.authorize(actor, organizationId);
     const { domain } = parse(detectMailDomainInputSchema, input);
-    const [nameservers, mx, existing, rows] = await Promise.all([
-      lookupNameservers(this.dns, domain), this.apexMx(domain), this.findDomain(organizationId, domain), this.connectionRows(organizationId, true),
+    const existing = await this.findDomain(actor, organizationId, domain);
+    const [nameservers, mx, rows] = await Promise.all([
+      lookupNameservers(this.dns, domain), this.apexMx(domain), this.connectionRows(organizationId, true),
     ]);
     const dnsHost = detectDnsHost(nameservers);
     const mailHost = detectMailHost(mx);
@@ -165,6 +166,9 @@ export class MailOnboardingService {
     await this.authorize(actor, organizationId);
     await this.authz.requireOrganization(actor, organizationId, managers, "providers:manage");
     const candidate = parse(connectMailAccountInputSchema, input);
+    if (actor.domainIds && candidate.driver === "cloudflare" && candidate.domain) {
+      await this.findDomain(actor, organizationId, candidate.domain);
+    }
     const origin = await this.options.publicOrigin();
     if (candidate.roles.receive || (candidate.driver !== "cloudflare" && candidate.roles.send)) {
       const problem = publicOriginProblem(origin);
@@ -180,17 +184,17 @@ export class MailOnboardingService {
   async start(actor: ActorContext, organizationId: string, input: StartMailDomainInput): Promise<DomainSetupView> {
     await this.authorize(actor, organizationId);
     const { domain, providerId, manual } = parse(startMailDomainInputSchema, input);
+    let existing = await this.findDomain(actor, organizationId, domain);
     const connection = await this.providers.readConnectionSettings(organizationId, providerId);
     if (!connection.enabled || (!connection.capabilities.receive && !connection.capabilities.send)) {
       throw new ValidationError("This mail service is unavailable");
     }
-    let existing = await this.findDomain(organizationId, domain);
     if (!existing) {
       try {
         existing = await this.domains.create(actor, organizationId, { name: domain });
       } catch (error) {
         if (!(error instanceof ConflictError)) throw error;
-        existing = await this.findDomain(organizationId, domain);
+        existing = await this.findDomain(actor, organizationId, domain);
         if (!existing) throw error;
       }
     }
@@ -347,9 +351,10 @@ export class MailOnboardingService {
         enabledOnly ? eq(providerConnections.enabled, true) : undefined)).orderBy(providerConnections.name, providerConnections.id);
   }
 
-  private async findDomain(organizationId: string, name: string) {
+  private async findDomain(actor: ActorContext, organizationId: string, name: string) {
     const [row] = await this.db.select({ id: domains.id, receiveProviderId: domains.receiveProviderId, sendProviderId: domains.sendProviderId })
       .from(domains).where(and(eq(domains.organizationId, organizationId), eq(sql`lower(${domains.name})`, name))).limit(1);
+    requireAllowedDomain(actor, row?.id);
     return row;
   }
 

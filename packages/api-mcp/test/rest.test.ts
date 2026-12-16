@@ -9,7 +9,7 @@ import {
   apiIdempotency, backgroundJobs, createDbClient, domains, eventSubscriptions, inboxes, member, messages as messageTable,
   organization, rateLimitWindows, runMigrations, threads, user,
 } from "@openagentinbox/db";
-import { type Scope } from "@openagentinbox/shared";
+import { errorEnvelopeSchema, MAIL_AGENT_SCOPES, type Scope } from "@openagentinbox/shared";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
 import { eq } from "drizzle-orm";
 import { createRestHandler, getOpenApiDocument, MachineRateLimiter, renderApiReference, type TransportServices } from "../src";
@@ -28,6 +28,9 @@ const authz = new AuthzService(db, {
   async verifySession() { cookieChecks++; return { userId: "user-a" }; },
   async verifyApiKey(key) {
     if (key === "valid") return { organizationId: "org-a", credentialId: "key-a", scopes };
+    if (key === "mail-agent") return {
+      organizationId: "org-a", credentialId: "agent-key", domainIds: ["domain-a"], scopes: [...MAIL_AGENT_SCOPES],
+    };
     if (key === "limited") return {
       organizationId: "org-a", credentialId: "key-limited", inboxIds: ["box-a"], scopes: ["inboxes:read", "messages:read"],
     };
@@ -129,6 +132,20 @@ test("lists inbox pages without returning other tenants' inboxes or changing the
   const restricted = await request("/inboxes?limit=1", {}, "limited");
   expect(await restricted.json()).toMatchObject({ items: [{ id: "box-a" }], nextCursor: null });
   expect((await request("/inboxes?cursor=box-b")).status).toBe(400);
+});
+
+test("REST Mail Agent creates inboxes only on allowed domains, including keyed writes", async () => {
+  await db.insert(domains).values({
+    id: "other-org-a-domain", organizationId: "org-a", name: "elsewhere.example.com", status: "verified",
+  });
+  const create = (domainId: string) => request("/organizations/org-a/inboxes",
+    json("POST", { domainId, localPart: "mail-agent" }, `agent-${domainId}`), "mail-agent");
+  const denied = await create("other-org-a-domain");
+  expect(denied.status).toBe(403);
+  expect(errorEnvelopeSchema.parse(await denied.json()).error.code).toBe("domain_not_allowed");
+  const created = await create("domain-a");
+  expect(created.status).toBe(201);
+  expect(await created.json()).toMatchObject({ domainId: "domain-a", email: "mail-agent@example.com" });
 });
 
 test("auth rate limits credentials independently and hash fallback ignores Bearer casing", async () => {

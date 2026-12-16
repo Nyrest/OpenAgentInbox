@@ -470,3 +470,24 @@
   overflow-x: auto;
   display: block;
 }
+
+@keyframes page-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(.82); }
+}
+
+.page-progress[aria-busy="true"] {
+  animation: page-progress 8s cubic-bezier(.05, .55, .2, 1) forwards;
+}
+
+.page-progress[aria-busy="false"] {
+  opacity: 0;
+  transition: opacity 200ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-progress[aria-busy] {
+    animation: none;
+    transition: none;
+  }
+}

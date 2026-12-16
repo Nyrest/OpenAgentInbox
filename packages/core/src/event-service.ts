@@ -1,35 +1,32 @@
 import { randomBytes } from "node:crypto";
 import {
-  eventSubscriptions, inboxes, labels, outboxEvents, webhookDeliveries, encryptSecret, type Db,
+  apikey, eventSubscriptions, inboxes, labels, mcpEventSubscriptions as mcpSubs, oauthAccessToken, oauthClient,
+  outboxEvents, webhookDeliveries, encryptSecret, type Db,
 } from "@openagentinbox/db";
 import { ForbiddenError, NotFoundError, ValidationError, type ActorContext } from "@openagentinbox/shared";
-import { assertSafeExternalUrl, type HostResolver } from "@openagentinbox/shared/ssrf";
-import { and, desc, eq, exists, gte, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { assertSafeExternalUrl } from "@openagentinbox/shared/ssrf";
+import { and, desc, eq, exists, gt, gte, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { AuthzService } from "./authz";
 import {
-  canonicalEventType, createSubscriptionSchema, eventListSchema, eventTypeVariants, renewSubscriptionSchema,
-  subscriptionListSchema, subscriptionLocatorSchema, webhookDeliveryListSchema,
+  canonicalEventType, createSubscriptionSchema, eventListSchema, eventMetadata, eventTypeVariants, renewSubscriptionSchema,
+  mcpSubscriptionListSchema, subscriptionListSchema, subscriptionLocatorSchema, webhookDeliveryListSchema,
 } from "./event-input";
 import { visibleInboxPredicate } from "./inbox-service";
 import { decodeMailCursor, mailPage, parseMailInput } from "./mail-input";
 import type { MailTransaction } from "./mail-storage";
+import { McpEventService, type McpEventOptions } from "./mcp-event-service";
 
-type EventRow = typeof outboxEvents.$inferSelect;
 type Subscription = typeof eventSubscriptions.$inferSelect;
 type QueryDb = Pick<Db, "select">;
 const managers = ["owner", "admin"] as const;
-
-const metadataKeys = ["messageId", "threadId", "draftId", "scheduledId", "recipient", "status", "ruleId"] as const;
-
-export function eventMetadata(value: EventRow["metadata"]) {
-  const metadata: Partial<Record<typeof metadataKeys[number], string>> = {};
-  for (const key of metadataKeys) {
-    const entry = value[key];
-    if (typeof entry === "string" && entry.length <= 512) metadata[key] = entry;
-  }
-  return metadata;
-}
+const keyOwner = and(eq(mcpSubs.credential, "apiKey"), eq(apikey.id, mcpSubs.credentialId),
+  eq(apikey.referenceId, mcpSubs.organizationId), eq(apikey.configId, "organization"));
+const tokenOwner = and(eq(mcpSubs.credential, "oauth"), eq(oauthAccessToken.id, mcpSubs.credentialId));
+const activeCredential = or(
+  and(eq(apikey.enabled, true), or(isNull(apikey.expiresAt), gt(apikey.expiresAt, sql`now()`))),
+  and(gt(oauthAccessToken.expiresAt, sql`now()`), isNull(oauthAccessToken.revoked), sql`${oauthClient.disabled} is not true`),
+);
 
 function expiry(value: string): Date {
   const date = new Date(value);
@@ -52,11 +49,15 @@ function subscriptionView(row: Subscription) {
 }
 
 export class EventService {
+  readonly mcp: McpEventService;
+
   constructor(
     private readonly db: Db,
     private readonly authz: AuthzService,
-    private readonly options: { resolveHostname?: HostResolver; encryptionKey?: string } = {},
-  ) {}
+    private readonly options: McpEventOptions = {},
+  ) {
+    this.mcp = new McpEventService(db, options);
+  }
 
   async listEvents(actor: ActorContext, input: z.input<typeof eventListSchema>) {
     const data = parseMailInput(eventListSchema, input);
@@ -67,7 +68,7 @@ export class EventService {
       eq(outboxEvents.organizationId, data.organizationId),
       data.inboxId ? eq(outboxEvents.inboxId, data.inboxId) : or(
         this.visible(actor, data.organizationId, outboxEvents.inboxId),
-        actor.inboxIds === undefined ? isNull(outboxEvents.inboxId) : undefined,
+        !actor.inboxIds && !actor.domainIds ? isNull(outboxEvents.inboxId) : undefined,
       ),
       data.eventTypes ? inArray(outboxEvents.eventType, [...new Set(data.eventTypes.flatMap(eventTypeVariants))]) : undefined,
       data.from ? gte(outboxEvents.occurredAt, new Date(data.from)) : undefined,
@@ -94,6 +95,59 @@ export class EventService {
         and(sql`${time} = ${cursor[0].toISOString()}::timestamptz`, lt(eventSubscriptions.id, cursor[1]))) : undefined,
     )).orderBy(desc(time), desc(eventSubscriptions.id)).limit(data.limit + 1);
     return mailPage(rows.map(subscriptionView), data.limit, (row) => row.createdAt);
+  }
+
+  // Workspace oversight is session-only. MCP callers manage their own
+  // principal's subscriptions through the native events methods.
+  private async requireMcpManager(actor: ActorContext, organizationId: string, db: QueryDb = this.db) {
+    if (actor.credential !== "session") throw new ForbiddenError();
+    await this.authz.requireOrganization(actor, organizationId, managers, "events:manage", db);
+  }
+
+  async hasActiveMcpSubscription(actor: ActorContext, organizationId: string) {
+    await this.requireMcpManager(actor, organizationId);
+    const [row] = await this.db.select({ id: mcpSubs.id }).from(mcpSubs)
+      .leftJoin(apikey, keyOwner).leftJoin(oauthAccessToken, tokenOwner)
+      .leftJoin(oauthClient, eq(oauthClient.clientId, oauthAccessToken.clientId))
+      .where(and(eq(mcpSubs.organizationId, organizationId), isNull(mcpSubs.revokedAt),
+        gt(mcpSubs.expiresAt, sql`now()`), activeCredential)).limit(1);
+    return Boolean(row);
+  }
+
+  async listMcpSubscriptions(actor: ActorContext, input: z.input<typeof mcpSubscriptionListSchema>) {
+    const data = parseMailInput(mcpSubscriptionListSchema, input);
+    await this.requireMcpManager(actor, data.organizationId);
+    const cursor = decodeMailCursor(data.cursor);
+    const time = sql<Date>`date_trunc('milliseconds', ${mcpSubs.expiresAt})`;
+    const rows = await this.db.select({
+      id: mcpSubs.id, name: mcpSubs.name, targetUrl: mcpSubs.targetUrl, principal: mcpSubs.principal,
+      keyName: apikey.name, clientName: oauthClient.name, expiresAt: mcpSubs.expiresAt,
+      status: sql<"revoked" | "expired" | "active" | "inactive">`case
+        when ${mcpSubs.revokedAt} is not null then 'revoked'
+        when ${mcpSubs.expiresAt} <= now() then 'expired'
+        when ${activeCredential} then 'active' else 'inactive' end`,
+      lastDeliveryAt: mcpSubs.lastDeliveryAt, lastResponseStatus: mcpSubs.lastResponseStatus,
+    }).from(mcpSubs).leftJoin(apikey, keyOwner).leftJoin(oauthAccessToken, tokenOwner)
+      .leftJoin(oauthClient, eq(oauthClient.clientId, oauthAccessToken.clientId))
+      .where(and(eq(mcpSubs.organizationId, data.organizationId),
+        cursor ? or(sql`${time} < ${cursor[0].toISOString()}::timestamptz`,
+          and(sql`${time} = ${cursor[0].toISOString()}::timestamptz`, lt(mcpSubs.id, cursor[1]))) : undefined))
+      .orderBy(desc(time), desc(mcpSubs.id)).limit(data.limit + 1);
+    return mailPage(rows.map(({ targetUrl, keyName, clientName, principal, ...row }) => ({
+      ...row, host: new URL(targetUrl).host, principalName: keyName ?? clientName ?? principal.slice(0, 12),
+    })), data.limit, (row) => row.expiresAt);
+  }
+
+  async revokeMcpSubscription(actor: ActorContext, input: z.input<typeof subscriptionLocatorSchema>) {
+    const data = parseMailInput(subscriptionLocatorSchema, input);
+    return this.db.transaction(async (tx) => {
+      await this.requireMcpManager(actor, data.organizationId, tx);
+      const [row] = await tx.update(mcpSubs).set({ revokedAt: new Date() }).where(and(
+        eq(mcpSubs.organizationId, data.organizationId), eq(mcpSubs.id, data.subscriptionId), isNull(mcpSubs.revokedAt),
+      )).returning({ id: mcpSubs.id });
+      if (!row) throw new NotFoundError();
+      return row;
+    });
   }
 
   async createSubscription(actor: ActorContext, input: z.input<typeof createSubscriptionSchema>) {
@@ -190,6 +244,8 @@ export class EventService {
 
   private async manageScope(actor: ActorContext, organizationId: string, inboxId?: string | null, tx?: MailTransaction) {
     if (!inboxId) {
+      // A workspace webhook would also receive events from domains outside the key's scope.
+      if (actor.domainIds) throw new ForbiddenError();
       await this.authz.requireOrganization(actor, organizationId, managers, "events:manage", tx);
       return;
     }

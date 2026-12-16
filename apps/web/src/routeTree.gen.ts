@@ -17,6 +17,7 @@ import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as WelcomeRouteImport } from './routes/welcome'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
+import { Route as AppAdminRouteImport } from './routes/_app/admin'
 import { Route as AppDeveloperRouteImport } from './routes/_app/developer'
 import { Route as AppDomainsRouteImport } from './routes/_app/domains'
 import { Route as AppInboxRouteImport } from './routes/_app/inbox'
@@ -24,6 +25,7 @@ import { Route as AppInboxesRouteImport } from './routes/_app/inboxes'
 import { Route as AppMetricsRouteImport } from './routes/_app/metrics'
 import { Route as AppProvidersRouteImport } from './routes/_app/providers'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
+import { Route as AppWorkspaceRouteImport } from './routes/_app/workspace'
 import { Route as ApiDocsRouteImport } from './routes/api/docs'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as ApiOpenapiDotjsonRouteImport } from './routes/api/openapi[.]json'
@@ -78,6 +80,11 @@ const AppIndexRoute = AppIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppRoute,
 } as any)
+const AppAdminRoute = AppAdminRouteImport.update({
+  id: '/admin',
+  path: '/admin',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppDeveloperRoute = AppDeveloperRouteImport.update({
   id: '/developer',
   path: '/developer',
@@ -111,6 +118,11 @@ const AppProvidersRoute = AppProvidersRouteImport.update({
 const AppSettingsRoute = AppSettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppWorkspaceRoute = AppWorkspaceRouteImport.update({
+  id: '/workspace',
+  path: '/workspace',
   getParentRoute: () => AppRoute,
 } as any)
 const ApiDocsRoute = ApiDocsRouteImport.update({
@@ -199,6 +211,7 @@ export interface FileRoutesByFullPath {
   '/reset-password': typeof ResetPasswordRoute
   '/setup': typeof SetupRoute
   '/welcome': typeof WelcomeRoute
+  '/admin': typeof AppAdminRoute
   '/developer': typeof AppDeveloperRoute
   '/domains': typeof AppDomainsRoute
   '/inbox': typeof AppInboxRoute
@@ -206,6 +219,7 @@ export interface FileRoutesByFullPath {
   '/metrics': typeof AppMetricsRoute
   '/providers': typeof AppProvidersRoute
   '/settings': typeof AppSettingsRoute
+  '/workspace': typeof AppWorkspaceRoute
   '/api/docs': typeof ApiDocsRoute
   '/api/health': typeof ApiHealthRoute
   '/api/openapi.json': typeof ApiOpenapiDotjsonRoute
@@ -228,6 +242,7 @@ export interface FileRoutesByTo {
   '/reset-password': typeof ResetPasswordRoute
   '/setup': typeof SetupRoute
   '/welcome': typeof WelcomeRoute
+  '/admin': typeof AppAdminRoute
   '/developer': typeof AppDeveloperRoute
   '/domains': typeof AppDomainsRoute
   '/inbox': typeof AppInboxRoute
@@ -235,6 +250,7 @@ export interface FileRoutesByTo {
   '/metrics': typeof AppMetricsRoute
   '/providers': typeof AppProvidersRoute
   '/settings': typeof AppSettingsRoute
+  '/workspace': typeof AppWorkspaceRoute
   '/api/docs': typeof ApiDocsRoute
   '/api/health': typeof ApiHealthRoute
   '/api/openapi.json': typeof ApiOpenapiDotjsonRoute
@@ -260,6 +276,7 @@ export interface FileRoutesById {
   '/reset-password': typeof ResetPasswordRoute
   '/setup': typeof SetupRoute
   '/welcome': typeof WelcomeRoute
+  '/_app/admin': typeof AppAdminRoute
   '/_app/developer': typeof AppDeveloperRoute
   '/_app/domains': typeof AppDomainsRoute
   '/_app/inbox': typeof AppInboxRoute
@@ -267,6 +284,7 @@ export interface FileRoutesById {
   '/_app/metrics': typeof AppMetricsRoute
   '/_app/providers': typeof AppProvidersRoute
   '/_app/settings': typeof AppSettingsRoute
+  '/_app/workspace': typeof AppWorkspaceRoute
   '/api/docs': typeof ApiDocsRoute
   '/api/health': typeof ApiHealthRoute
   '/api/openapi.json': typeof ApiOpenapiDotjsonRoute
@@ -293,6 +311,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/setup'
     | '/welcome'
+    | '/admin'
     | '/developer'
     | '/domains'
     | '/inbox'
@@ -300,6 +319,7 @@ export interface FileRouteTypes {
     | '/metrics'
     | '/providers'
     | '/settings'
+    | '/workspace'
     | '/api/docs'
     | '/api/health'
     | '/api/openapi.json'
@@ -322,6 +342,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/setup'
     | '/welcome'
+    | '/admin'
     | '/developer'
     | '/domains'
     | '/inbox'
@@ -329,6 +350,7 @@ export interface FileRouteTypes {
     | '/metrics'
     | '/providers'
     | '/settings'
+    | '/workspace'
     | '/api/docs'
     | '/api/health'
     | '/api/openapi.json'
@@ -353,6 +375,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/setup'
     | '/welcome'
+    | '/_app/admin'
     | '/_app/developer'
     | '/_app/domains'
     | '/_app/inbox'
@@ -360,6 +383,7 @@ export interface FileRouteTypes {
     | '/_app/metrics'
     | '/_app/providers'
     | '/_app/settings'
+    | '/_app/workspace'
     | '/api/docs'
     | '/api/health'
     | '/api/openapi.json'
@@ -459,6 +483,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppIndexRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/admin': {
+      id: '/_app/admin'
+      path: '/admin'
+      fullPath: '/admin'
+      preLoaderRoute: typeof AppAdminRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/developer': {
       id: '/_app/developer'
       path: '/developer'
@@ -506,6 +537,13 @@ declare module '@tanstack/react-router' {
       path: '/settings'
       fullPath: '/settings'
       preLoaderRoute: typeof AppSettingsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/workspace': {
+      id: '/_app/workspace'
+      path: '/workspace'
+      fullPath: '/workspace'
+      preLoaderRoute: typeof AppWorkspaceRouteImport
       parentRoute: typeof AppRoute
     }
     '/api/docs': {
@@ -610,6 +648,7 @@ declare module '@tanstack/react-router' {
 }
 
 interface AppRouteChildren {
+  AppAdminRoute: typeof AppAdminRoute
   AppDeveloperRoute: typeof AppDeveloperRoute
   AppDomainsRoute: typeof AppDomainsRoute
   AppInboxRoute: typeof AppInboxRoute
@@ -617,10 +656,12 @@ interface AppRouteChildren {
   AppMetricsRoute: typeof AppMetricsRoute
   AppProvidersRoute: typeof AppProvidersRoute
   AppSettingsRoute: typeof AppSettingsRoute
+  AppWorkspaceRoute: typeof AppWorkspaceRoute
   AppIndexRoute: typeof AppIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppAdminRoute: AppAdminRoute,
   AppDeveloperRoute: AppDeveloperRoute,
   AppDomainsRoute: AppDomainsRoute,
   AppInboxRoute: AppInboxRoute,
@@ -628,6 +669,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppMetricsRoute: AppMetricsRoute,
   AppProvidersRoute: AppProvidersRoute,
   AppSettingsRoute: AppSettingsRoute,
+  AppWorkspaceRoute: AppWorkspaceRoute,
   AppIndexRoute: AppIndexRoute,
 }
 

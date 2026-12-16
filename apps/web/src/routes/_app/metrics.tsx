@@ -34,21 +34,32 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { usePreferences } from '@/lib/preferences'
 import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/lib/workspace'
-import { listDomains } from '@/server/domains.functions'
-import { listInboxes } from '@/server/inboxes.functions'
-import { getMailMetrics } from '@/server/metrics.functions'
-import { listProviderConnections } from '@/server/providers.functions'
+import { MetricsPending } from '@/components/page-pending'
+import { domainsOptions, inboxesOptions, providersOptions } from '@/lib/queries/mail'
+import { metricsOptions, type PeriodRange } from '@/lib/queries/overview'
+import { canManage, currentWorkspace } from '@/lib/queries/session'
+import type { getMailMetrics } from '@/server/metrics.functions'
 
 export const Route = createFileRoute('/_app/metrics')({
+  loader: async ({ context: { queryClient } }) => {
+    const org = await currentWorkspace(queryClient)
+    if (!org) return
+    void queryClient.prefetchQuery(inboxesOptions(org.id))
+    if (canManage(org)) {
+      void queryClient.prefetchQuery(domainsOptions(org.id))
+      void queryClient.prefetchQuery(providersOptions(org.id))
+    }
+    await queryClient.ensureQueryData(metricsOptions(org.id))
+  },
+  pendingComponent: MetricsPending,
   component: MetricsPage,
 })
-
-type PeriodRange = '24h' | '7d' | '30d' | '90d' | 'custom'
 
 function MetricsPage() {
   const { t } = useTranslation()
   const { locale, timezone } = usePreferences()
-  const { organizationId } = useWorkspace()
+  const { organizationId, activeOrganization } = useWorkspace()
+  const manager = canManage(activeOrganization)
 
   const [period, setPeriod] = useState<PeriodRange>('7d')
   const [customFrom, setCustomFrom] = useState('')
@@ -57,44 +68,12 @@ function MetricsPage() {
   const [domainId, setDomainId] = useState('all')
   const [providerId, setProviderId] = useState('all')
 
-  const inboxesQuery = useQuery({
-    queryKey: ['inboxes', organizationId],
-    enabled: Boolean(organizationId),
-    queryFn: () => listInboxes({ data: { organizationId: organizationId! } }),
-  })
-  const domainsQuery = useQuery({
-    queryKey: ['domains', organizationId],
-    enabled: Boolean(organizationId),
-    queryFn: () => listDomains({ data: { organizationId: organizationId! } }),
-  })
-  const providersQuery = useQuery({
-    queryKey: ['providers', organizationId],
-    enabled: Boolean(organizationId),
-    queryFn: () => listProviderConnections({ data: { organizationId: organizationId! } }),
-  })
-
-  const customValid =
-    period !== 'custom' || (Boolean(customFrom) && Boolean(customTo) && Date.parse(customFrom) < Date.parse(customTo))
-
-  const metricsQuery = useQuery({
-    queryKey: ['metrics', organizationId, period, customFrom, customTo, inboxId, domainId, providerId],
-    enabled: Boolean(organizationId) && customValid,
-    queryFn: () =>
-      getMailMetrics({
-        data: {
-          organizationId: organizationId!,
-          query: {
-            period,
-            ...(period === 'custom'
-              ? { from: new Date(customFrom).toISOString(), to: new Date(customTo).toISOString() }
-              : {}),
-            ...(inboxId !== 'all' ? { inboxId } : {}),
-            ...(domainId !== 'all' ? { domainId } : {}),
-            ...(providerId !== 'all' ? { providerId } : {}),
-          },
-        },
-      }),
-  })
+  const inboxesQuery = useQuery(inboxesOptions(organizationId))
+  const domainsQuery = useQuery({ ...domainsOptions(organizationId), enabled: manager })
+  const providersQuery = useQuery({ ...providersOptions(organizationId), enabled: manager })
+  const metricsQuery = useQuery(metricsOptions(organizationId, {
+    period, customFrom, customTo, inboxId, domainId, providerId,
+  }))
 
   const data = metricsQuery.data
   const totals = data?.totals
@@ -217,35 +196,39 @@ function MetricsPage() {
             </SelectContent>
           </Select>
 
-          <Select value={domainId} onValueChange={setDomainId}>
-            <SelectTrigger className="h-8 w-40 text-xs">
-              <Globe className="size-3.5 text-muted-foreground shrink-0" />
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t('metrics.allDomains')}</SelectItem>
-              {(domainsQuery.data ?? []).map((d) => (
-                <SelectItem key={d.id} value={d.id}>
-                  {d.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {manager && (
+            <Select value={domainId} onValueChange={setDomainId}>
+              <SelectTrigger className="h-8 w-40 text-xs">
+                <Globe className="size-3.5 text-muted-foreground shrink-0" />
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t('metrics.allDomains')}</SelectItem>
+                {(domainsQuery.data ?? []).map((d) => (
+                  <SelectItem key={d.id} value={d.id}>
+                    {d.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
 
-          <Select value={providerId} onValueChange={setProviderId}>
-            <SelectTrigger className="h-8 w-44 text-xs">
-              <Plug className="size-3.5 text-muted-foreground shrink-0" />
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t('metrics.allProviders')}</SelectItem>
-              {(providersQuery.data ?? []).map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  {p.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {manager && (
+            <Select value={providerId} onValueChange={setProviderId}>
+              <SelectTrigger className="h-8 w-44 text-xs">
+                <Plug className="size-3.5 text-muted-foreground shrink-0" />
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t('metrics.allProviders')}</SelectItem>
+                {(providersQuery.data ?? []).map((p) => (
+                  <SelectItem key={p.id} value={p.id}>
+                    {p.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
         </div>
       </div>
 

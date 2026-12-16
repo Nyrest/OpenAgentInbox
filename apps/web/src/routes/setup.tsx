@@ -1,7 +1,7 @@
 import type { DomainSetupView } from '@openagentinbox/core'
 import type { SetupState } from '@openagentinbox/shared'
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
-import { createFileRoute, Link, redirect, useNavigate } from '@tanstack/react-router'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { ArrowLeft, ArrowRight, CheckCircle2, Loader2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -18,14 +18,14 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useToast } from '@/components/ui/toast'
 import { cn } from '@/lib/utils'
-import { getCurrentSession } from '@/server/auth.functions'
-import { listDomainSummaries } from '@/server/domains.functions'
+import { requireAdmin, requireSession } from '@/lib/queries/session'
+import { domainSummariesOptions } from '@/lib/queries/mail'
 import { getSetupState, saveSetupStep, skipSetupStep, testSetupConnection } from '@/server/setup.functions'
 
 export const Route = createFileRoute('/setup')({
-  beforeLoad: async () => {
-    const session = await getCurrentSession()
-    if (!session) throw redirect({ to: '/login' })
+  beforeLoad: async ({ context }) => {
+    const session = await requireSession(context.queryClient)
+    requireAdmin(session.user.role)
     return { session }
   },
   loader: async () => {
@@ -35,7 +35,7 @@ export const Route = createFileRoute('/setup')({
       return null
     }
   },
-  component: SetupWizard,
+  component: SetupWizardPage,
 })
 
 const WIZARD_TABS = ['email', 'ai'] as const
@@ -68,16 +68,12 @@ function cleanFieldRecord(values: Record<string, string>) {
   return out
 }
 
-function SetupWizard() {
-  const [queryClient] = useState(() => new QueryClient())
-  return <QueryClientProvider client={queryClient}><SetupWizardPage /></QueryClientProvider>
-}
-
 function SetupWizardPage() {
   const { t } = useTranslation()
   const { notify } = useToast()
   const navigate = useNavigate()
   const { session } = Route.useRouteContext()
+  const queryClient = useQueryClient()
   const setup = Route.useLoaderData()
   const initial = setup?.state ?? null
   const [setupState, setSetupState] = useState<SetupState | null>(initial)
@@ -96,9 +92,7 @@ function SetupWizardPage() {
   const [busy, setBusy] = useState(false)
   const environment = useSetupEnvironment(organizationId)
   const domainSummaries = useQuery({
-    queryKey: ['domain-summaries', organizationId],
-    enabled: Boolean(organizationId),
-    queryFn: () => listDomainSummaries({ data: { organizationId: organizationId! } }),
+    ...domainSummariesOptions(organizationId),
     refetchOnWindowFocus: false,
   })
 
@@ -162,6 +156,8 @@ function SetupWizardPage() {
     setBusy(true)
     setAddingAnotherDomain(false)
     if (view?.ready) setFinishedDomainName(view.domain.name)
+    void queryClient.invalidateQueries({ queryKey: ['domains', organizationId] })
+    void queryClient.invalidateQueries({ queryKey: ['providers', organizationId] })
     try {
       const [{ state }] = await Promise.all([getSetupState(), domainSummaries.refetch()])
       setSetupState(state)
@@ -259,6 +255,8 @@ function SetupWizardPage() {
         data: { step: aiStep, settings: { driver: aiDriver, fields: cleanFieldRecord(currentFields) } },
       })
       setSetupState(nextState)
+      void queryClient.invalidateQueries({ queryKey: ['ai-providers'] })
+      void queryClient.invalidateQueries({ queryKey: ['search-index-status'] })
       notify(t('common.savedSuccessfully'), 'success')
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')

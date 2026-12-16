@@ -1,5 +1,5 @@
 import {
-  createSubscriptionSchema, eventListSchema, renewSubscriptionSchema, subscriptionListSchema,
+  createSubscriptionSchema, eventListSchema, mcpSubscriptionListSchema, renewSubscriptionSchema, subscriptionListSchema,
   subscriptionLocatorSchema, webhookDeliveryListSchema,
 } from '@openagentinbox/core'
 import { createServerFn } from '@tanstack/react-start'
@@ -14,6 +14,23 @@ export const listEventSubscriptions = createServerFn().validator(subscriptionLis
   const { actor, events } = await requireWebSession()
   return events.listSubscriptions(actor, data)
 })
+
+export const listMcpEventSubscriptions = createServerFn().validator(mcpSubscriptionListSchema).handler(async ({ data }) => {
+  const { actor, events } = await requireWebSession()
+  return events.listMcpSubscriptions(actor, data)
+})
+
+export const hasActiveMcpSubscription = createServerFn().validator(mcpSubscriptionListSchema.pick({ organizationId: true }))
+  .handler(async ({ data }) => {
+    const { actor, events } = await requireWebSession()
+    return events.hasActiveMcpSubscription(actor, data.organizationId)
+  })
+
+export const revokeMcpEventSubscription = createServerFn({ method: 'POST' }).validator(subscriptionLocatorSchema)
+  .handler(async ({ data }) => {
+    const { actor, events } = await requireWebSession()
+    return events.revokeMcpSubscription(actor, data)
+  })
 
 export const createEventSubscription = createServerFn({ method: 'POST' }).validator(createSubscriptionSchema).handler(async ({ data }) => {
   const { actor, events } = await requireWebSession()

@@ -3,12 +3,12 @@ import {
   inboxMembers, inboxes, labels, member, organization, user, type Db,
 } from "@openagentinbox/db";
 import {
-  ConflictError, ForbiddenError, inboxPermissionSchema, NotFoundError, ValidationError, type ActorContext, type InboxPermission,
-  type Pagination,
+  ConflictError, DomainNotAllowedError, ForbiddenError, inboxPermissionSchema, NotFoundError, ValidationError,
+  type ActorContext, type InboxPermission, type Pagination,
 } from "@openagentinbox/shared";
-import { and, eq, gt, inArray, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, gt, inArray, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
-import type { AuthzService } from "./authz";
+import { domainRestriction, requireAllowedDomain, type AuthzService } from "./authz";
 import type { DomainSetupService } from "./domain-setup";
 import { mailAddressSchema } from "./mail-input";
 import { queueInboxStorageCleanup } from "./storage-cleanup";
@@ -122,6 +122,7 @@ export function visibleInboxPredicate(actor: ActorContext, organizationId?: stri
   return sql`${and(
     organizationAccess,
     assignedOrganization ? eq(inboxes.organizationId, assignedOrganization) : undefined,
+    domainRestriction(actor, inboxes.domainId),
     actor.inboxIds ? inArray(inboxes.id, actor.inboxIds) : undefined,
   )}`;
 }
@@ -179,10 +180,10 @@ export class InboxService {
     const inbox = await this.db.transaction(async (tx) => {
       await this.lockOrganization(tx, organizationId);
       await this.authz.requireOrganization(actor, organizationId, managementRoles, "inboxes:manage", tx);
-      const domain = await this.requireVerifiedDomain(tx, organizationId, domainId);
+      const domain = await this.requireVerifiedDomain(tx, actor, organizationId, domainId);
       const email = inboxAddress(localPart, domain.name);
       await this.reserveEmail(tx, email);
-      if (settings.isCatchAll) await this.clearCatchAll(tx, organizationId, domainId);
+      if (settings.isCatchAll) await this.clearCatchAll(tx, actor, organizationId, domainId);
       const [inbox] = await tx.insert(inboxes).values({ organizationId, domainId, email, ...settings })
         .onConflictDoNothing().returning();
       if (!inbox) throw new ConflictError("Email address is already assigned");
@@ -195,10 +196,13 @@ export class InboxService {
   async update(actor: ActorContext, inboxId: string, input: z.input<typeof updateInboxSchema>) {
     const { localPart, ...settings } = parseInput(updateInboxSchema, input);
     const { updated, activatedDomains } = await this.withInbox(actor, inboxId, async (tx, current) => {
-      const domain = await this.requireVerifiedDomain(tx, current.organizationId, current.domainId);
+      const domain = await this.requireVerifiedDomain(tx, actor, current.organizationId, current.domainId);
       const email = localPart === undefined ? current.email : inboxAddress(localPart, domain.name);
       if (email !== current.email) await this.reserveEmail(tx, email);
-      if (settings.isCatchAll) await this.clearCatchAll(tx, current.organizationId, current.domainId, inboxId);
+      if (settings.active !== undefined && settings.active !== current.active) {
+        await this.requireAliasAccess(tx, actor, current);
+      }
+      if (settings.isCatchAll) await this.clearCatchAll(tx, actor, current.organizationId, current.domainId, inboxId);
       const [updated] = await tx.update(inboxes).set({ ...settings, email, updatedAt: new Date() })
         .where(and(eq(inboxes.organizationId, current.organizationId), eq(inboxes.id, inboxId))).returning();
       if (!updated) throw new NotFoundError();
@@ -218,6 +222,7 @@ export class InboxService {
 
   async remove(actor: ActorContext, inboxId: string): Promise<void> {
     await this.withInbox(actor, inboxId, async (tx, inbox) => {
+      await this.requireAliasAccess(tx, actor, inbox);
       await queueInboxStorageCleanup(tx, inbox.organizationId, inboxId);
       await tx.delete(inboxes).where(eq(inboxes.id, inboxId));
     });
@@ -226,14 +231,15 @@ export class InboxService {
   async listAliases(actor: ActorContext, inboxId: string) {
     const { organizationId } = await this.authz.requireInbox(actor, inboxId, "read");
     return this.db.select(aliasSelection).from(inboxAliases)
-      .where(and(eq(inboxAliases.organizationId, organizationId), eq(inboxAliases.inboxId, inboxId)))
+      .where(and(eq(inboxAliases.organizationId, organizationId), eq(inboxAliases.inboxId, inboxId),
+        domainRestriction(actor, inboxAliases.domainId)))
       .orderBy(inboxAliases.email);
   }
 
   async addAlias(actor: ActorContext, inboxId: string, input: z.input<typeof inboxAliasSchema>) {
     const { domainId, localPart } = parseInput(inboxAliasSchema, input);
     const { alias, organizationId } = await this.withInbox(actor, inboxId, async (tx, { organizationId }) => {
-      const domain = await this.requireVerifiedDomain(tx, organizationId, domainId);
+      const domain = await this.requireVerifiedDomain(tx, actor, organizationId, domainId);
       const email = inboxAddress(localPart, domain.name);
       await this.reserveEmail(tx, email);
       const [alias] = await tx.insert(inboxAliases).values({ organizationId, inboxId, domainId, email })
@@ -248,7 +254,8 @@ export class InboxService {
   async removeAlias(actor: ActorContext, inboxId: string, aliasId: string): Promise<void> {
     await this.withInbox(actor, inboxId, async (tx, { organizationId }) => {
       const removed = await tx.delete(inboxAliases)
-        .where(and(eq(inboxAliases.organizationId, organizationId), eq(inboxAliases.inboxId, inboxId), eq(inboxAliases.id, aliasId)))
+        .where(and(eq(inboxAliases.organizationId, organizationId), eq(inboxAliases.inboxId, inboxId),
+          eq(inboxAliases.id, aliasId), domainRestriction(actor, inboxAliases.domainId)))
         .returning();
       if (!removed.length) throw new NotFoundError();
     });
@@ -375,19 +382,37 @@ export class InboxService {
     if (rows[0]?.taken) throw new ConflictError("Email address is already assigned");
   }
 
-  private async requireVerifiedDomain(tx: Transaction, organizationId: string, domainId: string) {
+  private async requireVerifiedDomain(tx: Transaction, actor: ActorContext, organizationId: string, domainId: string) {
+    requireAllowedDomain(actor, domainId);
     const [domain] = await tx.select({ name: domains.name }).from(domains).where(and(
       eq(domains.id, domainId), eq(domains.organizationId, organizationId), eq(domains.status, "verified"),
     )).for("share");
+    if (!domain && actor.credential === "apiKey") throw new DomainNotAllowedError();
     if (!domain) throw new ValidationError("Select a verified domain");
     return domain;
   }
 
-  private async clearCatchAll(tx: Transaction, organizationId: string, domainId: string, inboxId?: string) {
-    await tx.update(inboxes).set({ isCatchAll: false, updatedAt: new Date() }).where(and(
+  // Deletion cascades to aliases and changing active status changes routing for them.
+  private async requireAliasAccess(tx: Transaction, actor: ActorContext, inbox: typeof inboxes.$inferSelect) {
+    if (!actor.domainIds) return;
+    const [outside] = await tx.select({ id: inboxAliases.id }).from(inboxAliases).where(and(
+      eq(inboxAliases.organizationId, inbox.organizationId), eq(inboxAliases.inboxId, inbox.id),
+      notInArray(inboxAliases.domainId, actor.domainIds),
+    )).limit(1);
+    if (outside) throw new DomainNotAllowedError();
+  }
+
+  private async clearCatchAll(tx: Transaction, actor: ActorContext, organizationId: string, domainId: string, inboxId?: string) {
+    const current = and(
       eq(inboxes.organizationId, organizationId), eq(inboxes.domainId, domainId), eq(inboxes.isCatchAll, true),
       inboxId === undefined ? undefined : ne(inboxes.id, inboxId),
-    ));
+    );
+    if (actor.inboxIds) {
+      const [outside] = await tx.select({ id: inboxes.id }).from(inboxes)
+        .where(and(current, notInArray(inboxes.id, actor.inboxIds)));
+      if (outside) throw new ForbiddenError();
+    }
+    await tx.update(inboxes).set({ isCatchAll: false, updatedAt: new Date() }).where(current);
   }
 
   private async validateAutomationLabel(tx: Transaction, inboxId: string, settings: z.output<typeof inboxAutomationRuleSchema>) {

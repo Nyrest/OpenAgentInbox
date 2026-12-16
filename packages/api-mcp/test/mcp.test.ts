@@ -10,7 +10,7 @@ import {
   attachments, createDbClient, domains, encryptSecret, inboxes, member, messages, organization, outboxEvents, providerConnections,
   runMigrations, threads, user,
 } from "@openagentinbox/db";
-import { scopeSchema } from "@openagentinbox/shared";
+import { MAIL_AGENT_SCOPES, scopeSchema } from "@openagentinbox/shared";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
 import { z } from "zod";
 import { createMcpHandler, McpExtensionRegistry } from "../src/mcp";
@@ -84,6 +84,9 @@ beforeAll(async () => {
     async verifySession() { return { userId: "mcp-user" }; },
     async verifyApiKey(key) {
       if (key === "test-readable-key") return { organizationId: "mcp-org", scopes: [...scopeSchema.options], credentialId: "mcp-key" };
+      if (key === "test-mail-agent") return {
+        organizationId: "mcp-org", credentialId: "agent-key", domainIds: ["mcp-domain"], scopes: [...MAIL_AGENT_SCOPES],
+      };
       if (key === "test-attachment-key") return { organizationId: "mcp-org", scopes: ["attachments:read"], credentialId: "attachment-key" };
       return null;
     },
@@ -202,6 +205,22 @@ test("official MCP client discovers and calls all core tool families with a scop
   });
 });
 
+test("MCP Mail Agent creates inboxes only on allowed domains", async () => {
+  await connection.db.insert(domains).values({
+    id: "mcp-denied", organizationId: "mcp-org", name: "elsewhere.example.net", status: "verified",
+  });
+  await withClient({ "x-api-key": "test-mail-agent" }, async (client) => {
+    const create = (domainId: string) => client.callTool({ name: "inboxes_create", arguments: {
+      organizationId: "mcp-org", inbox: { domainId, localPart: "mail-agent" },
+    } });
+    const denied = await create("mcp-denied");
+    expect(denied.isError).toBe(true);
+    expect(denied.structuredContent).toMatchObject({ error: { code: "domain_not_allowed", status: 403 } });
+    const created = await create("mcp-domain");
+    expect(created.structuredContent).toMatchObject({ domainId: "mcp-domain", email: "mail-agent@example.net" });
+  });
+});
+
 test("MCP rejects linking a losing domain claim before calling a provider", async () => {
   await connection.db.insert(domains).values({
     id: "losing-domain", organizationId: "mcp-org", name: "other.example.net",
@@ -308,18 +327,18 @@ test("MCP resources and prompts honor scoped Bearer identity and agent content b
   });
 });
 
-test("MCP event aliases list persistent metadata, create subscriptions and revoke them", async () => {
+test("legacy MCP tools list persistent metadata, create organization subscriptions and revoke them", async () => {
   await withClient(keyHeaders, async (client) => {
-    const list = await client.callTool({ name: "events/list", arguments: { organizationId: "mcp-org", eventTypes: ["message.received"] } });
+    const list = await client.callTool({ name: "events_list", arguments: { organizationId: "mcp-org", eventTypes: ["message.received"] } });
     expect(list.structuredContent).toMatchObject({ items: [{ id: "mcp-event", metadata: { messageId: "mcp-message" } }] });
     expect(JSON.stringify(list)).not.toContain("Body must stay out");
-    const created = await client.callTool({ name: "events/subscribe", arguments: {
+    const created = await client.callTool({ name: "events_subscribe", arguments: {
       organizationId: "mcp-org", inboxId: "mcp-inbox", eventTypes: ["message.received"],
       expiresAt: new Date(Date.now() + 86_400_000).toISOString(), targetUrl: "https://example.net/webhooks/mail",
     } });
     const { id, signingSecret } = z.object({ id: z.string(), signingSecret: z.string() }).parse(created.structuredContent);
     expect(signingSecret).toStartWith("whsec_");
-    const revoked = await client.callTool({ name: "events/unsubscribe", arguments: {
+    const revoked = await client.callTool({ name: "events_unsubscribe", arguments: {
       organizationId: "mcp-org", subscriptionId: id,
     } });
     expect(revoked.structuredContent).toMatchObject({ revokedAt: expect.any(String) });

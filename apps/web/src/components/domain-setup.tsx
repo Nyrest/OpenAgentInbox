@@ -392,7 +392,7 @@ export function RecordsStep({
                 <>
                   <p className="text-xs text-success-soft-foreground/90 leading-relaxed">{t('domains.records.readyHint')}</p>
                   <Button asChild size="sm">
-                    <Link to="/inboxes">{t('domains.records.createInbox')}</Link>
+                    <Link to="/inboxes" search={{ create: true, domainId }}>{t('domains.records.createInbox')}</Link>
                   </Button>
                 </>
               )}

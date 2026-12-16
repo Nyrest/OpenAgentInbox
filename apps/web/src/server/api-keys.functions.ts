@@ -1,5 +1,5 @@
 import { apikey } from '@openagentinbox/db'
-import { NotFoundError, scopeSchema } from '@openagentinbox/shared'
+import { apiKeyRestrictionsSchema, NotFoundError, scopeSchema } from '@openagentinbox/shared'
 import { createServerFn } from '@tanstack/react-start'
 import { and, desc, eq } from 'drizzle-orm'
 import { z } from 'zod'
@@ -28,16 +28,19 @@ function decode(value: string | null) {
 }
 
 const permissions = z.record(z.string(), scopeSchema.array())
-const metadata = z.object({ inboxIds: z.array(z.string()).optional() })
 
 export const listApiKeys = createServerFn().validator(organization).handler(async ({ data }) => {
   const { actor, authz, db } = await requireWebSession()
   await authz.requireOrganization(actor, data.organizationId, managers)
   const rows = await db.select(fields).from(apikey).where(keyScope(data.organizationId)).orderBy(desc(apikey.createdAt), apikey.id)
-  return rows.map(({ permissions: stored, metadata: info, ...row }) => ({
-    ...row, scopes: permissions.safeParse(decode(stored)).data?.[API_KEY_PERMISSIONS_NAMESPACE] ?? [],
-    inboxIds: metadata.safeParse(decode(info)).data?.inboxIds ?? null,
-  }))
+  return rows.map(({ permissions: stored, metadata: info, ...row }) => {
+    const restrictions = apiKeyRestrictionsSchema.safeParse(decode(info)).data
+    return {
+      ...row, scopes: permissions.safeParse(decode(stored)).data?.[API_KEY_PERMISSIONS_NAMESPACE] ?? [],
+      domainIds: restrictions?.domainIds ?? null,
+      inboxIds: restrictions?.inboxIds ?? null,
+    }
+  })
 })
 
 export const createScopedApiKey = createServerFn({ method: 'POST' }).validator(createOrganizationApiKeySchema)

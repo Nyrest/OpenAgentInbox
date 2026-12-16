@@ -36,6 +36,13 @@
       "when": 1796698131049,
       "tag": "0004_sweet_wolfsbane",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797381520512,
+      "tag": "0005_mcp_events",
+      "breakpoints": true
     }
   ]
 }

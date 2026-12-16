@@ -18,6 +18,16 @@ import { useOAuthGrantTransaction, withOAuthGrantLock } from './oauth-grant-tran
 
 const passwordResetContext = new AsyncLocalStorage<{ url?: string }>()
 
+export async function listInstanceAccounts(
+  { db, authz }: { db: Db; authz: AuthzService },
+  actor: ActorContext,
+) {
+  await authz.requirePlatformAdmin(actor)
+  return db.select({
+    id: user.id, name: user.name, email: user.email, role: user.role, createdAt: user.createdAt,
+  }).from(user).orderBy(user.name, user.id)
+}
+
 export async function issuePasswordResetLink(
   { db, auth, authz }: { db: Db; auth: Auth; authz: AuthzService },
   actor: ActorContext,

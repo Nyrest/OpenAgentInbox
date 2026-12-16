@@ -1,3 +1,9 @@
+import { InboxEmptyState } from '@/components/inbox-empty-state'
+import { PagePending } from '@/components/page-pending'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { inboxesOptions, verifiedDomainsOptions } from '@/lib/queries/mail'
+import { canManage, currentWorkspace } from '@/lib/queries/session'
+import { membersOptions } from '@/lib/queries/settings'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import {
@@ -68,10 +74,24 @@ import { listOrganizationMembers } from '@/server/org.functions'
 
 const inboxesSearchSchema = z.object({
   manage: z.string().optional(),
+  create: z.boolean().optional(),
+  domainId: z.string().optional(),
 })
 
 export const Route = createFileRoute('/_app/inboxes')({
   validateSearch: inboxesSearchSchema,
+  loaderDeps: ({ search }) => ({ manage: search.manage }),
+  loader: async ({ context: { queryClient }, deps }) => {
+    const org = await currentWorkspace(queryClient)
+    if (!org) return
+    const manage = Boolean(deps.manage && org.role !== 'viewer')
+    if (manage) void queryClient.prefetchQuery(membersOptions(org.id))
+    await Promise.all([
+      queryClient.ensureQueryData(inboxesOptions(org.id)),
+      (canManage(org) || manage) && queryClient.ensureQueryData(verifiedDomainsOptions(org.id)),
+    ])
+  },
+  pendingComponent: PagePending,
   component: InboxesPage,
 })
 
@@ -150,11 +170,13 @@ function InboxesPage() {
   const { notify } = useToast()
   const navigate = useNavigate()
   const routeSearch = Route.useSearch()
-  const { organizationId, openCreateWorkspace } = useWorkspace()
+  const { organizationId, activeOrganization, openCreateWorkspace } = useWorkspace()
+  const manager = canManage(activeOrganization)
+  const viewer = activeOrganization?.role === 'viewer'
   const queryClient = useQueryClient()
 
   const [manageId, setManageId] = useState<string | null>(routeSearch.manage ?? null)
-  const [createOpen, setCreateOpen] = useState(false)
+  const createOpen = manager && Boolean(routeSearch.create)
   const [newLocalPart, setNewLocalPart] = useState('')
   const [newDisplayName, setNewDisplayName] = useState('')
   const [newSignature, setNewSignature] = useState('')
@@ -166,28 +188,23 @@ function InboxesPage() {
     if (routeSearch.manage) setManageId(routeSearch.manage)
   }, [routeSearch.manage])
 
-  const inboxesQuery = useQuery({
-    queryKey: ['inboxes', organizationId],
-    enabled: Boolean(organizationId),
-    queryFn: () => listInboxes({ data: { organizationId: organizationId! } }),
-  })
-
-  const domainsQuery = useQuery({
-    queryKey: ['domains', organizationId, 'verified-options'],
-    enabled: Boolean(organizationId),
-    queryFn: () => listVerifiedDomainOptions({ data: { organizationId: organizationId! } }),
-  })
-
-  const orgMembersQuery = useQuery({
-    queryKey: ['org-members', organizationId],
-    enabled: Boolean(organizationId),
-    queryFn: () => listOrganizationMembers({ data: { organizationId: organizationId! } }),
-  })
+  const managing = !viewer && Boolean(manageId && organizationId)
+  const inboxesQuery = useQuery(inboxesOptions(organizationId))
+  const domainsQuery = useQuery({ ...verifiedDomainsOptions(organizationId), enabled: manager || managing })
+  const orgMembersQuery = useQuery({ ...membersOptions(organizationId), enabled: managing })
 
   const inboxes = inboxesQuery.data ?? []
   const verifiedDomains = domainsQuery.data ?? []
-  const managedInbox = inboxes.find((i) => i.id === manageId) ?? null
-  const selectedCreateDomain = verifiedDomains.find((domain) => domain.id === newDomainId) ?? verifiedDomains[0]
+  const managedInbox = managing ? inboxes.find(i => i.id === manageId) : undefined
+  const requestedDomain = newDomainId || routeSearch.domainId
+  const selectedCreateDomain = requestedDomain
+    ? verifiedDomains.find(domain => domain.id === requestedDomain)
+    : verifiedDomains[0]
+
+  function closeCreate() {
+    setNewDomainId('')
+    void navigate({ to: '/inboxes', search: {}, replace: true })
+  }
 
   function closeManage() {
     setManageId(null)
@@ -198,7 +215,7 @@ function InboxesPage() {
 
   async function handleCreate(event: FormEvent) {
     event.preventDefault()
-    if (!organizationId || !selectedCreateDomain) return
+    if (!manager || !organizationId || !selectedCreateDomain) return
     const localPart = sanitizeLocalPart(newLocalPart).toLowerCase()
     if (!localPart) return
     const resolvedDisplayName = newDisplayName.trim() || generateRandomDisplayName()
@@ -218,11 +235,10 @@ function InboxesPage() {
         },
       })
       void queryClient.invalidateQueries({ queryKey: ['inboxes', organizationId] })
-      setCreateOpen(false)
+      closeCreate()
       setNewLocalPart('')
       setNewDisplayName('')
       setNewSignature('')
-      setNewDomainId('')
       setNewIsCatchAll(false)
       notify(t('common.savedSuccessfully'), 'success')
     } catch (err) {
@@ -244,11 +260,24 @@ function InboxesPage() {
     }
   }
 
-  const createAction = (
-    <Button size="sm" onClick={organizationId ? () => setCreateOpen(true) : openCreateWorkspace}>
-      <Plus className="size-3.5" />
-      <span>{t(organizationId ? 'inboxes.createButton' : 'common.createWorkspace')}</span>
+  const createAction = !organizationId ? (
+    <Button size="sm" onClick={openCreateWorkspace}>{t('common.createWorkspace')}</Button>
+  ) : !manager ? null : verifiedDomains.length ? (
+    <Button size="sm" asChild>
+      <Link to="/inboxes" search={{ create: true }}>
+        <Plus className="size-3.5" />
+        {t('dashboard.createInbox')}
+      </Link>
     </Button>
+  ) : (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span tabIndex={0}>
+          <Button size="sm" disabled><Plus className="size-3.5" />{t('dashboard.createInbox')}</Button>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{t('inboxes.noVerifiedDomain')}</TooltipContent>
+    </Tooltip>
   )
 
   return (
@@ -275,12 +304,7 @@ function InboxesPage() {
       {inboxesQuery.isLoading ? (
         <Skeleton className="h-64 w-full rounded-xl" />
       ) : inboxes.length === 0 ? (
-        <EmptyState
-          icon={Mail}
-          title={t(organizationId ? 'inboxes.emptyTitle' : 'common.noWorkspace')}
-          description={organizationId ? t('inboxes.emptyHint') : undefined}
-          action={createAction}
-        />
+        <InboxEmptyState />
       ) : (
         <Card className="overflow-hidden p-0">
           <Table>
@@ -330,25 +354,29 @@ function InboxesPage() {
                           <ArrowRight className="size-3.5" />
                         </Link>
                       </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        title={t('inboxes.manageSettings')}
-                        aria-label={t('inboxes.manageSettings')}
-                        onClick={() => setManageId(inbox.id)}
-                      >
-                        <SlidersHorizontal className="size-3.5" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        className="hover:bg-destructive-soft"
-                        title={t('common.delete')}
-                        aria-label={t('common.delete')}
-                        onClick={() => void handleQuickDelete(inbox.id, inbox.email)}
-                      >
-                        <Trash2 className="size-3.5 text-destructive" />
-                      </Button>
+                      {!viewer && (
+                        <>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            title={t('inboxes.manageSettings')}
+                            aria-label={t('inboxes.manageSettings')}
+                            onClick={() => setManageId(inbox.id)}
+                          >
+                            <SlidersHorizontal className="size-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className="hover:bg-destructive-soft"
+                            title={t('common.delete')}
+                            aria-label={t('common.delete')}
+                            onClick={() => void handleQuickDelete(inbox.id, inbox.email)}
+                          >
+                            <Trash2 className="size-3.5 text-destructive" />
+                          </Button>
+                        </>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>
@@ -379,7 +407,7 @@ function InboxesPage() {
       </Dialog>
 
       {/* Create Inbox Modal with Live Sender Preview */}
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog open={createOpen} onOpenChange={open => { if (!open) closeCreate() }}>
         <DialogContent padded={false} className="max-w-xl">
           <DialogHeader
             className="border-b px-6 py-4"
@@ -401,7 +429,7 @@ function InboxesPage() {
                 title={t('inboxes.noVerifiedDomain')}
                 action={(
                   <Button asChild>
-                    <Link to="/domains" onClick={() => setCreateOpen(false)}>{t('inboxes.goToDomains')}</Link>
+                    <Link to="/domains" search={{ add: true }}>{t('inboxes.goToDomains')}</Link>
                   </Button>
                 )}
               />
@@ -487,7 +515,7 @@ function InboxesPage() {
                 </div>
               </DialogBody>
               <DialogFooter className="border-t bg-muted/40 px-6 py-3.5">
-                <Button type="button" variant="outline" size="sm" onClick={() => setCreateOpen(false)}>
+                <Button type="button" variant="outline" size="sm" onClick={closeCreate}>
                   {t('common.cancel')}
                 </Button>
                 <Button type="submit" size="sm" disabled={busy}>

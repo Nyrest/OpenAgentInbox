@@ -136,3 +136,5 @@ Start with `docker compose ps -a` and `docker compose logs --tail=100 app`. For 
 Set `BETTER_AUTH_URL` before configuring clients. Use scoped API keys for `/api/v1` and `/mcp`, or have a platform administrator register an OAuth client in **API & MCP → OAuth 2.1**. Use the client's exact callback URL and choose the resource and permissions it needs. Configure the client with the issued client ID and authorization code flow with S256 PKCE.
 
 Open `/api/docs` for interactive REST documentation or `/api/openapi.json` for the specification.
+
+See [MCP Events](mcp-events.md) for ChatGPT and dots callback setup, polling, POST streams and cursor recovery.

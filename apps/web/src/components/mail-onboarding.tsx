@@ -21,10 +21,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { WorkspaceContext } from '@/lib/workspace'
-import { getCurrentSession } from '@/server/auth.functions'
+import { rememberWorkspace, sessionQueryOptions } from '@/lib/queries/session'
 import { checkDomainSetup, getDomain } from '@/server/domains.functions'
 import { createInbox, listInboxes } from '@/server/inboxes.functions'
-import { listProviderConnections } from '@/server/providers.functions'
+import { inboxesOptions, providersOptions } from '@/lib/queries/mail'
 import { ProviderCreateForm } from '@/components/provider-create-form'
 import { ProviderGuidePanel } from '@/components/provider-guide-panel'
 import { connectMailAccount, detectMailDomain, getDeliveryTestStatus, startDeliveryTest, startMailDomain } from '@/server/onboarding.functions'
@@ -156,7 +156,7 @@ export function MailOnboardingFlow({
   async function openInbox(inbox: Inbox) {
     await finishTest()
     if (workspace) workspace.setOrganizationId(organizationId)
-    else window.localStorage.setItem('oai_org_id', organizationId)
+    else rememberWorkspace(organizationId)
     await navigate({ to: '/inbox', search: { view: 'inbox', inboxId: inbox.id } })
   }
 
@@ -313,8 +313,7 @@ export function SetupModeChoice({ manual, onChange, disabled = false }: {
 function ManualGuide({ organizationId, connection }: { organizationId: string; connection: Connection }) {
   const { t } = useTranslation()
   const providers = useQuery({
-    queryKey: ['providers', organizationId],
-    queryFn: () => listProviderConnections({ data: { organizationId } }),
+    ...providersOptions(organizationId),
     refetchOnMount: 'always',
   })
   const url = providers.data?.find((provider) => provider.id === connection.id)?.webhookUrl
@@ -592,8 +591,8 @@ export function ConnectAccountCard({
   const connected = result?.ok && !partial
   const publicAddressProblem = result?.ok === false && result.problem === 'publicAddress'
   const session = useQuery({
-    queryKey: ['onboarding-session', organizationId],
-    queryFn: () => getCurrentSession(),
+    ...sessionQueryOptions,
+    select: snapshot => snapshot.session,
     enabled: Boolean(publicAddressProblem && !workspace),
   })
   const env = environment.data
@@ -764,16 +763,13 @@ export function TestStep({
   const [displayName, setDisplayName] = useState<string>(() => t('onboarding.test.defaultDisplayName'))
   const [openError, setOpenError] = useState(false)
   const finish = useMutation({ mutationFn: async () => onDone() })
-  const inboxes = useQuery({
-    queryKey: ['onboarding-inboxes', organizationId, view.domain.id],
-    queryFn: () => listInboxes({ data: { organizationId } }),
-  })
+  const inboxes = useQuery(inboxesOptions(organizationId))
   const created = useMutation({
     mutationFn: () => createInbox({ data: {
       organizationId,
       inbox: { domainId: view.domain.id, localPart: localPart.trim(), displayName: displayName.trim() || null },
     } }),
-    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['inboxes'] }) },
+    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: inboxesOptions(organizationId).queryKey }) },
   })
   const inbox = created.data ?? inboxes.data?.find((item) => item.domainId === view.domain.id && item.active)
   const Body = variant === 'dialog' ? DialogBody : CardContent
@@ -865,8 +861,8 @@ function SendTest({
   const workspace = useContext(WorkspaceContext)
   const [recipient, setRecipient] = useState<string | undefined>()
   const session = useQuery({
-    queryKey: ['onboarding-session', organizationId],
-    queryFn: () => getCurrentSession(),
+    ...sessionQueryOptions,
+    select: snapshot => snapshot.session,
     enabled: !loopback && !workspace,
   })
   const to = recipient ?? workspace?.user.email ?? session.data?.user.email ?? ''

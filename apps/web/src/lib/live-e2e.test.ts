@@ -354,10 +354,73 @@ test('live production web sets up the administrator and delivers Cloudflare mail
     }, invitationResult)
     expect(await invite('invalid')).toEqual({ ok: false, code: 'invalid_email' })
     expect(await invite(email)).toEqual({ ok: false, code: 'already_member' })
-    expect(await invite('invitee@example.com')).toMatchObject({ ok: true })
+    const invitation = await invite('invitee@example.com')
+    if (!invitation.ok) throw new Error('Expected an invitation')
     expect(await invite('invitee@example.com')).toEqual({ ok: false, code: 'invitation_exists' })
 
-    const setup = await realFetch(`${origin}/setup`, { headers: { cookie } })
+    const assertRedirect = async (from: string, to: string, sessionCookie: string) => {
+      const response = await realFetch(origin + from, { headers: { cookie: sessionCookie }, redirect: 'manual' })
+      expect(response.status).toBe(307)
+      expect(new URL(response.headers.get('location')!, origin).href).toBe(origin + to)
+      await response.body?.cancel()
+    }
+    await assertRedirect('/settings?tab=workspace', '/workspace', cookie)
+    await assertRedirect('/settings?tab=ai', '/admin?tab=ai', cookie)
+    await assertRedirect('/settings?tab=system', '/admin', cookie)
+
+    const viewerEmail = 'invitee@example.com'
+    await publicAction('org', 'registerOrganizationInvitee', {
+      token: new URL(invitation.url).hash.slice(1), name: 'Read Only', password,
+    }, z.object({ registered: z.literal(true) }))
+    const viewerLogin = await realFetch(origin + '/api/auth/sign-in/email', {
+      method: 'POST', headers: { 'content-type': 'application/json', origin },
+      body: JSON.stringify({ email: viewerEmail, password }),
+    })
+    expect(viewerLogin.status).toBe(200)
+    const viewerCookie = viewerLogin.headers.getSetCookie().map(value => value.split(';', 1)[0]).join('; ')
+    await viewerLogin.body?.cancel()
+    for (const path of ['/admin', '/setup', '/domains', '/providers']) await assertRedirect(path, '/', viewerCookie)
+    const members = await realFetch(origin + '/workspace?tab=members', { headers: { cookie: viewerCookie } })
+    expect(members.status).toBe(200)
+    const membersHtml = await members.text()
+    expect(membersHtml).toContain('Platform Admin')
+    expect(membersHtml).not.toContain('type="email"')
+    expect(membersHtml).not.toContain('href="/admin"')
+    expect(membersHtml).not.toContain('href="/providers"')
+    const developerPage = async (sessionCookie: string, tab: 'apiKeys' | 'webhooks') => {
+      const response = await realFetch(origin + '/developer?tab=' + tab, { headers: { cookie: sessionCookie } })
+      expect(response.status).toBe(200)
+      const html = await response.text()
+      expect(html).toContain('data-route="developer"')
+      return html
+    }
+    const developer = resources.en.translation.developer
+    const keyPage = await developerPage(cookie, 'apiKeys')
+    expect(keyPage.split(developer.createKey).length - 1).toBe(2)
+    const webhookPage = await developerPage(cookie, 'webhooks')
+    expect(webhookPage.split(developer.createSubscription).length - 1).toBe(2)
+    expect(webhookPage).toContain(developer.mcpSubscriptions)
+    for (const role of ['viewer', 'member']) {
+      await db.query(`update member set role = $1 where organization_id = $2 and user_id in
+        (select id from "user" where email = $3)`, [role, organizationId, viewerEmail])
+      for (const tab of ['apiKeys', 'webhooks'] as const) {
+        const html = await developerPage(viewerCookie, tab)
+        expect(html).toContain(tab === 'apiKeys' ? developer.oauthGrants : developer.recentEvents)
+        expect(html).not.toContain(developer.createKey)
+        expect(html).not.toContain(developer.createSubscription)
+        expect(html).not.toContain(developer.mcpSubscriptions)
+        for (const key of ['api-keys', 'event-subs', 'mcp-event-subs', 'webhook-deliveries']) {
+          expect(html).not.toContain(`"${key}"`)
+        }
+      }
+    }
+    await db.query(`update member set role = 'viewer' where organization_id = $1 and user_id in
+      (select id from "user" where email = $2)`, [organizationId, viewerEmail])
+    const users = await realFetch(origin + '/admin?tab=users', { headers: { cookie } })
+    expect(users.status).toBe(200)
+    expect(await users.text()).toContain(viewerEmail)
+
+    const setup = await realFetch(origin + '/setup', { headers: { cookie } })
     expect(setup.status).toBe(200)
     await setup.body?.cancel()
     const readSetup = () => action('setup', 'getSetupState', undefined,
@@ -369,10 +432,10 @@ test('live production web sets up the administrator and delivers Cloudflare mail
     const setupState = await readSetup()
     expect(setupState.publicOrigin).toBe(publicOrigin)
     expect(setupState.state).toMatchObject({ organizationId, steps: { mail: { status: 'pending' } } })
-    const aiSettings = await realFetch(`${origin}/settings?tab=ai`, { headers: { cookie } })
+    const aiSettings = await realFetch(origin + '/admin?tab=ai', { headers: { cookie } })
     expect(aiSettings.status).toBe(200)
     const aiSettingsHtml = await aiSettings.text()
-    expect(aiSettingsHtml).toContain('AI Features')
+    expect(aiSettingsHtml).toContain(resources.en.translation.settings.tabs.aiSearch)
     expect(aiSettingsHtml).toContain('value="text-embedding-3-small"')
     expect(aiSettingsHtml).toContain('value="cohere/rerank-v3.5"')
     expect(await action('search', 'listAIProviders', undefined, z.array(z.unknown()), 'GET')).toEqual([])
@@ -424,11 +487,31 @@ test('live production web sets up the administrator and delivers Cloudflare mail
     const { id: inboxId } = await action('inboxes', 'createInbox', {
       organizationId, inbox: { domainId, localPart: 'integration' },
     }, identified)
-    const { key } = await action('api-keys', 'createScopedApiKey', {
-      organizationId, name: 'Live E2E API key', inboxIds: [inboxId],
-      scopes: ['inboxes:read', 'messages:read', 'messages:send', 'metrics:read', 'events:manage'],
-    }, z.object({ key: z.string().startsWith('oai_') }))
+    const { key, id: keyId } = await action('api-keys', 'createScopedApiKey', {
+      organizationId, name: 'Live E2E API key', domainIds: [domainId], inboxIds: [inboxId],
+      scopes: ['inboxes:read', 'messages:read', 'messages:send', 'metrics:read', 'events:read', 'events:manage'],
+    }, identified.extend({ key: z.string().startsWith('oai_') }))
     const machineHeaders = { 'x-api-key': key }
+
+    // The native callback handshake has its own local HTTP test. Seed its
+    // persisted result here to exercise SSR, redaction and the manager action.
+    const mcpId = 'sub_fixture'
+    await db.query(`insert into mcp_event_subscriptions
+      (id, organization_id, principal, credential_id, credential, name, filters, target_url,
+       encrypted_signing_secret, verified_at, expires_at, position, generation, last_delivery_at, last_response_status)
+      values ($1, $2, 'fixture', $3, 'apiKey', 'message.received', '{"arguments":{}}', 'https://callback.example.com/private-path',
+        'private-signing-secret', now(), now() + interval '1 hour', 0, 'fixture', now(), 204)`, [mcpId, organizationId, keyId])
+    const eventsPage = await developerPage(cookie, 'webhooks')
+    expect(eventsPage).toContain('callback.example.com')
+    expect(eventsPage).toContain('Live E2E API key')
+    expect(eventsPage).toContain('HTTP 204')
+    expect(eventsPage).not.toContain('private-path')
+    expect(eventsPage).not.toContain('private-signing-secret')
+    const hasMcp = () => action('events', 'hasActiveMcpSubscription', { organizationId }, z.boolean(), 'GET')
+    expect(await hasMcp()).toBeTrue()
+    expect(await action('events', 'revokeMcpEventSubscription', { organizationId, subscriptionId: mcpId }, identified))
+      .toEqual({ id: mcpId })
+    expect(await hasMcp()).toBeFalse()
 
     const ingressStatuses: number[] = []
     const cloudflare = createEmailWorker({ allowLoopbackHttp: true, fetch: async (input, init) => {
@@ -529,10 +612,15 @@ test('live production web sets up the administrator and delivers Cloudflare mail
     const subscription = {
       organizationId, inboxId, eventTypes: ['message.received'], expiresAt: new Date(Date.now() + 120_000).toISOString(),
     }
-    const blocked = await call('events/subscribe', { ...subscription, targetUrl: new URL('/events', webhook.server.url).href })
+    const catalog = await realFetch(origin + '/mcp', {
+      method: 'POST', headers: { ...machineHeaders, accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'events/list', params: {} }),
+    })
+    expect(await catalog.json()).toMatchObject({ result: { events: expect.arrayContaining([expect.objectContaining({ name: 'message.received' })]) } })
+    const blocked = await call('events_subscribe', { ...subscription, targetUrl: new URL('/events', webhook.server.url).href })
     expect(blocked.isError).toBe(true)
     expect(blocked.structuredContent).toMatchObject({ error: { code: 'ssrf_blocked' } })
-    const added = await call('events/subscribe', { ...subscription, targetUrl: webhook.target })
+    const added = await call('events_subscribe', { ...subscription, targetUrl: webhook.target })
     const { signingSecret, id: subscriptionId } = z.object({ signingSecret: z.string().startsWith('whsec_'), id }).parse(added.structuredContent)
     const privateBody = 'The second body must never be included in the webhook.'
     await forwardMail(2, 'Live event notification', privateBody)

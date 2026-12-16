@@ -26,6 +26,7 @@ export * from "./provider-service";
 export * from "./provider-setup";
 export * from "./event-input";
 export * from "./event-service";
+export * from "./mcp-event-service";
 export * from "./webhook-delivery";
 export * from "./search-service";
 export * from "./search-input";

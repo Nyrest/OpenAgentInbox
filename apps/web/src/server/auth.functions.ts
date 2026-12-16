@@ -6,7 +6,7 @@ import { getRequest, setResponseHeader } from '@tanstack/react-start/server'
 import { isAPIError } from 'better-auth/api'
 import { z } from 'zod'
 import { createOrganizationApiKeySchema, issueOrganizationApiKey } from '../lib/api-keys.server'
-import { issuePasswordResetLink } from '../lib/auth'
+import { issuePasswordResetLink, listInstanceAccounts } from '../lib/auth'
 import { getWebRuntime } from '../lib/runtime.server'
 import { requireWebSession } from './session.server'
 
@@ -55,6 +55,17 @@ export const getAuthCapabilities = createServerFn().handler(async () => {
   return { allowSignUp }
 })
 
+export const listInstanceUsers = createServerFn().handler(async () => {
+  const services = await requireWebSession()
+  return listInstanceAccounts(services, services.actor)
+})
+
+export const listAccountPasskeys = createServerFn().handler(async () => {
+  const { auth, request } = await requireWebSession()
+  const passkeys = await auth.api.listPasskeys({ headers: request.headers })
+  return passkeys.map(({ id, name, createdAt }) => ({ id, name, createdAt }))
+})
+
 export const createPasswordResetLink = createServerFn({ method: 'POST' })
   .validator(z.strictObject({ userId: z.string().min(1).max(128) }))
   .handler(async ({ data }) => {
@@ -101,20 +112,24 @@ export const getCurrentSession = createServerFn().handler(async () => {
   }
 })
 
-export const getShellPreferences = createServerFn().handler(async () => {
+export const getSessionSnapshot = createServerFn().handler(async () => {
   const headers = getRequest().headers
   const session = await getCurrentSession()
   const cookieHeader = headers.get('cookie')
   return {
-    locale: resolveLocale({
-      profileLocale: session?.user.locale,
-      cookieHeader: cookieHeader ?? undefined,
-      acceptLanguage: headers.get('accept-language') ?? undefined,
-    }),
-    theme: themeSchema.safeParse(session?.user.theme).data ?? readThemeCookie(cookieHeader) ?? 'system',
-    accent: readAccentCookie(cookieHeader) ?? 'indigo',
-    loadRemoteImages: readRemoteImagesCookie(cookieHeader),
-    timezone: session?.user.timezone ?? 'UTC',
+    session,
+    organizationId: /(?:^|;\s*)oai_org_id=([a-zA-Z0-9_-]+)/.exec(cookieHeader ?? '')?.[1] ?? null,
+    preferences: {
+      locale: resolveLocale({
+        profileLocale: session?.user.locale,
+        cookieHeader: cookieHeader ?? undefined,
+        acceptLanguage: headers.get('accept-language') ?? undefined,
+      }),
+      theme: themeSchema.safeParse(session?.user.theme).data ?? readThemeCookie(cookieHeader) ?? 'system',
+      accent: readAccentCookie(cookieHeader) ?? 'indigo',
+      loadRemoteImages: readRemoteImagesCookie(cookieHeader),
+      timezone: session?.user.timezone ?? 'UTC',
+    },
   }
 })
 

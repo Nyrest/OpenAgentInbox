@@ -1,10 +1,9 @@
 import type { AuthVerifier } from '@openagentinbox/core'
-import { RateLimitedError, scopeSchema } from '@openagentinbox/shared'
+import { apiKeyRestrictionsSchema, RateLimitedError, scopeSchema } from '@openagentinbox/shared'
 import { z } from 'zod'
 import type { Auth } from './auth'
 import { API_KEY_CONFIG_ID, API_KEY_PERMISSIONS_NAMESPACE } from './auth-constants'
 
-const inboxRestriction = z.object({ inboxIds: z.array(z.string().min(1)).optional() })
 const limitDetails = z.object({ details: z.object({ tryAgainIn: z.number().nonnegative() }) })
 
 export function createCredentialVerifier(auth: Auth): AuthVerifier {
@@ -23,7 +22,7 @@ export function createCredentialVerifier(auth: Auth): AuthVerifier {
       }
       if (!result.valid || !result.key || result.key.configId !== API_KEY_CONFIG_ID) return null
 
-      const metadata = inboxRestriction.safeParse(result.key.metadata ?? {})
+      const metadata = apiKeyRestrictionsSchema.safeParse(result.key.metadata ?? {})
       const scopes = scopeSchema.array().safeParse(
         result.key.permissions?.[API_KEY_PERMISSIONS_NAMESPACE] ?? [],
       )
@@ -31,6 +30,7 @@ export function createCredentialVerifier(auth: Auth): AuthVerifier {
       return {
         organizationId: result.key.referenceId,
         scopes: scopes.data,
+        domainIds: metadata.data.domainIds ?? undefined,
         inboxIds: metadata.data.inboxIds,
         credentialId: result.key.id,
       }
