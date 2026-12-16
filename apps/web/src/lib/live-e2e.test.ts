@@ -113,11 +113,13 @@ async function serverFunctionClient(origin: string, cookie: string, extraHeaders
     module: string, name: string, data: unknown, schema: z.ZodType<T>, method: 'GET' | 'POST' = 'POST',
     { status = 200, onResponse }: { status?: number; onResponse?: (response: Response) => void } = {},
   ): Promise<T> {
-    const filename = files.find((file) => file.startsWith(`${module}.functions-`))
-    if (!filename) throw new Error(`Missing compiled Server Function module ${module}`)
-    const source = await Bun.file(join(directory, filename)).text()
+    // A module can compile to several chunks (the server handlers plus an SSR RPC stub), so search all of them.
+    const filenames = files.filter((file) => file.startsWith(`${module}.functions-`))
+    if (filenames.length === 0) throw new Error(`Missing compiled Server Function module ${module}`)
+    const sources = await Promise.all(filenames.map((filename) => Bun.file(join(directory, filename)).text()))
     // The production client uses TanStack Start's generated ID and serialization protocol.
-    const action = [...source.matchAll(/id: "([0-9a-f]+)",\s*name: "([^"]+)"/g)].find((match) => match[2] === name)
+    const action = sources.flatMap((source) => [...source.matchAll(/id: "([0-9a-f]+)",\s*name: "([^"]+)"/g)])
+      .find((match) => match[2] === name)
     if (!action) throw new Error(`Missing compiled Server Function ${name}`)
     const url = new URL(`/_serverFn/${action[1]}`, origin)
     const payload = JSON.stringify(toJSON({ data }))
