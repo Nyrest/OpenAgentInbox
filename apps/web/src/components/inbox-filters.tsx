@@ -95,11 +95,14 @@ export function InboxFilters({ organizationId, criteria, onApply, open, onOpenCh
   const [confirmingId, setConfirmingId] = useState<string | null>(null)
 
   const queryKey = inboxFiltersQueryKey(organizationId)
-  const filtersQuery = useQuery({
+  const filterOptions = {
     queryKey,
-    enabled: open && Boolean(organizationId),
     queryFn: () => listInboxFilters({ data: { organizationId: organizationId! } }),
-  })
+  }
+  const filtersQuery = useQuery({ ...filterOptions, enabled: open && Boolean(organizationId) })
+  function prefetchFilters() {
+    if (organizationId) void queryClient.prefetchQuery(filterOptions)
+  }
   const savedFilters = filtersQuery.data ?? []
 
   const saveMutation = useMutation({
@@ -228,6 +231,7 @@ export function InboxFilters({ organizationId, criteria, onApply, open, onOpenCh
     }}>
       <DialogTrigger asChild>
         <Button type="button" variant={activeHasCriteria ? 'secondary' : 'outline'} size="sm" className="h-9 shrink-0"
+          onMouseEnter={prefetchFilters} onFocus={prefetchFilters}
           disabled={disabled} aria-label={activeHasCriteria ? t('inbox.filters.active') : undefined}>
           <ListFilter className="size-4" aria-hidden="true" />
           {t('inbox.filters.title')}
@@ -400,8 +404,8 @@ export function InboxFilters({ organizationId, criteria, onApply, open, onOpenCh
                       aria-describedby={errors.name ? nameErrorId : undefined}
                       className="sm:flex-1"
                     />
-                    <Button type="button" variant="outline" onClick={handleSave} disabled={!canUseSaved || busy}>
-                      {saveMutation.isPending ? t('common.saving') : t('inbox.filters.save')}
+                    <Button type="button" variant="outline" onClick={handleSave} loading={saveMutation.isPending} disabled={!canUseSaved || busy}>
+                      {t('inbox.filters.save')}
                     </Button>
                   </div>
                   {errors.name && (
@@ -574,7 +578,7 @@ function SavedFiltersPane({
                         size="sm"
                         className="h-7"
                         onClick={() => onConfirmDelete(filter.id)}
-                        disabled={isDeleting}
+                        loading={isDeleting}
                       >
                         {t('common.delete')}
                       </Button>

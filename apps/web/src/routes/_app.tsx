@@ -15,7 +15,7 @@ import {
   Shield,
   Plus,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { BrandLogo, LetterAvatar, TintedIcon } from '@/components/brand-icons'
 import { EmailAvatar } from '@/components/email-avatar'
@@ -121,7 +121,8 @@ function AppShell() {
   const { t } = useTranslation()
   const { notify } = useToast()
   const queryClient = useQueryClient()
-  const pathname = useRouterState({ select: (s) => s.location.pathname })
+  // Key the transition to the committed outlet, never a pending URL or search string.
+  const pathname = useRouterState({ select: s => s.matches.at(-1)?.pathname ?? s.location.pathname })
   const router = useRouter()
   const { session } = Route.useRouteContext()
   const { data: { enhancedAvatar } } = useSuspenseQuery(systemSettingsQuery)
@@ -129,6 +130,7 @@ function AppShell() {
   const [organizationId, setOrganizationIdState] = useState<string | null>(() =>
     queryClient.getQueryData(sessionQueryOptions.queryKey)?.organizationId ?? organizations[0]?.id ?? null,
   )
+  const mobileMenuButton = useRef<HTMLButtonElement>(null)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [createOrgOpen, setCreateOrgOpen] = useState(false)
@@ -352,8 +354,8 @@ function AppShell() {
               <TooltipTrigger asChild>
                 <Button size="icon" className="size-10 rounded-xl" asChild>
                   <Link
-                    to="/inbox"
-                    search={{ compose: true }}
+                    to="/inbox" resetScroll={pathname !== '/inbox'}
+                    search={prev => pathname === '/inbox' ? { ...prev, compose: true } : { compose: true }}
                     onClick={() => setMobileOpen(false)}
                     aria-label={t('dashboard.composeEmail')}
                   >
@@ -365,7 +367,7 @@ function AppShell() {
             </Tooltip>
           ) : (
             <Button size="sm" className="w-full h-9 rounded-xl justify-center" asChild>
-              <Link to="/inbox" search={{ compose: true }} onClick={() => setMobileOpen(false)}>
+              <Link to="/inbox" resetScroll={pathname !== '/inbox'} search={prev => pathname === '/inbox' ? { ...prev, compose: true } : { compose: true }} onClick={() => setMobileOpen(false)}>
                 <PenSquare className="size-3.5" />
                 <span>{t('dashboard.composeEmail')}</span>
               </Link>
@@ -466,6 +468,7 @@ function AppShell() {
       organizationId: activeOrganization?.id ?? null,
       activeOrganization,
       setOrganizationId,
+      mobileMenuButton,
       openCreateWorkspace,
       refreshOrganizations,
       isPlatformAdmin,
@@ -515,7 +518,10 @@ function AppShell() {
 
         {/* Mobile Drawer (Always Expanded) */}
         <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-          <SheetContent side="left" className="p-0">
+          <SheetContent side="left" className="p-0" onCloseAutoFocus={event => {
+            event.preventDefault()
+            mobileMenuButton.current?.focus({ preventScroll: true })
+          }}>
             <SheetTitle className="sr-only">{t('nav.menu')}</SheetTitle>
             {renderSidebar(false)}
           </SheetContent>
@@ -529,7 +535,7 @@ function AppShell() {
           )}
         >
           <header className="sticky top-0 z-30 flex items-center gap-2 h-14 px-3 border-b bg-card/90 backdrop-blur-md">
-            <Button variant="ghost" size="icon-sm" className="lg:hidden" onClick={() => setMobileOpen(true)} aria-label={t('nav.menu')}>
+            <Button ref={mobileMenuButton} variant="ghost" size="icon-sm" className="lg:hidden" onClick={() => setMobileOpen(true)} aria-label={t('nav.menu')}>
               <Menu className="size-4" />
             </Button>
             <div className="flex min-w-0 items-center gap-2 lg:hidden">
@@ -541,7 +547,7 @@ function AppShell() {
             </div>
           </header>
 
-          <main className="flex-1 min-w-0">
+          <main key={pathname} className="flex-1 min-w-0 animate-page-in">
             <Outlet key={activeOrganization?.id} />
           </main>
         </div>
@@ -589,8 +595,8 @@ function AppShell() {
               <Button type="button" variant="outline" size="sm" onClick={() => setCreateOrgOpen(false)}>
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" size="sm" disabled={creatingOrg}>
-                {creatingOrg ? t('common.creating') : t('common.create')}
+              <Button type="submit" size="sm" loading={creatingOrg}>
+                {t('common.create')}
               </Button>
             </DialogFooter>
           </form>

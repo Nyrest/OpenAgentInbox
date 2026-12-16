@@ -89,7 +89,8 @@ function SetupWizardPage() {
   const [addingAnotherDomain, setAddingAnotherDomain] = useState(false)
   const [finishedDomainName, setFinishedDomainName] = useState<string | null>(null)
   const [emailSkipped, setEmailSkipped] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<string | null>(null)
+  const busy = pending !== null
   const environment = useSetupEnvironment(organizationId)
   const domainSummaries = useQuery({
     ...domainSummariesOptions(organizationId),
@@ -128,17 +129,13 @@ function SetupWizardPage() {
     return 'pending'
   }
 
-  async function openStep(index: number) {
-    if (index === 0 && activeIndex !== 0 && organizationId) {
-      setBusy(true)
-      await domainSummaries.refetch()
-      setBusy(false)
-    }
+  function openStep(index: number) {
     setActiveIndex(index)
+    if (index === 0 && organizationId) void queryClient.prefetchQuery(domainSummariesOptions(organizationId))
   }
 
   async function handleEmailSkip() {
-    setBusy(true)
+    setPending('skip')
     try {
       const nextState = await skipSetupStep({ data: { step: 'mail' } })
       setSetupState(nextState)
@@ -148,12 +145,12 @@ function SetupWizardPage() {
     } catch {
       notify(t('common.unexpectedError'), 'error')
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 
   async function handleEmailFinished(view?: DomainSetupView) {
-    setBusy(true)
+    setPending('finish')
     setAddingAnotherDomain(false)
     if (view?.ready) setFinishedDomainName(view.domain.name)
     void queryClient.invalidateQueries({ queryKey: ['domains', organizationId] })
@@ -165,7 +162,7 @@ function SetupWizardPage() {
       notify(t('common.unexpectedError'), 'error')
     } finally {
       if (!view?.ready) setActiveIndex(1)
-      setBusy(false)
+      setPending(null)
     }
   }
 
@@ -219,7 +216,7 @@ function SetupWizardPage() {
             onFinished={handleEmailFinished}
           />
         )}
-        <Button variant="ghost" size="sm" onClick={() => void handleEmailSkip()} disabled={busy}>
+        <Button variant="ghost" size="sm" onClick={() => void handleEmailSkip()} loading={pending === 'skip'} disabled={busy}>
           {t('common.skip')}
         </Button>
       </div>
@@ -227,7 +224,7 @@ function SetupWizardPage() {
   }
 
   async function handleAiTest(aiStep: 'embedding' | 'reranker') {
-    setBusy(true)
+    setPending('test-' + aiStep)
     const aiDriver = aiStep === 'embedding' ? 'openai-compatible' : 'cohere-compatible'
     const currentFields = aiStep === 'embedding' ? embFields : rerankFields
     if (aiStep === 'embedding') setEmbTestOutcome(null)
@@ -242,12 +239,12 @@ function SetupWizardPage() {
       if (aiStep === 'embedding') setEmbTestOutcome('failed')
       else setRerankTestOutcome('failed')
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 
   async function handleAiSave(aiStep: 'embedding' | 'reranker') {
-    setBusy(true)
+    setPending('save-' + aiStep)
     const aiDriver = aiStep === 'embedding' ? 'openai-compatible' : 'cohere-compatible'
     const currentFields = aiStep === 'embedding' ? embFields : rerankFields
     try {
@@ -261,12 +258,12 @@ function SetupWizardPage() {
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 
   async function handleAiSkipAll() {
-    setBusy(true)
+    setPending('skipAi')
     try {
       let next = setupState
       if (!next || next.steps.embedding.status === 'pending') {
@@ -280,7 +277,7 @@ function SetupWizardPage() {
     } catch {
       notify(t('common.unexpectedError'), 'error')
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 
@@ -365,10 +362,10 @@ function SetupWizardPage() {
         </CardContent>
 
         <CardFooter className="flex-wrap justify-end gap-2 border-t pt-3.5">
-          <Button type="button" variant="outline" size="sm" onClick={() => void handleAiTest(aiStep)} disabled={busy}>
+          <Button type="button" variant="outline" size="sm" onClick={() => void handleAiTest(aiStep)} loading={pending === 'test-' + aiStep} disabled={busy}>
             {t('providers.testConnection')}
           </Button>
-          <Button type="button" size="sm" onClick={() => void handleAiSave(aiStep)} disabled={busy}>
+          <Button type="button" size="sm" onClick={() => void handleAiSave(aiStep)} loading={pending === 'save-' + aiStep} disabled={busy}>
             {t('common.save')}
           </Button>
         </CardFooter>
@@ -460,7 +457,7 @@ function SetupWizardPage() {
                     <ArrowLeft className="size-3.5" />
                     <span>{t('common.back')}</span>
                   </Button>
-                  <Button variant="ghost" size="sm" onClick={() => void handleAiSkipAll()} disabled={busy}>
+                  <Button variant="ghost" size="sm" onClick={() => void handleAiSkipAll()} loading={pending === 'skipAi'} disabled={busy}>
                     {t('common.skip')}
                   </Button>
                 </div>

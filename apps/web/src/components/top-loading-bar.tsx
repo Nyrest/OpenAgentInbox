@@ -7,9 +7,19 @@ export function delayLoadingBar(show: () => void) {
   return () => clearTimeout(timer)
 }
 
+export function isPathPending(state: {
+  status: 'pending' | 'idle'
+  isLoading: boolean
+  location: { pathname: string }
+  resolvedLocation?: { pathname: string }
+}) {
+  return (state.status === 'pending' || state.isLoading) && Boolean(state.resolvedLocation) &&
+    state.location.pathname !== state.resolvedLocation?.pathname
+}
+
 export function TopLoadingBar() {
   const { t } = useTranslation()
-  const pending = useRouterState({ select: s => s.status === 'pending' || s.isLoading })
+  const pending = useRouterState({ select: isPathPending })
   const [visible, setVisible] = useState(false)
 
   useEffect(() => {

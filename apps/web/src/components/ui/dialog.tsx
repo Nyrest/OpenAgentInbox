@@ -1,6 +1,6 @@
 import { X } from 'lucide-react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import type * as React from 'react'
+import { useRef, type ComponentProps, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { Button } from './button'
@@ -21,7 +21,7 @@ export function DialogDismissButton() {
   )
 }
 
-export function DialogOverlay({ className, ...props }: React.ComponentProps<typeof DialogPrimitive.Overlay>) {
+export function DialogOverlay({ className, ...props }: ComponentProps<typeof DialogPrimitive.Overlay>) {
   return (
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
@@ -38,13 +38,36 @@ export function DialogContent({
   className,
   children,
   padded = true,
+  fallbackFocusRef,
+  onOpenAutoFocus,
+  onCloseAutoFocus,
   ...props
-}: React.ComponentProps<typeof DialogPrimitive.Content> & { padded?: boolean }) {
+}: ComponentProps<typeof DialogPrimitive.Content> & {
+  padded?: boolean
+  fallbackFocusRef?: RefObject<HTMLElement | null>
+}) {
+  const opener = useRef<HTMLElement | null>(null)
   return (
     <DialogPortal>
       <DialogOverlay />
       <DialogPrimitive.Content
         data-slot="dialog-content"
+        onOpenAutoFocus={event => {
+          // Search-driven dialogs often have no Radix DialogTrigger.
+          opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+          onOpenAutoFocus?.(event)
+        }}
+        onCloseAutoFocus={event => {
+          onCloseAutoFocus?.(event)
+          if (event.defaultPrevented) return
+          // A drawer can unmount its trigger before the new dialog closes.
+          const target = [opener.current, fallbackFocusRef?.current].find(element =>
+            element?.isConnected && element !== document.body && !element.closest('[inert]') && element.getClientRects().length,
+          )
+          if (!target) return
+          event.preventDefault()
+          target.focus({ preventScroll: true })
+        }}
         className={cn(
           'fixed top-1/2 left-1/2 z-50 flex flex-col w-[calc(100%-2rem)] max-w-lg max-h-[90vh] overflow-hidden -translate-x-1/2 -translate-y-1/2 rounded-3xl border border-border/80 bg-card dialog-elevated animate-modal-spring',
           padded ? 'p-6 gap-4 overflow-y-auto' : 'p-0 gap-0',
@@ -64,7 +87,7 @@ export function DialogHeader({
   icon,
   children,
   ...props
-}: React.ComponentProps<'div'> & { icon?: React.ReactNode }) {
+}: ComponentProps<'div'> & { icon?: React.ReactNode }) {
   return (
     <div data-slot="dialog-header" className={cn('flex items-start gap-3.5 pr-8 text-left', className)} {...props}>
       {icon && <div className="shrink-0 mt-0.5">{icon}</div>}
@@ -73,11 +96,11 @@ export function DialogHeader({
   )
 }
 
-export function DialogBody({ className, ...props }: React.ComponentProps<'div'>) {
+export function DialogBody({ className, ...props }: ComponentProps<'div'>) {
   return <div data-slot="dialog-body" className={cn('flex-1 overflow-y-auto px-6 py-5 space-y-4', className)} {...props} />
 }
 
-export function DialogFooter({ className, ...props }: React.ComponentProps<'div'>) {
+export function DialogFooter({ className, ...props }: ComponentProps<'div'>) {
   return (
     <div
       data-slot="dialog-footer"
@@ -87,7 +110,7 @@ export function DialogFooter({ className, ...props }: React.ComponentProps<'div'
   )
 }
 
-export function DialogTitle({ className, ...props }: React.ComponentProps<typeof DialogPrimitive.Title>) {
+export function DialogTitle({ className, ...props }: ComponentProps<typeof DialogPrimitive.Title>) {
   return (
     <DialogPrimitive.Title
       data-slot="dialog-title"
@@ -97,7 +120,7 @@ export function DialogTitle({ className, ...props }: React.ComponentProps<typeof
   )
 }
 
-export function DialogDescription({ className, ...props }: React.ComponentProps<typeof DialogPrimitive.Description>) {
+export function DialogDescription({ className, ...props }: ComponentProps<typeof DialogPrimitive.Description>) {
   return (
     <DialogPrimitive.Description
       data-slot="dialog-description"

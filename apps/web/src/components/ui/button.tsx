@@ -1,4 +1,5 @@
 import { cva, type VariantProps } from 'class-variance-authority'
+import { Loader2 } from 'lucide-react'
 import { Slot } from 'radix-ui'
 import type * as React from 'react'
 import { cn } from '@/lib/utils'
@@ -37,9 +38,11 @@ export function Button({
   variant,
   size,
   asChild = false,
+  loading = false,
+  children,
   type = 'button',
   ...props
-}: React.ComponentProps<'button'> & VariantProps<typeof buttonVariants> & { asChild?: boolean }) {
+}: React.ComponentProps<'button'> & VariantProps<typeof buttonVariants> & { asChild?: boolean; loading?: boolean }) {
   const Comp = asChild ? Slot.Root : 'button'
   return (
     <Comp
@@ -47,7 +50,16 @@ export function Button({
       type={asChild ? undefined : type}
       className={cn(buttonVariants({ variant, size, className }))}
       {...props}
-    />
+      aria-busy={loading || props['aria-busy']}
+      disabled={loading || props.disabled}
+    >
+      {loading ? (
+        <span className="relative inline-flex items-center justify-center gap-[inherit]">
+          <span className="opacity-0 inline-flex items-center gap-[inherit]">{children}</span>
+          <Loader2 aria-hidden="true" className="absolute size-3.5 animate-spin" />
+        </span>
+      ) : children}
+    </Comp>
   )
 }
 

@@ -49,13 +49,14 @@ type ConnectionRoles = ConnectMailAccountInput['roles']
 type Inbox = Awaited<ReturnType<typeof listInboxes>>[number]
 
 export function MailOnboardingFlow({
-  organizationId, variant, initialDomain, onFinished, onCancel,
+  organizationId, variant, initialDomain, onFinished, onCancel, onChanged,
 }: {
   organizationId: string
   variant: Variant
   initialDomain?: InitialDomain
   onFinished: (view?: DomainSetupView) => void | Promise<void>
   onCancel?: () => void
+  onChanged?: () => void
 }) {
   const { t } = useTranslation()
   const workspace = useContext(WorkspaceContext)
@@ -136,6 +137,7 @@ export function MailOnboardingFlow({
     mutationFn: (input: { domain: string; providerId: string; manual?: boolean }) =>
       startMailDomain({ data: { organizationId, input } }),
     onSuccess: (next) => {
+      onChanged?.()
       setView(next)
       setStep(3)
     },
@@ -150,6 +152,7 @@ export function MailOnboardingFlow({
   async function finishTest() {
     if (!view || view.ready) return onFinished(view ?? undefined)
     const checked = await checkDomainSetup({ data: { organizationId, domainId: view.domain.id } })
+    onChanged?.()
     await onFinished(checked)
   }
 
@@ -189,9 +192,8 @@ export function MailOnboardingFlow({
           <Footer className={footerStyle}>
             {onCancel && <Button variant="ghost" size="sm" onClick={onCancel}>{t('common.cancel')}</Button>}
             <Button type="submit" form={domainField} size="sm"
-              disabled={cleaned.length < 3 || detect.isPending || resume.isFetching}>
-              {(detect.isPending || resume.isFetching) && <Loader2 className="size-3.5 animate-spin" />}
-              {detect.isPending || resume.isFetching ? t('providerSetup.checking') : t('common.continue')}
+              loading={detect.isPending || resume.isFetching} disabled={cleaned.length < 3}>
+              {t('common.continue')}
             </Button>
           </Footer>
         </>
@@ -217,7 +219,7 @@ export function MailOnboardingFlow({
           </Body>
           <Footer className={footerStyle}>
             <Button variant="outline" size="sm" disabled={start.isPending} onClick={() => setStep(0)}>{t('common.back')}</Button>
-            <Button size="sm" disabled={start.isPending || (useSubdomain && !prefixValid) || (accounts.length > 0 && !reusable && !addNew)}
+            <Button size="sm" loading={start.isPending} disabled={(useSubdomain && !prefixValid) || (accounts.length > 0 && !reusable && !addNew)}
               onClick={() => {
                 if (reusable && !manual) {
                   start.mutate({ domain: chosenDomain, providerId: reusable.id, manual: false })
@@ -227,7 +229,6 @@ export function MailOnboardingFlow({
                 start.reset()
                 setStep(2)
               }}>
-              {start.isPending && <Loader2 className="size-3.5 animate-spin" />}
               {t('common.continue')}
             </Button>
           </Footer>
@@ -241,6 +242,7 @@ export function MailOnboardingFlow({
           </details>
           <ProviderCreateForm organizationId={organizationId} driver={service} onCancel={() => setStep(1)}
             onCreated={(provider) => {
+              onChanged?.()
               setConnected(provider)
               setAccountId(provider.id)
               setDetection((current) => current && ({
@@ -256,23 +258,22 @@ export function MailOnboardingFlow({
               <ManualGuide organizationId={organizationId} connection={connected} />
             ) : (
               <ConnectAccountCard key={service} organizationId={organizationId} driver={service} domain={chosenDomain}
-                roles={{ receive: true, send: true }} onConnected={setConnected} />
+                roles={{ receive: true, send: true }} onConnected={provider => { setConnected(provider); onChanged?.() }} />
             )}
             {start.isError && <FlowError>{errorText(start.error, t('common.unexpectedError'))}</FlowError>}
           </Body>
           <Footer className={footerStyle}>
             <Button variant="outline" size="sm" disabled={start.isPending} onClick={() => setStep(1)}>{t('common.back')}</Button>
-            <Button size="sm" disabled={!connected || start.isPending} onClick={() => {
+            <Button size="sm" loading={start.isPending} disabled={!connected} onClick={() => {
               if (connected) start.mutate({ domain: chosenDomain, providerId: connected.id, manual })
             }}>
-              {start.isPending && <Loader2 className="size-3.5 animate-spin" />}
               {t('common.continue')}
             </Button>
           </Footer>
         </>
       )}
       {step === 3 && view && (
-        <RecordsStep organizationId={organizationId} variant={variant} view={view} onView={setView}
+        <RecordsStep organizationId={organizationId} variant={variant} view={view} onView={next => { setView(next); onChanged?.() }}
           onContinue={() => setStep(4)} onClose={() => { void onFinished(view) }} />
       )}
       {step === 4 && view && (
@@ -807,7 +808,7 @@ export function TestStep({
             </div>
             {created.isError && <FlowError>{errorText(created.error, t('common.unexpectedError'))}</FlowError>}
             <Button size="sm" type="submit" disabled={!localPart.trim() || created.isPending}>
-              {created.isPending && <Loader2 className="size-3.5 animate-spin" />}{t('inboxes.createButton')}
+              {t('inboxes.createButton')}
             </Button>
           </form>
         )}
@@ -903,8 +904,8 @@ function SendTest({
             <Input id={recipientField} type="email" required value={to} onChange={(event) => setRecipient(event.target.value)} />
           </div>
         )}
-        <Button size="sm" type="submit" disabled={send.isPending || polling || (!loopback && !to.trim())}>
-          {send.isPending && <Loader2 className="size-3.5 animate-spin" />}{t('onboarding.test.send')}
+        <Button size="sm" type="submit" loading={send.isPending} disabled={polling || (!loopback && !to.trim())}>
+          {t('onboarding.test.send')}
         </Button>
       </form>
       {send.isError && <FlowError>{errorText(send.error, t('common.unexpectedError'))}</FlowError>}

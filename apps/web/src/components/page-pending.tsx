@@ -2,7 +2,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 
 export function PagePending({ layout = 'list' }: { layout?: 'list' | 'settings' | 'inbox' | 'metrics' }) {
   return (
-    <div className="workspace-page" aria-hidden="true">
+    <div className="workspace-page" data-testid="page-pending" aria-hidden="true">
       <Skeleton className="h-8 w-44 rounded-lg" />
       {layout === 'metrics' && (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react'
+import { createContext, useContext, type RefObject } from 'react'
 
 export type SessionUser = {
   id: string
@@ -27,6 +27,7 @@ export type WorkspaceContextValue = {
   organizationId: string | null
   activeOrganization: WorkspaceSummary | null
   setOrganizationId: (id: string) => void
+  mobileMenuButton: RefObject<HTMLButtonElement | null>
   openCreateWorkspace: () => void
   refreshOrganizations: () => Promise<void>
   isPlatformAdmin: boolean

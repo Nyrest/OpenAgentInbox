@@ -1,5 +1,5 @@
 import { formatDate } from '@openagentinbox/i18n'
-import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useSuspenseInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Cpu } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { StatusPulse, TintedIcon } from '@/components/brand-icons'
@@ -28,7 +28,7 @@ export function McpSubscriptions({ organizationId }: { organizationId: string })
   const { locale, timezone } = usePreferences()
   const { notify } = useToast()
   const queryClient = useQueryClient()
-  const subscriptions = useInfiniteQuery({ ...mcpSubscriptionsOptions(organizationId), refetchInterval: 30_000 })
+  const subscriptions = useSuspenseInfiniteQuery({ ...mcpSubscriptionsOptions(organizationId), refetchInterval: 30_000 })
   const rows = subscriptions.data?.pages.flatMap(page => page.items) ?? []
   const revoke = useMutation({
     mutationFn: (subscriptionId: string) => revokeMcpEventSubscription({ data: { organizationId, subscriptionId } }),
@@ -55,7 +55,7 @@ export function McpSubscriptions({ organizationId }: { organizationId: string })
         )}
         {rows.length === 0 ? (
           !subscriptions.isError && <p role="status" className="py-4 text-center text-xs text-muted-foreground">
-            {t(subscriptions.isPending ? 'common.loading' : 'developer.noMcpSubscriptions')}
+            {t('developer.noMcpSubscriptions')}
           </p>
         ) : (
           <Table className="@max-4xl:block">
@@ -108,7 +108,7 @@ export function McpSubscriptions({ organizationId }: { organizationId: string })
                   <TableCell className="text-right">
                     {(sub.status === 'active' || sub.status === 'inactive') && (
                       <Button variant="ghost" size="sm" className="text-destructive hover:bg-destructive-soft hover:text-destructive"
-                        disabled={revoke.isPending} onClick={() => revoke.mutate(sub.id)}>
+                        loading={revoke.isPending && revoke.variables === sub.id} disabled={revoke.isPending} onClick={() => revoke.mutate(sub.id)}>
                         {t('common.revoke')}
                       </Button>
                     )}
@@ -119,8 +119,8 @@ export function McpSubscriptions({ organizationId }: { organizationId: string })
           </Table>
         )}
         {subscriptions.hasNextPage && (
-          <Button size="sm" variant="outline" disabled={subscriptions.isFetching} onClick={() => void subscriptions.fetchNextPage()}>
-            {t(subscriptions.isFetchingNextPage ? 'common.loading' : 'inbox.loadMore')}
+          <Button size="sm" variant="outline" loading={subscriptions.isFetchingNextPage} disabled={subscriptions.isFetching} onClick={() => void subscriptions.fetchNextPage()}>
+            {t('inbox.loadMore')}
           </Button>
         )}
       </CardContent>

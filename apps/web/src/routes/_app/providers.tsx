@@ -133,7 +133,8 @@ function ProvidersPage() {
   const [editFields, setEditFields] = useState<Record<string, string>>({})
   const [editTestResult, setEditTestResult] = useState<TestResult | null>(null)
   const [removeOpen, setRemoveOpen] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<{ id: string; action: 'test' | 'save' | 'remove'; enabled?: boolean } | null>(null)
+  const busy = Boolean(pending)
   const [guide, setGuide] = useState<{ driver: MailProviderDriver; webhookUrl?: string } | null>(null)
   const [manualCreate, setManualCreate] = useState(false)
   const [setup, setSetup] = useState<{ id: string; driver: 'cloudflare' | 'ses'; region?: string } | null>(null)
@@ -141,6 +142,7 @@ function ProvidersPage() {
   const providersQuery = useQuery({ ...providersOptions(organizationId), enabled: canManage(activeOrganization) })
   const providers = providersQuery.data ?? []
   const selected = providers.find((provider) => provider.id === selectedId)
+  const shownEnabled = selected && pending?.id === selected.id ? pending.enabled ?? selected.enabled : selected?.enabled
   const selectedNames = selected ? domainNames(selected) : []
   const selectedWebhook = selected?.webhookUrl
   const publicFields = selected ? MAIL_PROVIDER_FIELD_GROUPS[selected.driver]
@@ -155,14 +157,13 @@ function ProvidersPage() {
 
   function closeCreate() {
     setCreate(null)
-    void refreshProviders()
   }
 
   function startSetup(provider: Pick<ProviderRow, 'id' | 'driver' | 'fields'>) {
     if (provider.driver !== 'resend') setSetup({ id: provider.id, driver: provider.driver, region: provider.fields.region })
   }
 
-  function openDetail(provider: ProviderRow, tab: 'overview' | 'edit' = 'overview') {
+  function openDetail(provider: Pick<ProviderRow, 'id' | 'name' | 'enabled'>, tab: 'overview' | 'edit' = 'overview') {
     setSelectedId(provider.id)
     setCreatedId(null)
     setDetailTab(tab)
@@ -189,7 +190,7 @@ function ProvidersPage() {
     if (!organizationId) return
     const fields = editing ? changedFields(provider) : {}
     const testingChanges = Object.keys(fields).length > 0
-    setBusy(true)
+    setPending({ id: provider.id, action: 'test' })
     if (editing) setEditTestResult(null)
     try {
       const result = await testProviderConnection({
@@ -204,22 +205,25 @@ function ProvidersPage() {
       if (editing) setEditTestResult({ status: 'failed', failed: [] })
       else notify(t('providers.testFailed'), 'error')
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 
   async function updateProvider(provider: ProviderRow, changes: { name?: string; enabled?: boolean; fields?: Record<string, string> }) {
     if (!organizationId) return
-    setBusy(true)
+    setPending({ id: provider.id, action: 'save', enabled: changes.enabled })
     try {
       await updateProviderConnection({ data: { organizationId, connectionId: provider.id, changes } })
       await refreshProviders()
+      setEditFields({})
+      setEditTestResult(null)
+      setEditEnabled(changes.enabled ?? provider.enabled)
       setDetailTab('overview')
       notify(t('common.savedSuccessfully'), 'success')
     } catch (error) {
       notify(error instanceof Error ? error.message : t('common.unexpectedError'), 'error')
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 
@@ -239,7 +243,7 @@ function ProvidersPage() {
 
   async function removeProvider(provider: ProviderRow) {
     if (!organizationId || provider.domains.length || busy) return
-    setBusy(true)
+    setPending({ id: provider.id, action: 'remove' })
     try {
       await deleteProviderConnection({ data: { organizationId, connectionId: provider.id } })
       closeDetail()
@@ -250,7 +254,7 @@ function ProvidersPage() {
       setRemoveOpen(false)
       notify(error instanceof Error ? error.message : t('common.unexpectedError'), 'error')
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 
@@ -292,7 +296,7 @@ function ProvidersPage() {
 
   if (!canManage(activeOrganization)) return null
   return (
-    <div className="workspace-page animate-page-in" data-route="providers">
+    <div className="workspace-page" data-route="providers">
       <PageHeader
         icon={Plug}
         title={t('providers.title')}
@@ -363,6 +367,7 @@ function ProvidersPage() {
                         size="icon-sm"
                         className="size-7"
                         disabled={busy}
+                        loading={pending?.action === 'test' && pending.id === provider.id}
                         aria-label={t('providers.testConnection')}
                         onClick={() => void testExisting(provider)}
                       >
@@ -400,11 +405,12 @@ function ProvidersPage() {
                       key={tab}
                       type="button"
                       aria-pressed={detailTab === tab}
-                      onClick={() => tab === 'overview' ? setDetailTab(tab) : openDetail(selected, tab)}
+                      disabled={busy}
+                      onClick={() => setDetailTab(tab)}
                       className={cn(
                         'inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition-colors cursor-pointer',
                         detailTab === tab
-                          ? 'bg-card text-foreground ring-1 ring-border/75 font-semibold'
+                          ? 'bg-card text-foreground ring-1 ring-border/75'
                           : 'text-muted-foreground hover:text-foreground',
                       )}
                     >
@@ -421,14 +427,14 @@ function ProvidersPage() {
                     <div className="flex items-center gap-3 rounded-xl border border-border/80 bg-muted/25 px-4 py-3">
                       <Switch
                         id="detail-provider-enabled"
-                        checked={selected.enabled}
+                        checked={shownEnabled} aria-busy={pending?.enabled !== undefined}
                         disabled={busy}
                         onCheckedChange={(enabled) => void updateProvider(selected, { enabled })}
                       />
                       <div className="space-y-0.5">
                         <Label htmlFor="detail-provider-enabled">{t('providers.enabledLabel')}</Label>
                         <p className="text-xs text-muted-foreground">
-                          {selected.enabled ? t('common.enabled') : t('common.disabled')}
+                          {shownEnabled ? t('common.enabled') : t('common.disabled')}
                         </p>
                       </div>
                     </div>
@@ -490,14 +496,14 @@ function ProvidersPage() {
                     <div className="flex flex-wrap items-center justify-between w-full gap-2">
                       {removeButton()}
                       <div className="flex flex-wrap items-center gap-2">
-                        <Button variant="outline" size="sm" disabled={busy} onClick={() => void testExisting(selected)}>
+                        <Button variant="outline" size="sm" loading={pending?.action === 'test'} disabled={busy} onClick={() => void testExisting(selected)}>
                           <CheckCircle2 className="size-3.5" />
                           <span>{t('providers.testConnection')}</span>
                         </Button>
                         <Button
                           size="sm"
                           variant={createdId === selected.id ? 'outline' : 'default'}
-                          onClick={() => openDetail(selected, 'edit')}
+                          onClick={() => setDetailTab('edit')}
                         >
                           <Pencil className="size-3.5" />
                           <span>{t('common.edit')}</span>
@@ -556,16 +562,16 @@ function ProvidersPage() {
                   </DialogBody>
                   <DialogFooter className="border-t border-border/70 bg-muted/35 px-6 py-3.5">
                     <div className="flex flex-wrap items-center justify-between w-full gap-2">
-                      <Button variant="outline" size="sm" disabled={busy} onClick={() => void testExisting(selected, true)}>
+                      <Button variant="outline" size="sm" loading={pending?.action === 'test'} disabled={busy} onClick={() => void testExisting(selected, true)}>
                         <Sparkles className="size-3.5 text-primary" />
                         <span>{t('providers.testConnection')}</span>
                       </Button>
                       <div className="flex flex-wrap items-center gap-2">
-                        <Button variant="ghost" size="sm" onClick={() => setDetailTab('overview')} disabled={busy}>
+                        <Button variant="ghost" size="sm" onClick={() => openDetail(selected)} disabled={busy}>
                           {t('common.cancel')}
                         </Button>
-                        <Button type="submit" size="sm" disabled={busy}>
-                          {busy ? t('common.saving') : t('common.save')}
+                        <Button type="submit" size="sm" loading={pending?.action === 'save'} disabled={busy}>
+                          {t('common.save')}
                         </Button>
                       </div>
                     </div>
@@ -589,7 +595,7 @@ function ProvidersPage() {
                 <Button variant="ghost" onClick={() => setRemoveOpen(false)} disabled={busy}>{t('common.cancel')}</Button>
                 <Button
                   variant="destructive"
-                  disabled={busy || selectedNames.length > 0}
+                  loading={pending?.action === 'remove'} disabled={busy || selectedNames.length > 0}
                   onClick={() => void removeProvider(selected)}
                 >
                   {t('common.remove')}
@@ -620,8 +626,7 @@ function ProvidersPage() {
                   onCancel={closeCreate}
                   onCreated={async (provider) => {
                     setCreate(null)
-                    setDetailTab('overview')
-                    setSelectedId(provider.id)
+                    openDetail(provider)
                     setCreatedId(provider.id)
                     await refreshProviders()
                   }}

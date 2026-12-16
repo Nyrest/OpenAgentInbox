@@ -4,19 +4,26 @@ import { i18n } from '@better-auth/i18n'
 import { getOAuthProviderApi, oauthProvider, type OAuthOptions } from '@better-auth/oauth-provider'
 import { passkey } from '@better-auth/passkey'
 import { allowSignUpKey, type AuthzService } from '@openagentinbox/core'
-import { oauthClient, oauthConsent, platformSettings, schema, user, type Db } from '@openagentinbox/db'
+import { account, oauthClient, oauthConsent, platformSettings, schema, user, type Db } from '@openagentinbox/db'
 import { LOCALE_COOKIE_NAME } from '@openagentinbox/i18n'
 import { API_KEY_PREFIX, NotFoundError, scopeSchema, type ActorContext, type ServerEnv } from '@openagentinbox/shared'
 import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { APIError, createAuthEndpoint, createAuthMiddleware, isAPIError } from 'better-auth/api'
 import { admin, lastLoginMethod, organization, twoFactor } from 'better-auth/plugins'
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, isNotNull, isNull } from 'drizzle-orm'
 import { z } from 'zod'
-import { API_KEY_CONFIG_ID, CLIENT_IP_HEADER } from './auth-constants'
+import { API_KEY_CONFIG_ID, CLIENT_IP_HEADER, PASSWORD_LIMITS } from './auth-constants'
 import { useOAuthGrantTransaction, withOAuthGrantLock } from './oauth-grant-transaction.server'
 
 const passwordResetContext = new AsyncLocalStorage<{ url?: string }>()
+
+export async function hasPasswordCredential(db: Db, userId: string) {
+  const [credential] = await db.select({ id: account.id }).from(account).where(and(
+    eq(account.userId, userId), eq(account.providerId, 'credential'), isNotNull(account.password),
+  )).limit(1)
+  return Boolean(credential)
+}
 
 export async function listInstanceAccounts(
   { db, authz }: { db: Db; authz: AuthzService },
@@ -165,7 +172,7 @@ export function createAuth(db: Db, env: Pick<ServerEnv, 'BETTER_AUTH_URL' | 'BET
     },
     emailAndPassword: {
       enabled: true,
-      minPasswordLength: 12,
+      ...PASSWORD_LIMITS,
       disableSignUp: false,
       resetPasswordTokenExpiresIn: 3600,
       async sendResetPassword({ url }) {

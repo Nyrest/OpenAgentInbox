@@ -11,6 +11,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
 import { StatusPulse, TintedIcon } from '@/components/brand-icons'
+import { ChangePasswordCard } from '@/components/change-password-card'
 import { PageHeader } from '@/components/page-header'
 import { SettingsPending } from '@/components/page-pending'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -24,7 +25,7 @@ import { useToast } from '@/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { authClient } from '@/lib/auth-client'
 import { ACCENT_PRESETS, usePreferences, type AccentColor } from '@/lib/preferences'
-import { passkeysOptions } from '@/lib/queries/settings'
+import { securityOptions } from '@/lib/queries/settings'
 import { sessionQueryOptions } from '@/lib/queries/session'
 import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/lib/workspace'
@@ -37,10 +38,6 @@ export const Route = createFileRoute('/_app/settings')({
     if (search.tab === 'workspace') throw redirect({ to: '/workspace', replace: true })
     if (search.tab === 'ai') throw redirect({ to: '/admin', search: { tab: 'ai' }, replace: true })
     if (search.tab === 'system') throw redirect({ to: '/admin', replace: true })
-  },
-  loaderDeps: ({ search }) => ({ tab: search.tab }),
-  loader: async ({ context, deps }) => {
-    if (deps.tab === 'security') await context.queryClient.ensureQueryData(passkeysOptions)
   },
   pendingComponent: SettingsPending,
   component: SettingsPage,
@@ -105,14 +102,15 @@ function SettingsPage() {
   const [twoFactorCode, setTwoFactorCode] = useState('')
   const [totpSetup, setTotpSetup] = useState<{ totpURI: string; secret: string; backupCodes: string[] } | null>(null)
   const [backupCodesNotice, setBackupCodesNotice] = useState<string[] | null>(null)
-  const [securityBusy, setSecurityBusy] = useState(false)
+  const [pending, setPending] = useState<string | null>(null)
+  const securityBusy = pending !== null
   const [passkeyName, setPasskeyName] = useState('')
 
   useEffect(() => {
     setTwoFactorEnabled(Boolean(user.twoFactorEnabled))
   }, [user.twoFactorEnabled])
 
-  const passkeysQuery = useQuery({ ...passkeysOptions, enabled: activeTab === 'security' })
+  const securityQuery = useQuery({ ...securityOptions, enabled: activeTab === 'security' })
 
   function updateTwoFactor(enabled: boolean) {
     setTwoFactorEnabled(enabled)
@@ -135,7 +133,7 @@ function SettingsPage() {
   async function handleStartTwoFactor(event: FormEvent) {
     event.preventDefault()
     if (!twoFactorPassword) return
-    setSecurityBusy(true)
+    setPending('enable')
     try {
       const res = await authClient.twoFactor.enable({ password: twoFactorPassword })
       if (res.error || !res.data || !('totpURI' in res.data)) {
@@ -151,14 +149,14 @@ function SettingsPage() {
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     } finally {
-      setSecurityBusy(false)
+      setPending(null)
     }
   }
 
   async function handleVerifyTwoFactor(event: FormEvent) {
     event.preventDefault()
     if (!twoFactorCode.trim()) return
-    setSecurityBusy(true)
+    setPending('verify')
     try {
       const res = await authClient.twoFactor.verifyTotp({ code: twoFactorCode.trim() })
       if (res.error) {
@@ -173,14 +171,14 @@ function SettingsPage() {
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     } finally {
-      setSecurityBusy(false)
+      setPending(null)
     }
   }
 
   async function handleDisableTwoFactor(event: FormEvent) {
     event.preventDefault()
     if (!twoFactorPassword) return
-    setSecurityBusy(true)
+    setPending('disable')
     try {
       const res = await authClient.twoFactor.disable({ password: twoFactorPassword })
       if (res.error) {
@@ -194,13 +192,13 @@ function SettingsPage() {
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     } finally {
-      setSecurityBusy(false)
+      setPending(null)
     }
   }
 
   async function handleAddPasskey(event: FormEvent) {
     event.preventDefault()
-    setSecurityBusy(true)
+    setPending('add')
     try {
       const res = await authClient.passkey.addPasskey(
         passkeyName.trim() ? { name: passkeyName.trim() } : undefined,
@@ -210,41 +208,41 @@ function SettingsPage() {
         return
       }
       setPasskeyName('')
-      void queryClient.invalidateQueries({ queryKey: ['user-passkeys'] })
+      void queryClient.invalidateQueries({ queryKey: securityOptions.queryKey })
       notify(t('settings.passkeyAdded'), 'success')
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     } finally {
-      setSecurityBusy(false)
+      setPending(null)
     }
   }
 
   async function handleDeletePasskey(id: string) {
-    setSecurityBusy(true)
+    setPending(id)
     try {
       const res = await authClient.passkey.deletePasskey({ id })
       if (res?.error) {
         notify(res.error.message || t('common.unexpectedError'), 'error')
         return
       }
-      void queryClient.invalidateQueries({ queryKey: ['user-passkeys'] })
+      void queryClient.invalidateQueries({ queryKey: securityOptions.queryKey })
       notify(t('settings.passkeyDeleted'), 'success')
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     } finally {
-      setSecurityBusy(false)
+      setPending(null)
     }
   }
 
   return (
-    <div className="workspace-page max-w-6xl animate-page-in" data-route="settings">
+    <div className="workspace-page max-w-6xl" data-route="settings">
       <PageHeader icon={Settings} title={t('settings.title')} description={t('settings.subtitle')} />
       <Tabs value={activeTab} onValueChange={tab => void navigate({
-        to: '/settings', search: tab === 'security' ? { tab } : {}, replace: true,
+        to: '/settings', resetScroll: false, search: tab === 'security' ? { tab } : {}, replace: true,
       })}>
         <TabsList aria-label={t('settings.title')}>
           <TabsTrigger value="preferences"><Palette className="size-4" />{t('settings.tabs.preferences')}</TabsTrigger>
-          <TabsTrigger value="security"><ShieldCheck className="size-4" />{t('settings.tabs.security')}</TabsTrigger>
+          <TabsTrigger value="security" prefetch={() => queryClient.prefetchQuery(securityOptions)}><ShieldCheck className="size-4" />{t('settings.tabs.security')}</TabsTrigger>
         </TabsList>
         <TabsContent value="preferences">
           <Card>
@@ -399,7 +397,8 @@ function SettingsPage() {
             </CardContent>
           </Card>
         </TabsContent>
-        <TabsContent value="security" className="space-y-5">
+        <TabsContent value="security" className="space-y-5" loading={securityQuery.isPending} failed={securityQuery.isLoadingError}>
+          <ChangePasswordCard hasPassword={Boolean(securityQuery.data?.hasPassword)} />
           {/* Two-Factor Authentication */}
           <Card>
             <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-4 border-b border-border/70">
@@ -427,7 +426,7 @@ function SettingsPage() {
                     autoComplete="current-password"
                     required
                   />
-                  <Button type="submit" size="sm" disabled={securityBusy || !twoFactorPassword} className="shrink-0">
+                  <Button type="submit" size="sm" loading={pending === 'enable'} disabled={securityBusy || !twoFactorPassword} className="shrink-0">
                     {t('settings.enableTwoFactor')}
                   </Button>
                 </form>
@@ -487,7 +486,7 @@ function SettingsPage() {
                       className="sm:w-48 font-mono tracking-widest"
                       required
                     />
-                    <Button type="submit" size="sm" disabled={securityBusy || !twoFactorCode.trim()}>
+                    <Button type="submit" size="sm" loading={pending === 'verify'} disabled={securityBusy || !twoFactorCode.trim()}>
                       {t('settings.verifyTwoFactor')}
                     </Button>
                     <Button
@@ -545,7 +544,7 @@ function SettingsPage() {
                       type="submit"
                       variant="outline"
                       size="sm"
-                      disabled={securityBusy || !twoFactorPassword}
+                      loading={pending === 'disable'} disabled={securityBusy || !twoFactorPassword}
                       className="shrink-0 text-destructive hover:text-destructive hover:bg-destructive-soft"
                     >
                       {t('settings.disableTwoFactor')}
@@ -568,24 +567,25 @@ function SettingsPage() {
               </div>
             </CardHeader>
             <CardContent className="pt-5 space-y-4">
-              <form onSubmit={handleAddPasskey} className="flex flex-col sm:flex-row gap-2 max-w-md">
-                <Input
-                  value={passkeyName}
-                  onChange={(e) => setPasskeyName(e.target.value)}
-                  placeholder={t('settings.passkeyNamePlaceholder')}
-                  aria-label={t('settings.passkeyNamePlaceholder')}
-                />
-                <Button type="submit" variant="outline" size="sm" disabled={securityBusy} className="shrink-0">
+              <form onSubmit={handleAddPasskey} className="flex max-w-xl flex-wrap items-end gap-2">
+                <Label className="flex min-w-0 flex-[1_1_21rem] flex-col items-stretch gap-1.5 text-sm">
+                  <span>{t('settings.passkeyNamePlaceholder')}</span>
+                  <Input
+                    value={passkeyName}
+                    onChange={(e) => setPasskeyName(e.target.value)}
+                  />
+                </Label>
+                <Button type="submit" variant="outline" size="sm" loading={pending === 'add'} disabled={securityBusy} className="shrink-0">
                   <KeyRound className="size-3.5" />
                   <span>{t('settings.addPasskey')}</span>
                 </Button>
               </form>
 
-              {(passkeysQuery.data?.length ?? 0) === 0 ? (
+              {(securityQuery.data?.passkeys.length ?? 0) === 0 ? (
                 <p className="text-xs text-muted-foreground">{t('settings.noPasskeys')}</p>
               ) : (
                 <div className="divide-y divide-border/70 rounded-xl border border-border/80 overflow-hidden">
-                  {(passkeysQuery.data ?? []).map((pk) => (
+                  {(securityQuery.data?.passkeys ?? []).map((pk) => (
                     <div key={pk.id} className="flex items-center justify-between gap-3 px-4 py-3 text-xs">
                       <div className="flex items-center gap-3 min-w-0">
                         <TintedIcon icon={KeyRound} tone="neutral" size="sm" />
@@ -601,7 +601,7 @@ function SettingsPage() {
                         variant="ghost"
                         size="icon-sm"
                         className="hover:bg-destructive-soft"
-                        disabled={securityBusy}
+                        loading={pending === pk.id} disabled={securityBusy}
                         aria-label={t('common.delete')}
                         onClick={() => void handleDeletePasskey(pk.id)}
                       >

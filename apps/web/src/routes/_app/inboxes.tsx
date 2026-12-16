@@ -4,8 +4,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { inboxesOptions, verifiedDomainsOptions } from '@/lib/queries/mail'
 import { canManage, currentWorkspace } from '@/lib/queries/session'
 import { membersOptions } from '@/lib/queries/settings'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
+import { createFileRoute, Link, redirect, useNavigate } from '@tanstack/react-router'
 import {
   ArrowRight,
   AtSign,
@@ -21,13 +21,14 @@ import {
   Users,
   Wand2,
 } from 'lucide-react'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
 import { LetterAvatar, StatusPulse, TintedIcon } from '@/components/brand-icons'
 import { EmailAvatar } from '@/components/email-avatar'
 import { EmptyState, PageHeader } from '@/components/page-header'
 import { Badge } from '@/components/ui/badge'
+import { ActionButton } from '@/components/action-button'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -69,8 +70,7 @@ import {
   setInboxMember,
   updateInbox,
 } from '@/server/inboxes.functions'
-import { listInboxLabels } from '@/server/messages.functions'
-import { listOrganizationMembers } from '@/server/org.functions'
+import { labelsOptions } from '@/lib/queries/inbox'
 
 const inboxesSearchSchema = z.object({
   manage: z.string().optional(),
@@ -80,16 +80,15 @@ const inboxesSearchSchema = z.object({
 
 export const Route = createFileRoute('/_app/inboxes')({
   validateSearch: inboxesSearchSchema,
-  loaderDeps: ({ search }) => ({ manage: search.manage }),
-  loader: async ({ context: { queryClient }, deps }) => {
+  beforeLoad: ({ search }) => {
+    if (search.manage && search.create !== undefined) {
+      throw redirect({ to: '/inboxes', search: { manage: search.manage }, replace: true, resetScroll: false })
+    }
+  },
+  loader: async ({ context: { queryClient } }) => {
     const org = await currentWorkspace(queryClient)
     if (!org) return
-    const manage = Boolean(deps.manage && org.role !== 'viewer')
-    if (manage) void queryClient.prefetchQuery(membersOptions(org.id))
-    await Promise.all([
-      queryClient.ensureQueryData(inboxesOptions(org.id)),
-      (canManage(org) || manage) && queryClient.ensureQueryData(verifiedDomainsOptions(org.id)),
-    ])
+    await queryClient.ensureQueryData(inboxesOptions(org.id))
   },
   pendingComponent: PagePending,
   component: InboxesPage,
@@ -175,8 +174,8 @@ function InboxesPage() {
   const viewer = activeOrganization?.role === 'viewer'
   const queryClient = useQueryClient()
 
-  const [manageId, setManageId] = useState<string | null>(routeSearch.manage ?? null)
-  const createOpen = manager && Boolean(routeSearch.create)
+  const manageId = routeSearch.manage
+  const createOpen = !manageId && manager && Boolean(routeSearch.create)
   const [newLocalPart, setNewLocalPart] = useState('')
   const [newDisplayName, setNewDisplayName] = useState('')
   const [newSignature, setNewSignature] = useState('')
@@ -184,14 +183,9 @@ function InboxesPage() {
   const [newIsCatchAll, setNewIsCatchAll] = useState(false)
   const [busy, setBusy] = useState(false)
 
-  useEffect(() => {
-    if (routeSearch.manage) setManageId(routeSearch.manage)
-  }, [routeSearch.manage])
-
   const managing = !viewer && Boolean(manageId && organizationId)
   const inboxesQuery = useQuery(inboxesOptions(organizationId))
-  const domainsQuery = useQuery({ ...verifiedDomainsOptions(organizationId), enabled: manager || managing })
-  const orgMembersQuery = useQuery({ ...membersOptions(organizationId), enabled: managing })
+  const domainsQuery = useQuery({ ...verifiedDomainsOptions(organizationId), enabled: manager })
 
   const inboxes = inboxesQuery.data ?? []
   const verifiedDomains = domainsQuery.data ?? []
@@ -203,13 +197,12 @@ function InboxesPage() {
 
   function closeCreate() {
     setNewDomainId('')
-    void navigate({ to: '/inboxes', search: {}, replace: true })
+    void navigate({ to: '/inboxes', resetScroll: false, search: {}, replace: true })
   }
 
   function closeManage() {
-    setManageId(null)
     if (routeSearch.manage) {
-      void navigate({ to: '/inboxes', search: {}, replace: true })
+      void navigate({ to: '/inboxes', resetScroll: false, search: {}, replace: true })
     }
   }
 
@@ -262,9 +255,9 @@ function InboxesPage() {
 
   const createAction = !organizationId ? (
     <Button size="sm" onClick={openCreateWorkspace}>{t('common.createWorkspace')}</Button>
-  ) : !manager ? null : verifiedDomains.length ? (
+  ) : !manager ? null : domainsQuery.isLoading || verifiedDomains.length ? (
     <Button size="sm" asChild>
-      <Link to="/inboxes" search={{ create: true }}>
+      <Link to="/inboxes" search={{ create: true }} resetScroll={false}>
         <Plus className="size-3.5" />
         {t('dashboard.createInbox')}
       </Link>
@@ -281,7 +274,7 @@ function InboxesPage() {
   )
 
   return (
-    <div className="workspace-page animate-page-in" data-route="inboxes">
+    <div className="workspace-page" data-route="inboxes">
       <PageHeader
         icon={Inbox}
         title={t('inboxes.title')}
@@ -361,20 +354,20 @@ function InboxesPage() {
                             size="icon-sm"
                             title={t('inboxes.manageSettings')}
                             aria-label={t('inboxes.manageSettings')}
-                            onClick={() => setManageId(inbox.id)}
+                            onClick={() => void navigate({ to: '/inboxes', search: { manage: inbox.id }, resetScroll: false })}
                           >
                             <SlidersHorizontal className="size-3.5" />
                           </Button>
-                          <Button
+                          <ActionButton
                             variant="ghost"
                             size="icon-sm"
                             className="hover:bg-destructive-soft"
                             title={t('common.delete')}
                             aria-label={t('common.delete')}
-                            onClick={() => void handleQuickDelete(inbox.id, inbox.email)}
+                            onClick={() => handleQuickDelete(inbox.id, inbox.email)}
                           >
                             <Trash2 className="size-3.5 text-destructive" />
-                          </Button>
+                          </ActionButton>
                         </>
                       )}
                     </div>
@@ -388,14 +381,12 @@ function InboxesPage() {
 
       {/* Inbox Management Modal (General, Permissions, Aliases, Allow & Block, Automation) */}
       <Dialog open={Boolean(managedInbox)} onOpenChange={(open) => !open && closeManage()}>
-        <DialogContent padded={false} className="max-w-3xl">
+        <DialogContent padded={false} className="top-[5dvh] max-h-[90dvh] max-w-3xl translate-y-0 origin-top">
           {managedInbox && (
             <InboxSettingsModalContent
               key={managedInbox.id}
               inbox={managedInbox}
-              verifiedDomains={verifiedDomains}
-              domainsFailed={domainsQuery.isError}
-              orgMembers={orgMembersQuery.data ?? []}
+              organizationId={organizationId!}
               onChanged={() => {
                 void queryClient.invalidateQueries({ queryKey: ['inboxes', organizationId] })
               }}
@@ -518,8 +509,8 @@ function InboxesPage() {
                 <Button type="button" variant="outline" size="sm" onClick={closeCreate}>
                   {t('common.cancel')}
                 </Button>
-                <Button type="submit" size="sm" disabled={busy}>
-                  {busy ? t('common.creating') : t('common.create')}
+                <Button type="submit" size="sm" loading={busy}>
+                  {t('common.create')}
                 </Button>
               </DialogFooter>
             </form>
@@ -532,19 +523,15 @@ function InboxesPage() {
 
 function InboxSettingsModalContent({
   inbox,
-  verifiedDomains,
-  domainsFailed,
-  orgMembers,
+  organizationId,
   onChanged,
   onDelete,
   onClose,
 }: {
   inbox: Awaited<ReturnType<typeof listInboxes>>[number]
-  verifiedDomains: Domain[]
-  domainsFailed: boolean
-  orgMembers: Awaited<ReturnType<typeof listOrganizationMembers>>
+  organizationId: string
   onChanged: () => void
-  onDelete: () => void
+  onDelete: () => Promise<void>
   onClose: () => void
 }) {
   const { t } = useTranslation()
@@ -557,27 +544,38 @@ function InboxSettingsModalContent({
   const [signature, setSignature] = useState(inbox.signature ?? '')
   const [isCatchAll, setIsCatchAll] = useState(Boolean(inbox.isCatchAll))
   const [saving, setSaving] = useState(false)
+  const [savingAlias, setSavingAlias] = useState(false)
+  const [savingAutomation, setSavingAutomation] = useState(false)
 
-  const membersQuery = useQuery({
+  const [tab, setTab] = useState('general')
+  const members = queryOptions({
     queryKey: ['inbox-members', inbox.id],
     queryFn: () => listInboxMembers({ data: { inboxId: inbox.id } }),
   })
-  const aliasesQuery = useQuery({
+  const aliases = queryOptions({
     queryKey: ['inbox-aliases', inbox.id],
     queryFn: () => listInboxAliases({ data: { inboxId: inbox.id } }),
   })
-  const accessQuery = useQuery({
+  const access = queryOptions({
     queryKey: ['inbox-access', inbox.id],
     queryFn: () => listInboxAccessRules({ data: { inboxId: inbox.id } }),
   })
-  const automationQuery = useQuery({
+  const automation = queryOptions({
     queryKey: ['inbox-automation', inbox.id],
     queryFn: () => listInboxAutomationRules({ data: { inboxId: inbox.id } }),
   })
-  const labelsQuery = useQuery({
-    queryKey: ['labels', inbox.id],
-    queryFn: () => listInboxLabels({ data: { inboxId: inbox.id } }),
-  })
+  const labels = labelsOptions(inbox.id)
+  const workspaceMembers = membersOptions(organizationId)
+  const domains = verifiedDomainsOptions(organizationId)
+  const membersQuery = useQuery({ ...members, enabled: tab === 'members' })
+  const orgMembersQuery = useQuery({ ...workspaceMembers, enabled: tab === 'members' })
+  const aliasesQuery = useQuery({ ...aliases, enabled: tab === 'aliases' })
+  const domainsQuery = useQuery({ ...domains, enabled: tab === 'aliases' })
+  const accessQuery = useQuery({ ...access, enabled: tab === 'access' })
+  const automationQuery = useQuery({ ...automation, enabled: tab === 'automation' })
+  const labelsQuery = useQuery({ ...labels, enabled: tab === 'automation' })
+  const orgMembers = orgMembersQuery.data ?? []
+  const verifiedDomains = domainsQuery.data ?? []
 
   const [memberUserId, setMemberUserId] = useState('')
   const [memberPerm, setMemberPerm] = useState<'read' | 'send' | 'manage'>('send')
@@ -629,6 +627,8 @@ function InboxSettingsModalContent({
 
   async function handleAddAutomation(event: FormEvent) {
     event.preventDefault()
+    if (savingAutomation) return
+    setSavingAutomation(true)
     const conditions = {
       ...(condFrom.trim() ? { from: condFrom.trim() } : {}),
       ...(condSubject.trim() ? { subjectContains: condSubject.trim() } : {}),
@@ -672,6 +672,8 @@ function InboxSettingsModalContent({
       notify(t('common.savedSuccessfully'), 'success')
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+    } finally {
+      setSavingAutomation(false)
     }
   }
 
@@ -684,26 +686,37 @@ function InboxSettingsModalContent({
         </DialogHeader>
       </div>
 
-      <DialogBody>
-        <Tabs defaultValue="general">
+      <DialogBody className="[scrollbar-gutter:stable]">
+        <Tabs value={tab} onValueChange={setTab}>
           <TabsList>
             <TabsTrigger value="general" className="gap-1.5">
               <SlidersHorizontal className="size-3.5" />
               <span>{t('inboxes.tabs.general')}</span>
             </TabsTrigger>
-            <TabsTrigger value="members" className="gap-1.5">
+            <TabsTrigger value="members" className="gap-1.5" prefetch={() => {
+              void queryClient.prefetchQuery(members)
+              void queryClient.prefetchQuery(workspaceMembers)
+            }}>
               <Users className="size-3.5" />
               <span>{t('inboxes.tabs.members')}</span>
             </TabsTrigger>
-            <TabsTrigger value="aliases" className="gap-1.5">
+            <TabsTrigger value="aliases" className="gap-1.5" prefetch={() => {
+              void queryClient.prefetchQuery(aliases)
+              void queryClient.prefetchQuery(domains)
+            }}>
               <AtSign className="size-3.5" />
               <span>{t('inboxes.tabs.aliases')}</span>
             </TabsTrigger>
-            <TabsTrigger value="access" className="gap-1.5">
+            <TabsTrigger value="access" className="gap-1.5" prefetch={() => {
+              void queryClient.prefetchQuery(access)
+            }}>
               <Shield className="size-3.5" />
               <span>{t('inboxes.tabs.access')}</span>
             </TabsTrigger>
-            <TabsTrigger value="automation" className="gap-1.5">
+            <TabsTrigger value="automation" className="gap-1.5" prefetch={() => {
+              void queryClient.prefetchQuery(automation)
+              void queryClient.prefetchQuery(labels)
+            }}>
               <Sparkles className="size-3.5" />
               <span>{t('inboxes.tabs.automation')}</span>
             </TabsTrigger>
@@ -743,13 +756,15 @@ function InboxSettingsModalContent({
                 <Label>{t('inboxes.signature')}</Label>
                 <Textarea rows={3} value={signature} onChange={(e) => setSignature(e.target.value)} />
               </div>
-              <Button type="submit" size="sm" disabled={saving}>
-                {saving ? t('common.saving') : t('common.save')}
+              <Button type="submit" size="sm" loading={saving}>
+                {t('common.save')}
               </Button>
             </form>
           </TabsContent>
 
-          <TabsContent value="members" className="space-y-4">
+          <TabsContent value="members" className="space-y-4"
+            loading={membersQuery.isLoading || orgMembersQuery.isLoading}
+            failed={membersQuery.isLoadingError || orgMembersQuery.isLoadingError}>
             <p className="text-xs text-muted-foreground">{t('inboxes.membersHint')}</p>
             <div className="flex flex-col sm:flex-row gap-2">
               <Select value={memberUserId} onValueChange={setMemberUserId}>
@@ -774,7 +789,7 @@ function InboxSettingsModalContent({
                   <SelectItem value="manage">{t('inboxes.permission.manage')}</SelectItem>
                 </SelectContent>
               </Select>
-              <Button
+              <ActionButton
                 size="sm"
                 disabled={!memberUserId}
                 onClick={async () => {
@@ -789,7 +804,7 @@ function InboxSettingsModalContent({
               >
                 <Users className="size-3.5" />
                 <span>{t('common.add')}</span>
-              </Button>
+              </ActionButton>
             </div>
 
             <div className="space-y-1.5">
@@ -804,7 +819,7 @@ function InboxSettingsModalContent({
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <Badge variant="default">{t(`inboxes.permission.${m.permission}`)}</Badge>
-                    <Button
+                    <ActionButton
                       variant="ghost"
                       size="icon-sm"
                       onClick={async () => {
@@ -813,24 +828,24 @@ function InboxSettingsModalContent({
                       }}
                     >
                       <Trash2 className="size-3.5 text-destructive" />
-                    </Button>
+                    </ActionButton>
                   </div>
                 </div>
               ))}
             </div>
           </TabsContent>
 
-          <TabsContent value="aliases" className="space-y-4">
+          <TabsContent value="aliases" className="space-y-4"
+            loading={aliasesQuery.isLoading || domainsQuery.isLoading}
+            failed={aliasesQuery.isLoadingError || domainsQuery.isLoadingError}>
             <p className="text-xs text-muted-foreground">{t('inboxes.aliasesHint')}</p>
-            {domainsFailed && !selectedAliasDomain && (
-              <p className="text-sm text-destructive">{t('common.unexpectedError')}</p>
-            )}
             {selectedAliasDomain && (
               <form
                 className="flex flex-col sm:flex-row gap-2"
                 onSubmit={async (event) => {
                   event.preventDefault()
-                  if (!aliasLocalPart) return
+                  if (!aliasLocalPart || savingAlias) return
+                  setSavingAlias(true)
                   try {
                     await addInboxAlias({
                       data: {
@@ -843,6 +858,8 @@ function InboxSettingsModalContent({
                     notify(t('common.savedSuccessfully'), 'success')
                   } catch (err) {
                     notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+                  } finally {
+                    setSavingAlias(false)
                   }
                 }}
               >
@@ -853,7 +870,7 @@ function InboxSettingsModalContent({
                   placeholder={t('inboxes.aliasNamePlaceholder')}
                   domain={{ id: selectedAliasDomain.id, choices: verifiedDomains, onChange: setAliasDomainId }}
                 />
-                <Button type="submit" size="sm" className="h-9 rounded-xl shrink-0" disabled={!aliasLocalPart}>
+                <Button type="submit" size="sm" className="h-9 rounded-xl shrink-0" loading={savingAlias} disabled={!aliasLocalPart}>
                   {t('common.add')}
                 </Button>
               </form>
@@ -862,7 +879,7 @@ function InboxSettingsModalContent({
               {(aliasesQuery.data ?? []).map((alias) => (
                 <div key={alias.id} className="flex items-center justify-between gap-2 rounded-xl border border-border/80 px-3.5 py-2 text-xs">
                   <span className="font-mono font-medium">{alias.email}</span>
-                  <Button
+                  <ActionButton
                     variant="ghost"
                     size="icon-sm"
                     onClick={async () => {
@@ -871,13 +888,15 @@ function InboxSettingsModalContent({
                     }}
                   >
                     <Trash2 className="size-3.5 text-destructive" />
-                  </Button>
+                  </ActionButton>
                 </div>
               ))}
             </div>
           </TabsContent>
 
-          <TabsContent value="access" className="space-y-4">
+          <TabsContent value="access" className="space-y-4"
+            loading={accessQuery.isLoading}
+            failed={accessQuery.isLoadingError}>
             <p className="text-xs text-muted-foreground">{t('inboxes.accessHint')}</p>
             <div className="flex flex-col sm:flex-row gap-2">
               <Select value={accessAction} onValueChange={(v) => setAccessAction(v as 'allow' | 'block')}>
@@ -905,7 +924,7 @@ function InboxSettingsModalContent({
                 placeholder={t('inboxes.patternPlaceholder')}
                 className="flex-1"
               />
-              <Button
+              <ActionButton
                 size="sm"
                 disabled={!accessPattern.trim()}
                 onClick={async () => {
@@ -923,7 +942,7 @@ function InboxSettingsModalContent({
               >
                 <Shield className="size-3.5" />
                 <span>{t('common.add')}</span>
-              </Button>
+              </ActionButton>
             </div>
             <div className="space-y-1.5">
               {(accessQuery.data ?? []).map((r) => (
@@ -935,7 +954,7 @@ function InboxSettingsModalContent({
                     <Badge variant="outline">{t(`inboxes.accessOperation.${r.operation}`)}</Badge>
                     <span className="font-mono truncate">{r.pattern}</span>
                   </div>
-                  <Button
+                  <ActionButton
                     variant="ghost"
                     size="icon-sm"
                     onClick={async () => {
@@ -944,13 +963,15 @@ function InboxSettingsModalContent({
                     }}
                   >
                     <Trash2 className="size-3.5 text-destructive" />
-                  </Button>
+                  </ActionButton>
                 </div>
               ))}
             </div>
           </TabsContent>
 
-          <TabsContent value="automation" className="space-y-4">
+          <TabsContent value="automation" className="space-y-4"
+            loading={automationQuery.isLoading || labelsQuery.isLoading}
+            failed={automationQuery.isLoadingError || labelsQuery.isLoadingError}>
             <p className="text-xs text-muted-foreground">{t('inboxes.automationHint')}</p>
             <form onSubmit={handleAddAutomation} className="space-y-3 rounded-lg border bg-muted/50 p-4">
               <div className="grid gap-3 sm:grid-cols-2">
@@ -1021,7 +1042,7 @@ function InboxSettingsModalContent({
                 </div>
               )}
 
-              <Button type="submit" size="sm">
+              <Button type="submit" size="sm" loading={savingAutomation}>
                 <Sparkles className="size-3.5" />
                 <span>{t('common.add')}</span>
               </Button>
@@ -1034,7 +1055,7 @@ function InboxSettingsModalContent({
                     <span className="font-semibold truncate">{rule.name}</span>
                     <Badge variant="secondary">{t(`inboxes.ruleAction.${rule.action}`)}</Badge>
                   </div>
-                  <Button
+                  <ActionButton
                     variant="ghost"
                     size="icon-sm"
                     onClick={async () => {
@@ -1043,7 +1064,7 @@ function InboxSettingsModalContent({
                     }}
                   >
                     <Trash2 className="size-3.5 text-destructive" />
-                  </Button>
+                  </ActionButton>
                 </div>
               ))}
             </div>
@@ -1052,7 +1073,7 @@ function InboxSettingsModalContent({
       </DialogBody>
 
       <DialogFooter className="border-t bg-muted/40 px-6 py-3.5 sm:justify-between">
-        <Button
+        <ActionButton
           type="button"
           variant="ghost"
           size="sm"
@@ -1061,7 +1082,7 @@ function InboxSettingsModalContent({
         >
           <Trash2 className="size-3.5" />
           <span>{t('common.delete')}</span>
-        </Button>
+        </ActionButton>
         <div className="flex items-center gap-2">
           <Button type="button" variant="outline" size="sm" asChild>
             <Link to="/inbox" search={{ inboxId: inbox.id }}>

@@ -1,5 +1,5 @@
 import { formatDate, formatNumber, formatTime } from '@openagentinbox/i18n'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import {
   AlertTriangle,
@@ -71,9 +71,19 @@ function MetricsPage() {
   const inboxesQuery = useQuery(inboxesOptions(organizationId))
   const domainsQuery = useQuery({ ...domainsOptions(organizationId), enabled: manager })
   const providersQuery = useQuery({ ...providersOptions(organizationId), enabled: manager })
-  const metricsQuery = useQuery(metricsOptions(organizationId, {
-    period, customFrom, customTo, inboxId, domainId, providerId,
-  }))
+  const queryClient = useQueryClient()
+  const options = (range: PeriodRange) => metricsOptions(organizationId, {
+    period: range, inboxId, domainId, providerId,
+    ...(range === 'custom' && { customFrom, customTo }),
+  })
+  function prefetch(range: PeriodRange) {
+    const query = options(range)
+    if (query.enabled && range !== period) void queryClient.prefetchQuery(query)
+  }
+  const current = options(period)
+  const metricsQuery = useQuery({ ...current, placeholderData: keepPreviousData })
+  const resultClass = cn('transition-opacity', metricsQuery.isPlaceholderData && 'opacity-60')
+  const incomplete = period === 'custom' && !current.enabled
 
   const data = metricsQuery.data
   const totals = data?.totals
@@ -118,20 +128,22 @@ function MetricsPage() {
   }
 
   return (
-    <div className="workspace-page animate-page-in" data-route="metrics">
+    <div className="workspace-page" data-route="metrics">
       <PageHeader
         icon={BarChart3}
         title={t('metrics.title')}
         description={t('metrics.subtitle')}
         badge={
-          data?.dataFreshness ? (
-            <StatusPulse
-              tone="healthy"
-              label={t('metrics.dataFreshness', {
-                time: `${formatDate(new Date(data.dataFreshness), locale, timezone, { month: 'short', day: 'numeric' })} ${formatTime(new Date(data.dataFreshness), locale, timezone)}`,
-              })}
-            />
-          ) : null
+          <span className="inline-flex min-h-6 max-w-full basis-full sm:basis-72">
+            {data?.dataFreshness && (
+              <StatusPulse
+                tone="healthy"
+                label={t('metrics.dataFreshness', {
+                  time: `${formatDate(new Date(data.dataFreshness), locale, timezone, { month: 'short', day: 'numeric' })} ${formatTime(new Date(data.dataFreshness), locale, timezone)}`,
+                })}
+              />
+            )}
+          </span>
         }
       />
 
@@ -146,11 +158,13 @@ function MetricsPage() {
                   key={range}
                   type="button"
                   aria-pressed={active}
+                  onMouseEnter={() => prefetch(range)}
+                  onFocus={() => prefetch(range)}
                   onClick={() => setPeriod(range)}
                   className={cn(
                     'h-7 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
                     active
-                      ? 'bg-card text-foreground ring-1 ring-border/75 font-semibold'
+                      ? 'bg-card text-foreground ring-1 ring-border/75'
                       : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
@@ -159,25 +173,6 @@ function MetricsPage() {
               )
             })}
           </div>
-
-          {period === 'custom' && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                type="datetime-local"
-                value={customFrom}
-                onChange={(e) => setCustomFrom(e.target.value)}
-                className="h-8 w-44 text-xs"
-                aria-label={t('metrics.fromDate')}
-              />
-              <Input
-                type="datetime-local"
-                value={customTo}
-                onChange={(e) => setCustomTo(e.target.value)}
-                className="h-8 w-44 text-xs"
-                aria-label={t('metrics.toDate')}
-              />
-            </div>
-          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -230,8 +225,31 @@ function MetricsPage() {
             </Select>
           )}
         </div>
+
+        <div className="flex w-full flex-wrap items-center gap-2">
+          <div className="grid w-full grid-cols-2 gap-2 sm:w-auto">
+            <Input
+              type="datetime-local"
+              value={period === 'custom' ? customFrom : ''}
+              onChange={event => { setCustomFrom(event.target.value); setPeriod('custom') }}
+              className="h-8 min-w-0 px-2 text-xs sm:w-48"
+              aria-label={t('metrics.fromDate')}
+            />
+            <Input
+              type="datetime-local"
+              value={period === 'custom' ? customTo : ''}
+              onChange={event => { setCustomTo(event.target.value); setPeriod('custom') }}
+              className="h-8 min-w-0 px-2 text-xs sm:w-48"
+              aria-label={t('metrics.toDate')}
+            />
+          </div>
+          <p role="status" className={cn('min-w-0 flex-[1_1_16rem] text-xs text-muted-foreground', !incomplete && 'invisible')}>
+            {t('metrics.chooseRange')}
+          </p>
+        </div>
       </div>
 
+      {metricsQuery.isError && <p role="alert" className="text-sm text-destructive">{t('common.unexpectedError')}</p>}
       {/* Overview Metric Cards */}
       {metricsQuery.isLoading ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -240,7 +258,7 @@ function MetricsPage() {
           ))}
         </div>
       ) : totals ? (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div aria-busy={metricsQuery.isFetching} className={cn('grid gap-4 sm:grid-cols-2 lg:grid-cols-4', resultClass)}>
           <MetricCard
             icon={Send}
             tone="primary"
@@ -312,7 +330,7 @@ function MetricsPage() {
       </Alert>
 
       {/* Time-Series Volume Chart */}
-      <Card className="overflow-hidden">
+      <Card aria-busy={metricsQuery.isFetching} className={cn('overflow-hidden', resultClass)}>
         <CardHeader className="flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b pb-4">
           <div className="min-w-0">
             <CardTitle>{t('metrics.volumeChartTitle')}</CardTitle>
@@ -373,6 +391,7 @@ function MetricsPage() {
                   labelStyle={{ color: 'var(--muted-foreground)', marginBottom: 4 }}
                 />
                 <Area
+                  isAnimationActive={false}
                   type="monotone"
                   dataKey="accepted"
                   name={t('metrics.cards.accepted')}
@@ -382,6 +401,7 @@ function MetricsPage() {
                   activeDot={{ r: 5, strokeWidth: 2, stroke: 'var(--card)' }}
                 />
                 <Area
+                  isAnimationActive={false}
                   type="monotone"
                   dataKey="delivered"
                   name={t('metrics.cards.delivered')}
@@ -391,6 +411,7 @@ function MetricsPage() {
                   activeDot={{ r: 5, strokeWidth: 2, stroke: 'var(--card)' }}
                 />
                 <Area
+                  isAnimationActive={false}
                   type="monotone"
                   dataKey="inbound"
                   name={t('metrics.cards.inbound')}
@@ -400,6 +421,7 @@ function MetricsPage() {
                   activeDot={{ r: 5, strokeWidth: 2, stroke: 'var(--card)' }}
                 />
                 <Area
+                  isAnimationActive={false}
                   type="monotone"
                   dataKey="bounced"
                   name={t('metrics.cards.bounced')}
@@ -416,7 +438,7 @@ function MetricsPage() {
 
       {/* Breakdowns */}
       {data && (
-        <Card>
+        <Card aria-busy={metricsQuery.isFetching} className={resultClass}>
           <CardHeader className="pb-3">
             <CardTitle>{t('metrics.breakdownsTitle')}</CardTitle>
           </CardHeader>

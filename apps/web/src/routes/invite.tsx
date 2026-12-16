@@ -97,12 +97,12 @@ function InvitationPage() {
             : target === null ? <p>{t('invitation.unavailable')}</p>
             : target.signedIn ? target.matches ? (
               <form onSubmit={submit}>
-                <Button type="submit" disabled={busy}>{t('invitation.accept')}</Button>
+                <Button type="submit" loading={busy}>{t('invitation.accept')}</Button>
               </form>
             ) : (
               <div className="space-y-4">
                 <p>{t('invitation.emailMismatch')}</p>
-                <Button onClick={switchAccount} disabled={busy}>{t('common.signOut')}</Button>
+                <Button onClick={switchAccount} loading={busy}>{t('common.signOut')}</Button>
               </div>
             ) : target.hasAccount ? (
               <div className="space-y-4">
@@ -125,7 +125,7 @@ function InvitationPage() {
                   <Label htmlFor="invite-password">{t('auth.password')}</Label>
                   <Input id="invite-password" name="password" type="password" autoComplete="new-password" required minLength={12} maxLength={128} />
                 </div>
-                <Button type="submit" disabled={busy}>{t('auth.signUp')}</Button>
+                <Button type="submit" loading={busy}>{t('auth.signUp')}</Button>
               </form>
             )}
           {error && <Alert variant="destructive"><AlertDescription>

@@ -1,6 +1,6 @@
 import { formatDate, formatNumber, formatTime } from '@openagentinbox/i18n'
 import { MAIL_AGENT_SCOPES, MAX_KEY_RESTRICTION_IDS, scopeSchema, type Scope } from '@openagentinbox/shared'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, useSuspenseQueries, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useHydrated, useNavigate } from '@tanstack/react-router'
 import {
   Activity,
@@ -28,7 +28,9 @@ import { EmptyState, PageHeader } from '@/components/page-header'
 import { PagePending } from '@/components/page-pending'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { ActionButton } from '@/components/action-button'
 import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -44,7 +46,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { PanelPending, Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useToast } from '@/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { usePreferences } from '@/lib/preferences'
@@ -52,7 +54,7 @@ import {
   apiKeysOptions, clientsOptions, grantsOptions, mcpSubscriptionsOptions, recentEventsOptions, subscriptionsOptions,
 } from '@/lib/queries/developer'
 import { domainsOptions, inboxesOptions } from '@/lib/queries/mail'
-import { canManage, currentWorkspace } from '@/lib/queries/session'
+import { canManage } from '@/lib/queries/session'
 import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/lib/workspace'
 import { createScopedApiKey, revokeApiKey } from '@/server/api-keys.functions'
@@ -72,31 +74,6 @@ function visibleTab(tab: z.infer<typeof developerTab> | undefined, manager: bool
 
 export const Route = createFileRoute('/_app/developer')({
   validateSearch: z.object({ tab: developerTab.optional() }),
-  loaderDeps: ({ search }) => ({ tab: search.tab }),
-  loader: async ({ context: { queryClient }, deps }) => {
-    void queryClient.prefetchQuery(clientsOptions)
-    void queryClient.prefetchQuery(grantsOptions)
-    const org = await currentWorkspace(queryClient)
-    const manager = canManage(org)
-    const tab = visibleTab(deps.tab, manager)
-    if (tab === 'oauth') {
-      await Promise.all([queryClient.ensureQueryData(clientsOptions), queryClient.ensureQueryData(grantsOptions)])
-    }
-    if (!org) return
-    void queryClient.prefetchQuery(recentEventsOptions(org.id))
-    if (manager) {
-      void queryClient.prefetchQuery(inboxesOptions(org.id))
-      void queryClient.prefetchQuery(subscriptionsOptions(org.id))
-      await queryClient.ensureQueryData(apiKeysOptions(org.id))
-    }
-    if (tab === 'webhooks') {
-      await Promise.all([
-        queryClient.ensureQueryData(recentEventsOptions(org.id)),
-        manager && queryClient.ensureQueryData(subscriptionsOptions(org.id)),
-        manager && queryClient.ensureInfiniteQueryData(mcpSubscriptionsOptions(org.id)),
-      ])
-    }
-  },
   pendingComponent: PagePending,
   component: DeveloperPage,
 })
@@ -200,8 +177,8 @@ function OAuthRegistration() {
           </fieldset>
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>{t('common.cancel')}</Button>
-            <Button type="submit" disabled={busy || scopes.length === 0}>
-              {t(busy ? 'common.creating' : 'common.create')}
+            <Button type="submit" loading={busy} disabled={scopes.length === 0}>
+              {t('common.create')}
             </Button>
           </DialogFooter>
         </form>
@@ -297,7 +274,7 @@ function DeveloperPage() {
   const { t } = useTranslation()
   const { notify } = useToast()
   const { locale, timezone } = usePreferences()
-  const { organizationId, activeOrganization, isPlatformAdmin } = useWorkspace()
+  const { organizationId, activeOrganization } = useWorkspace()
   const manager = canManage(activeOrganization)
   const managedId = manager ? organizationId : null
   const navigate = useNavigate()
@@ -321,20 +298,17 @@ function DeveloperPage() {
   const [subEvents, setSubEvents] = useState<string[]>(['message.received'])
   const [subDays, setSubDays] = useState('30')
   const [issuedWebhookSecret, setIssuedWebhookSecret] = useState<string | null>(null)
-  const [selectedSubId, setSelectedSubId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const inboxesQuery = useQuery(inboxesOptions(managedId))
-  const keysQuery = useQuery(apiKeysOptions(managedId))
+  const inboxesQuery = useQuery({ ...inboxesOptions(managedId), enabled: Boolean(managedId && keyOpen) })
+  const keysQuery = useQuery({ ...apiKeysOptions(managedId), enabled: false })
   const domainsQuery = useQuery({
     ...domainsOptions(managedId),
-    enabled: Boolean(managedId && (keyOpen || keysQuery.data?.some((key) => key.domainIds))),
+    enabled: Boolean(managedId && keyOpen),
   })
   const keyDomains = domainsQuery.data ?? []
   const allInboxes = inboxesQuery.data ?? []
   const keyInboxes = allInboxes.filter((inbox) => !keyDomainIds || keyDomainIds.includes(inbox.domainId))
-  const domainNames = new Map(keyDomains.map(({ id, name }) => [id, name]))
-  const inboxNames = new Map(allInboxes.map(({ id, email }) => [id, email]))
   const invalidAccess = keyDomainIds?.length === 0 || keyInboxIds?.length === 0
 
   function changeKeyDomains(ids: string[] | null) {
@@ -345,16 +319,18 @@ function DeveloperPage() {
     }
   }
 
-  const oauthClientsQuery = useQuery(clientsOptions)
-  const oauthGrantsQuery = useQuery(grantsOptions)
-  const subsQuery = useQuery(subscriptionsOptions(managedId))
-  const eventsQuery = useQuery(recentEventsOptions(organizationId))
-  const deliveriesQuery = useQuery({
-    queryKey: ['webhook-deliveries', managedId, selectedSubId],
-    enabled: Boolean(managedId && selectedSubId),
-    queryFn: () =>
-      listWebhookDeliveries({ data: { organizationId: managedId!, subscriptionId: selectedSubId!, limit: 25 } }),
+  const subsQuery = useQuery({ ...subscriptionsOptions(managedId), enabled: false })
+  const eventsQuery = useQuery({
+    ...recentEventsOptions(organizationId), enabled: Boolean(organizationId && tab === 'webhooks'),
   })
+
+  function prefetchEvents() {
+    if (organizationId) void queryClient.prefetchQuery(recentEventsOptions(organizationId))
+    if (managedId) {
+      void queryClient.prefetchQuery(subscriptionsOptions(managedId))
+      void queryClient.prefetchInfiniteQuery(mcpSubscriptionsOptions(managedId))
+    }
+  }
 
   const origin = hydrated ? window.location.origin : 'https://your-domain.example'
   const mcpUrl = `${origin}/mcp`
@@ -431,7 +407,7 @@ function DeveloperPage() {
   const activeSubCount = (subsQuery.data?.items ?? []).filter((s) => !s.revokedAt).length
 
   return (
-    <div className="workspace-page animate-page-in" data-route="developer">
+    <div className="workspace-page" data-route="developer">
       <PageHeader
         icon={KeyRound}
         title={t('developer.title')}
@@ -492,32 +468,37 @@ function DeveloperPage() {
       )}
 
       <Tabs value={tab} onValueChange={next => void navigate({
-        to: '/developer', search: next === 'apiKeys' ? {} : { tab: developerTab.parse(next) }, replace: true,
+        to: '/developer', resetScroll: false, search: next === 'apiKeys' ? {} : { tab: developerTab.parse(next) }, replace: true,
       })}>
         <TabsList>
-          {manager && <TabsTrigger value="apiKeys" className="gap-1.5">
+          {manager && <TabsTrigger value="apiKeys" prefetch={() => {
+            if (!managedId) return
+            void queryClient.prefetchQuery(apiKeysOptions(managedId))
+            void queryClient.prefetchQuery(inboxesOptions(managedId))
+          }} className="gap-1.5">
             <KeyRound className="size-3.5" />
             <span>{t('developer.tabs.apiKeys')}</span>
-            {activeKeyCount > 0 && (
-              <Badge variant="secondary" className="px-1.5 py-0 tabular-nums">
-                {activeKeyCount}
-              </Badge>
-            )}
+            <Badge variant="secondary" className={cn('min-w-6 justify-center px-1.5 py-0 tabular-nums', (!hydrated || !activeKeyCount) && 'invisible')}>
+              {hydrated && activeKeyCount}
+            </Badge>
           </TabsTrigger>}
           <TabsTrigger value="mcp" className="gap-1.5">
             <Cpu className="size-3.5" />
             <span>{t('developer.tabs.mcp')}</span>
           </TabsTrigger>
-          <TabsTrigger value="oauth" className="gap-1.5">
+          <TabsTrigger value="oauth" prefetch={() => {
+            void queryClient.prefetchQuery(grantsOptions)
+            void queryClient.prefetchQuery(clientsOptions)
+          }} className="gap-1.5">
             <ShieldCheck className="size-3.5" />
             <span>{t('developer.tabs.oauth')}</span>
           </TabsTrigger>
-          <TabsTrigger value="webhooks" className="gap-1.5">
+          <TabsTrigger value="webhooks" prefetch={prefetchEvents} className="gap-1.5">
             <Webhook className="size-3.5" />
             <span>{t('developer.tabs.webhooks')}</span>
-            {manager && hydrated && activeSubCount > 0 && (
-              <Badge variant="secondary" className="px-1.5 py-0 tabular-nums">
-                {activeSubCount}
+            {manager && (
+              <Badge variant="secondary" className={cn('min-w-6 justify-center px-1.5 py-0 tabular-nums', (!hydrated || !activeSubCount) && 'invisible')}>
+                {hydrated && activeSubCount}
               </Badge>
             )}
           </TabsTrigger>
@@ -525,117 +506,7 @@ function DeveloperPage() {
 
         {/* API Keys */}
         {manager && <TabsContent value="apiKeys">
-          <Card>
-            <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-4 border-b">
-              <div className="flex items-start gap-3">
-                <TintedIcon icon={KeyRound} tone="neutral" />
-                <div>
-                  <CardTitle>{t('developer.apiKeysTitle')}</CardTitle>
-                  <CardDescription>{t('developer.apiKeysSubtitle')}</CardDescription>
-                </div>
-              </div>
-              <Button size="sm" onClick={() => setKeyOpen(true)} disabled={!organizationId}>
-                <Plus className="size-3.5" />
-                <span>{t('developer.createKey')}</span>
-              </Button>
-            </CardHeader>
-            <CardContent className="pt-5">
-              {(keysQuery.data?.length ?? 0) === 0 ? (
-                <EmptyState
-                  icon={KeyRound}
-                  title={t('developer.noApiKeys')}
-                  description={t('developer.apiKeysSubtitle')}
-                  action={
-                    <Button size="sm" onClick={() => setKeyOpen(true)} disabled={!organizationId}>
-                      <Plus className="size-3.5" />
-                      <span>{t('developer.createKey')}</span>
-                    </Button>
-                  }
-                />
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{t('developer.keyName')}</TableHead>
-                      <TableHead>{t('developer.keyPrefix')}</TableHead>
-                      <TableHead>{t('developer.keyScopes')}</TableHead>
-                      <TableHead className="text-right">{t('developer.keyRequests')}</TableHead>
-                      <TableHead>{t('developer.keyLastUsed')}</TableHead>
-                      <TableHead>{t('common.status')}</TableHead>
-                      <TableHead className="text-right">{t('common.actions')}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {keysQuery.data!.map((k) => (
-                      <TableRow key={k.id}>
-                        <TableCell className="font-medium">
-                          <div className="flex items-center gap-2.5">
-                            <TintedIcon icon={KeyRound} tone={k.enabled ? 'primary' : 'neutral'} size="sm" />
-                            <span>{k.name ?? k.id}</span>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <code className="rounded-md border bg-muted px-2 py-0.5 font-mono text-2xs">
-                            {k.start ?? k.prefix ?? 'oai_'}…
-                          </code>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex flex-wrap gap-1 max-w-64">
-                            {k.scopes.slice(0, 3).map((s) => (
-                              <Badge key={s} variant="outline" className="font-mono">
-                                {s}
-                              </Badge>
-                            ))}
-                            {k.scopes.length > 3 && (
-                              <Badge variant="secondary">
-                                +{k.scopes.length - 3}
-                              </Badge>
-                            )}
-                          </div>
-                          <KeyAccessSummary
-                            domains={k.domainIds?.map((id) => domainNames.get(id) ?? id)}
-                            inboxes={k.inboxIds?.map((id) => inboxNames.get(id) ?? id)}
-                          />
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums font-medium">
-                          {formatNumber(k.requestsInWindow ?? 0, locale)}
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground tabular-nums">
-                          {k.lastRequest
-                            ? `${formatDate(new Date(k.lastRequest), locale, timezone, { month: 'short', day: 'numeric' })} ${formatTime(new Date(k.lastRequest), locale, timezone)}`
-                            : t('developer.keyNeverUsed')}
-                        </TableCell>
-                        <TableCell>
-                          <StatusPulse
-                            tone={k.enabled ? 'healthy' : 'neutral'}
-                            label={k.enabled ? t('common.active') : t('developer.keyRevoked')}
-                          />
-                        </TableCell>
-                        <TableCell className="text-right">
-                          {k.enabled && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="text-destructive hover:text-destructive hover:bg-destructive-soft"
-                              onClick={async () => {
-                                if (!organizationId) return
-                                await revokeApiKey({ data: { organizationId, keyId: k.id } })
-                                void queryClient.invalidateQueries({ queryKey: ['api-keys', organizationId] })
-                                void queryClient.invalidateQueries({ queryKey: ['mcp-event-subs', organizationId] })
-                                notify(t('common.savedSuccessfully'), 'success')
-                              }}
-                            >
-                              {t('common.revoke')}
-                            </Button>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </CardContent>
-          </Card>
+          {managedId && <ApiKeys organizationId={managedId} onCreate={() => setKeyOpen(true)} />}
         </TabsContent>}
 
         {/* MCP Server */}
@@ -696,241 +567,12 @@ function DeveloperPage() {
 
         {/* OAuth 2.1 */}
         <TabsContent value="oauth" className="space-y-5">
-          <Card>
-            <CardHeader className="pb-4 border-b">
-              <div className="flex items-start gap-3">
-                <TintedIcon icon={ShieldCheck} tone="neutral" />
-                <div>
-                  <CardTitle>{t('developer.oauthGrants')}</CardTitle>
-                  <CardDescription>{t('developer.oauthSubtitle')}</CardDescription>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent className="pt-5">
-              {(oauthGrantsQuery.data?.length ?? 0) === 0 ? (
-                <EmptyState icon={ShieldCheck} title={t('developer.noOauthGrants')} />
-              ) : (
-                <div className="space-y-2.5">
-                  {oauthGrantsQuery.data!.map((grant) => (
-                    <div
-                      key={grant.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3 text-xs"
-                    >
-                      <div className="flex items-start gap-3 min-w-0">
-                        <LetterAvatar text={grant.clientName ?? grant.clientId} size="sm" />
-                        <div className="space-y-1.5 min-w-0">
-                          <p className="font-medium text-sm">{grant.clientName ?? grant.clientId}</p>
-                          <div className="flex flex-wrap gap-1">
-                            {grant.scopes.map((s) => (
-                              <Badge key={s} variant="outline" className="font-mono">
-                                {s}
-                              </Badge>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="text-destructive hover:text-destructive hover:bg-destructive/10"
-                        onClick={async () => {
-                          await revokeOAuthGrant({ data: { grantId: grant.id } })
-                          void queryClient.invalidateQueries({ queryKey: ['oauth-grants'] })
-                          void queryClient.invalidateQueries({ queryKey: ['mcp-event-subs'] })
-                          notify(t('common.savedSuccessfully'), 'success')
-                        }}
-                      >
-                        {t('common.revoke')}
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0">
-              <CardTitle>{t('developer.oauthClients')}</CardTitle>
-              {isPlatformAdmin && <OAuthRegistration />}
-            </CardHeader>
-            <CardContent>
-              {(oauthClientsQuery.data?.length ?? 0) === 0 ? (
-                <p className="text-xs text-muted-foreground py-4 text-center">{t('developer.noOauthClients')}</p>
-              ) : (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {oauthClientsQuery.data!.map((c) => (
-                    <div
-                      key={c.id}
-                      className="flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-xs"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <TintedIcon icon={ShieldCheck} tone="neutral" size="sm" />
-                        <div className="min-w-0">
-                          <p className="font-medium truncate">{c.name ?? c.id}</p>
-                          <p className="font-mono text-2xs text-muted-foreground truncate">{c.id}</p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <CopyButton value={c.id} />
-                        <StatusPulse
-                          tone={c.disabled ? 'neutral' : 'healthy'}
-                          label={c.disabled ? t('common.disabled') : t('common.active')}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
+          <OAuthPanel />
         </TabsContent>
 
         {/* Events & Webhooks */}
         <TabsContent value="webhooks" className="space-y-5">
-          {manager && <Card>
-            <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-4 border-b">
-              <div className="flex items-start gap-3">
-                <TintedIcon icon={Webhook} tone="neutral" />
-                <div>
-                  <CardTitle>{t('developer.webhooksTitle')}</CardTitle>
-                  <CardDescription>{t('developer.webhooksSubtitle')}</CardDescription>
-                </div>
-              </div>
-              <Button size="sm" onClick={() => setSubOpen(true)} disabled={!organizationId}>
-                <Plus className="size-3.5" />
-                <span>{t('developer.createSubscription')}</span>
-              </Button>
-            </CardHeader>
-            <CardContent className="pt-5 space-y-4">
-              {(subsQuery.data?.items.length ?? 0) === 0 ? (
-                <EmptyState
-                  icon={Webhook}
-                  title={t('developer.noSubscriptions')}
-                  description={t('developer.webhooksSubtitle')}
-                  action={
-                    <Button size="sm" onClick={() => setSubOpen(true)} disabled={!organizationId}>
-                      <Plus className="size-3.5" />
-                      <span>{t('developer.createSubscription')}</span>
-                    </Button>
-                  }
-                />
-              ) : (
-                <div className="space-y-3">
-                  {subsQuery.data!.items.map((sub) => {
-                    const selected = selectedSubId === sub.id
-                    return (
-                      <div
-                        key={sub.id}
-                        className={cn(
-                          'flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3.5 text-xs transition-colors',
-                          selected ? 'border-primary/40 bg-accent/50' : 'bg-card',
-                        )}
-                      >
-                        <div className="flex items-start gap-3 min-w-0 flex-1">
-                          <TintedIcon icon={Webhook} tone={sub.revokedAt ? 'neutral' : 'primary'} size="sm" className="mt-0.5" />
-                          <div className="min-w-0 flex-1 space-y-1.5">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <code className="font-mono text-xs font-medium truncate">{sub.targetUrl}</code>
-                              <StatusPulse
-                                tone={sub.revokedAt ? 'neutral' : 'healthy'}
-                                label={sub.revokedAt ? t('developer.keyRevoked') : t('common.active')}
-                              />
-                            </div>
-                            <div className="flex flex-wrap gap-1">
-                              {sub.eventTypes.map((et) => (
-                                <Badge key={et} variant="outline" className="font-mono">
-                                  {et}
-                                </Badge>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <Button
-                            variant={selected ? 'secondary' : 'outline'}
-                            size="sm"
-                            aria-expanded={selected}
-                            onClick={() => setSelectedSubId(selected ? null : sub.id)}
-                          >
-                            {t('developer.deliveries')}
-                          </Button>
-                          {!sub.revokedAt && (
-                            <>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={async () => {
-                                  if (!organizationId) return
-                                  await renewEventSubscription({
-                                    data: {
-                                      organizationId,
-                                      subscriptionId: sub.id,
-                                      expiresAt: new Date(Date.now() + 30 * 86400_000).toISOString(),
-                                    },
-                                  })
-                                  void queryClient.invalidateQueries({ queryKey: ['event-subs', organizationId] })
-                                  notify(t('common.savedSuccessfully'), 'success')
-                                }}
-                              >
-                                <RefreshCw className="size-3" />
-                                <span>{t('common.renew')}</span>
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="text-destructive hover:text-destructive hover:bg-destructive-soft"
-                                onClick={async () => {
-                                  if (!organizationId) return
-                                  await revokeEventSubscription({ data: { organizationId, subscriptionId: sub.id } })
-                                  void queryClient.invalidateQueries({ queryKey: ['event-subs', organizationId] })
-                                  notify(t('common.savedSuccessfully'), 'success')
-                                }}
-                              >
-                                {t('common.revoke')}
-                              </Button>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-
-              {selectedSubId && (
-                <div className="rounded-lg border bg-muted/50 p-4 space-y-2.5 animate-page-in">
-                  <p className="eyebrow">{t('developer.deliveries')}</p>
-                  {(deliveriesQuery.data?.items.length ?? 0) === 0 ? (
-                    <p className="text-xs text-muted-foreground">{t('developer.noDeliveries')}</p>
-                  ) : (
-                    <div className="divide-y rounded-lg border bg-card">
-                      {deliveriesQuery.data!.items.map((d) => (
-                        <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
-                          <div className="flex items-center gap-2">
-                            <StatusPulse
-                              tone={d.status === 'delivered' ? 'healthy' : d.status === 'failed' ? 'error' : 'warning'}
-                              label={d.status}
-                            />
-                            {d.responseStatus && (
-                              <Badge variant="outline" className="font-mono">
-                                {t('developer.httpStatus', { code: d.responseStatus })}
-                              </Badge>
-                            )}
-                            <span className="text-muted-foreground">{t('developer.attempts', { count: d.attemptCount })}</span>
-                          </div>
-                          <span className="text-muted-foreground tabular-nums">
-                            {formatDate(new Date(d.createdAt), locale, timezone, { month: 'short', day: 'numeric' })}{' '}
-                            {formatTime(new Date(d.createdAt), locale, timezone)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </CardContent>
-          </Card>}
+          {managedId && <WebhookSubscriptions organizationId={managedId} onCreate={() => setSubOpen(true)} />}
 
           {managedId && <McpSubscriptions organizationId={managedId} />}
 
@@ -942,7 +584,9 @@ function DeveloperPage() {
               </div>
             </CardHeader>
             <CardContent>
-              {(eventsQuery.data?.items.length ?? 0) === 0 ? (
+              {eventsQuery.isLoading ? <PanelPending /> : eventsQuery.isLoadingError ? (
+                <p role="alert">{t('common.unexpectedError')}</p>
+              ) : (eventsQuery.data?.items.length ?? 0) === 0 ? (
                 <p className="text-xs text-muted-foreground py-4 text-center">{t('developer.noEvents')}</p>
               ) : (
                 <div className="divide-y rounded-lg border overflow-hidden">
@@ -1115,9 +759,9 @@ function DeveloperPage() {
               <Button type="button" variant="outline" onClick={() => setKeyOpen(false)}>
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" disabled={busy || keyScopes.length === 0 || invalidAccess}>
+              <Button type="submit" loading={busy} disabled={keyScopes.length === 0 || invalidAccess}>
                 <KeyRound className="size-3.5" />
-                <span>{busy ? t('common.creating') : t('common.create')}</span>
+                <span>{t('common.create')}</span>
               </Button>
             </DialogFooter>
           </form>
@@ -1214,14 +858,405 @@ function DeveloperPage() {
               <Button type="button" variant="outline" onClick={() => setSubOpen(false)}>
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" disabled={busy || subEvents.length === 0}>
+              <Button type="submit" loading={busy} disabled={subEvents.length === 0}>
                 <Webhook className="size-3.5" />
-                <span>{busy ? t('common.creating') : t('common.create')}</span>
+                <span>{t('common.create')}</span>
               </Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
     </div>
+  )
+}
+
+function ApiKeys({ organizationId, onCreate }: { organizationId: string; onCreate: () => void }) {
+  const { t } = useTranslation()
+  const { notify } = useToast()
+  const queryClient = useQueryClient()
+  const { locale, timezone } = usePreferences()
+  const keysQuery = useSuspenseQuery(apiKeysOptions(organizationId))
+  const inboxesQuery = useQuery(inboxesOptions(organizationId))
+  const domainsQuery = useQuery({
+    ...domainsOptions(organizationId),
+    enabled: keysQuery.data.some(key => key.domainIds),
+  })
+  const domainNames = new Map(domainsQuery.data?.map(({ id, name }) => [id, name]))
+  const inboxNames = new Map(inboxesQuery.data?.map(({ id, email }) => [id, email]))
+  return (
+    <Card>
+      <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-4 border-b">
+        <div className="flex items-start gap-3">
+          <TintedIcon icon={KeyRound} tone="neutral" />
+          <div>
+            <CardTitle>{t('developer.apiKeysTitle')}</CardTitle>
+            <CardDescription>{t('developer.apiKeysSubtitle')}</CardDescription>
+          </div>
+        </div>
+        <Button size="sm" onClick={onCreate}>
+          <Plus className="size-3.5" />
+          <span>{t('developer.createKey')}</span>
+        </Button>
+      </CardHeader>
+      <CardContent className="pt-5">
+        {keysQuery.data.length === 0 ? (
+          <EmptyState
+            icon={KeyRound}
+            title={t('developer.noApiKeys')}
+            description={t('developer.apiKeysSubtitle')}
+            action={
+              <Button size="sm" onClick={onCreate}>
+                <Plus className="size-3.5" />
+                <span>{t('developer.createKey')}</span>
+              </Button>
+            }
+          />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t('developer.keyName')}</TableHead>
+                <TableHead>{t('developer.keyPrefix')}</TableHead>
+                <TableHead>{t('developer.keyScopes')}</TableHead>
+                <TableHead className="text-right">{t('developer.keyRequests')}</TableHead>
+                <TableHead>{t('developer.keyLastUsed')}</TableHead>
+                <TableHead>{t('common.status')}</TableHead>
+                <TableHead className="text-right">{t('common.actions')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {keysQuery.data.map((k) => (
+                <TableRow key={k.id}>
+                  <TableCell className="font-medium">
+                    <div className="flex items-center gap-2.5">
+                      <TintedIcon icon={KeyRound} tone={k.enabled ? 'primary' : 'neutral'} size="sm" />
+                      <span>{k.name ?? k.id}</span>
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <code className="rounded-md border bg-muted px-2 py-0.5 font-mono text-2xs">
+                      {k.start ?? k.prefix ?? 'oai_'}…
+                    </code>
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex flex-wrap gap-1 max-w-64">
+                      {k.scopes.slice(0, 3).map((s) => (
+                        <Badge key={s} variant="outline" className="font-mono">
+                          {s}
+                        </Badge>
+                      ))}
+                      {k.scopes.length > 3 && (
+                        <Badge variant="secondary">
+                          +{k.scopes.length - 3}
+                        </Badge>
+                      )}
+                    </div>
+                    <KeyAccessSummary
+                      domains={k.domainIds?.map((id) => domainNames.get(id) ?? id)}
+                      inboxes={k.inboxIds?.map((id) => inboxNames.get(id) ?? id)}
+                    />
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums font-medium">
+                    {formatNumber(k.requestsInWindow ?? 0, locale)}
+                  </TableCell>
+                  <TableCell className="text-xs text-muted-foreground tabular-nums">
+                    {k.lastRequest
+                      ? `${formatDate(new Date(k.lastRequest), locale, timezone, { month: 'short', day: 'numeric' })} ${formatTime(new Date(k.lastRequest), locale, timezone)}`
+                      : t('developer.keyNeverUsed')}
+                  </TableCell>
+                  <TableCell>
+                    <StatusPulse
+                      tone={k.enabled ? 'healthy' : 'neutral'}
+                      label={k.enabled ? t('common.active') : t('developer.keyRevoked')}
+                    />
+                  </TableCell>
+                  <TableCell className="text-right">
+                    {k.enabled && (
+                      <ActionButton
+                        variant="ghost"
+                        size="sm"
+                        className="text-destructive hover:text-destructive hover:bg-destructive-soft"
+                        onClick={async () => {
+                          await revokeApiKey({ data: { organizationId, keyId: k.id } })
+                          void queryClient.invalidateQueries({ queryKey: ['api-keys', organizationId] })
+                          void queryClient.invalidateQueries({ queryKey: ['mcp-event-subs', organizationId] })
+                          notify(t('common.savedSuccessfully'), 'success')
+                        }}
+                      >
+                        {t('common.revoke')}
+                      </ActionButton>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function OAuthPanel() {
+  const { t } = useTranslation()
+  const { notify } = useToast()
+  const queryClient = useQueryClient()
+  const { isPlatformAdmin } = useWorkspace()
+  const [oauthGrantsQuery, oauthClientsQuery] = useSuspenseQueries({ queries: [grantsOptions, clientsOptions] })
+  return (
+    <>
+      <Card>
+        <CardHeader className="pb-4 border-b">
+          <div className="flex items-start gap-3">
+            <TintedIcon icon={ShieldCheck} tone="neutral" />
+            <div>
+              <CardTitle>{t('developer.oauthGrants')}</CardTitle>
+              <CardDescription>{t('developer.oauthSubtitle')}</CardDescription>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="pt-5">
+          {(oauthGrantsQuery.data?.length ?? 0) === 0 ? (
+            <EmptyState icon={ShieldCheck} title={t('developer.noOauthGrants')} />
+          ) : (
+            <div className="space-y-2.5">
+              {oauthGrantsQuery.data.map((grant) => (
+                <div
+                  key={grant.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3 text-xs"
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <LetterAvatar text={grant.clientName ?? grant.clientId} size="sm" />
+                    <div className="space-y-1.5 min-w-0">
+                      <p className="font-medium text-sm">{grant.clientName ?? grant.clientId}</p>
+                      <div className="flex flex-wrap gap-1">
+                        {grant.scopes.map((s) => (
+                          <Badge key={s} variant="outline" className="font-mono">
+                            {s}
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  <ActionButton
+                    variant="outline"
+                    size="sm"
+                    className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                    onClick={async () => {
+                      await revokeOAuthGrant({ data: { grantId: grant.id } })
+                      void queryClient.invalidateQueries({ queryKey: ['oauth-grants'] })
+                      void queryClient.invalidateQueries({ queryKey: ['mcp-event-subs'] })
+                      notify(t('common.savedSuccessfully'), 'success')
+                    }}
+                  >
+                    {t('common.revoke')}
+                  </ActionButton>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0">
+          <CardTitle>{t('developer.oauthClients')}</CardTitle>
+          {isPlatformAdmin && <OAuthRegistration />}
+        </CardHeader>
+        <CardContent>
+          {(oauthClientsQuery.data?.length ?? 0) === 0 ? (
+            <p className="text-xs text-muted-foreground py-4 text-center">{t('developer.noOauthClients')}</p>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {oauthClientsQuery.data.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-xs"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <TintedIcon icon={ShieldCheck} tone="neutral" size="sm" />
+                    <div className="min-w-0">
+                      <p className="font-medium truncate">{c.name ?? c.id}</p>
+                      <p className="font-mono text-2xs text-muted-foreground truncate">{c.id}</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <CopyButton value={c.id} />
+                    <StatusPulse
+                      tone={c.disabled ? 'neutral' : 'healthy'}
+                      label={c.disabled ? t('common.disabled') : t('common.active')}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </>
+  )
+}
+
+function WebhookSubscriptions({ organizationId, onCreate }: { organizationId: string; onCreate: () => void }) {
+  const { t } = useTranslation()
+  const { notify } = useToast()
+  const queryClient = useQueryClient()
+  const { locale, timezone } = usePreferences()
+  const subsQuery = useSuspenseQuery(subscriptionsOptions(organizationId))
+  const [selectedSubId, setSelectedSubId] = useState<string | null>(null)
+  const deliveries = (subscriptionId: string | null) => ({
+    queryKey: ['webhook-deliveries', organizationId, subscriptionId],
+    enabled: Boolean(subscriptionId),
+    queryFn: () => listWebhookDeliveries({ data: { organizationId, subscriptionId: subscriptionId!, limit: 25 } }),
+  })
+  const deliveriesQuery = useQuery(deliveries(selectedSubId))
+  return (
+    <Card>
+      <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-4 border-b">
+        <div className="flex items-start gap-3">
+          <TintedIcon icon={Webhook} tone="neutral" />
+          <div>
+            <CardTitle>{t('developer.webhooksTitle')}</CardTitle>
+            <CardDescription>{t('developer.webhooksSubtitle')}</CardDescription>
+          </div>
+        </div>
+        <Button size="sm" onClick={onCreate}>
+          <Plus className="size-3.5" />
+          <span>{t('developer.createSubscription')}</span>
+        </Button>
+      </CardHeader>
+      <CardContent className="pt-5 space-y-4">
+        {(subsQuery.data?.items.length ?? 0) === 0 ? (
+          <EmptyState
+            icon={Webhook}
+            title={t('developer.noSubscriptions')}
+            description={t('developer.webhooksSubtitle')}
+            action={
+              <Button size="sm" onClick={onCreate}>
+                <Plus className="size-3.5" />
+                <span>{t('developer.createSubscription')}</span>
+              </Button>
+            }
+          />
+        ) : (
+          <div className="space-y-3">
+            {subsQuery.data!.items.map((sub) => {
+              const selected = selectedSubId === sub.id
+              return (
+                <div
+                  key={sub.id}
+                  className={cn(
+                    'flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3.5 text-xs transition-colors',
+                    selected ? 'border-primary/40 bg-accent/50' : 'bg-card',
+                  )}
+                >
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    <TintedIcon icon={Webhook} tone={sub.revokedAt ? 'neutral' : 'primary'} size="sm" className="mt-0.5" />
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <code className="font-mono text-xs font-medium truncate">{sub.targetUrl}</code>
+                        <StatusPulse
+                          tone={sub.revokedAt ? 'neutral' : 'healthy'}
+                          label={sub.revokedAt ? t('developer.keyRevoked') : t('common.active')}
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {sub.eventTypes.map((et) => (
+                          <Badge key={et} variant="outline" className="font-mono">
+                            {et}
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Button
+                      variant={selected ? 'secondary' : 'outline'}
+                      size="sm"
+                      aria-expanded={selected}
+                      onMouseEnter={() => void queryClient.prefetchQuery(deliveries(sub.id))}
+                      onFocus={() => void queryClient.prefetchQuery(deliveries(sub.id))}
+                      onClick={() => setSelectedSubId(selected ? null : sub.id)}
+                    >
+                      {t('developer.deliveries')}
+                    </Button>
+                    {!sub.revokedAt && (
+                      <>
+                        <ActionButton
+                          variant="ghost"
+                          size="sm"
+                          onClick={async () => {
+                            await renewEventSubscription({
+                              data: {
+                                organizationId,
+                                subscriptionId: sub.id,
+                                expiresAt: new Date(Date.now() + 30 * 86400_000).toISOString(),
+                              },
+                            })
+                            void queryClient.invalidateQueries({ queryKey: ['event-subs', organizationId] })
+                            notify(t('common.savedSuccessfully'), 'success')
+                          }}
+                        >
+                          <RefreshCw className="size-3" />
+                          <span>{t('common.renew')}</span>
+                        </ActionButton>
+                        <ActionButton
+                          variant="ghost"
+                          size="sm"
+                          className="text-destructive hover:text-destructive hover:bg-destructive-soft"
+                          onClick={async () => {
+                            await revokeEventSubscription({ data: { organizationId, subscriptionId: sub.id } })
+                            void queryClient.invalidateQueries({ queryKey: ['event-subs', organizationId] })
+                            notify(t('common.savedSuccessfully'), 'success')
+                          }}
+                        >
+                          {t('common.revoke')}
+                        </ActionButton>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+
+        {selectedSubId && (
+          <div className="rounded-lg border bg-muted/50 p-4 space-y-2.5">
+            <p className="eyebrow">{t('developer.deliveries')}</p>
+            {deliveriesQuery.isLoading ? (
+              <Skeleton role="status" aria-label={t('common.loading')} className="h-4 w-52 max-w-full" />
+            ) : deliveriesQuery.isLoadingError ? (
+              <p role="alert">{t('common.unexpectedError')}</p>
+            ) : (deliveriesQuery.data?.items.length ?? 0) === 0 ? (
+              <p className="text-xs text-muted-foreground">{t('developer.noDeliveries')}</p>
+            ) : (
+              <div className="divide-y rounded-lg border bg-card">
+                {deliveriesQuery.data!.items.map((d) => (
+                  <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+                    <div className="flex items-center gap-2">
+                      <StatusPulse
+                        tone={d.status === 'delivered' ? 'healthy' : d.status === 'failed' ? 'error' : 'warning'}
+                        label={d.status}
+                      />
+                      {d.responseStatus && (
+                        <Badge variant="outline" className="font-mono">
+                          {t('developer.httpStatus', { code: d.responseStatus })}
+                        </Badge>
+                      )}
+                      <span className="text-muted-foreground">{t('developer.attempts', { count: d.attemptCount })}</span>
+                    </div>
+                    <span className="text-muted-foreground tabular-nums">
+                      {formatDate(new Date(d.createdAt), locale, timezone, { month: 'short', day: 'numeric' })}{' '}
+                      {formatTime(new Date(d.createdAt), locale, timezone)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   )
 }

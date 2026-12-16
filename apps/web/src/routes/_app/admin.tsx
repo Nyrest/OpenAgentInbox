@@ -1,3 +1,4 @@
+import { Skeleton } from '@/components/ui/skeleton'
 import { formatDate, formatNumber } from '@openagentinbox/i18n'
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, Link, useHydrated, useNavigate } from '@tanstack/react-router'
@@ -31,17 +32,6 @@ import { updateSystemSettings } from '@/server/system-settings.functions'
 export const Route = createFileRoute('/_app/admin')({
   validateSearch: z.object({ tab: z.enum(['general', 'ai', 'users']).optional() }),
   beforeLoad: ({ context }) => requireAdmin(context.session.user.role),
-  loaderDeps: ({ search }) => ({ tab: search.tab }),
-  loader: async ({ context: { queryClient }, deps }) => {
-    if (deps.tab === 'users') {
-      await queryClient.ensureQueryData(usersOptions)
-    } else if (deps.tab === 'ai') {
-      void queryClient.prefetchQuery(indexStatusOptions)
-      await queryClient.ensureQueryData(aiProvidersOptions)
-    } else {
-      await queryClient.ensureQueryData(systemSettingsQuery)
-    }
-  },
   pendingComponent: SettingsPending,
   component: Administration,
 })
@@ -49,17 +39,21 @@ export const Route = createFileRoute('/_app/admin')({
 function Administration() {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const tab = Route.useSearch().tab ?? 'general'
   return (
-    <div className="workspace-page max-w-6xl animate-page-in" data-route="admin">
+    <div className="workspace-page max-w-6xl" data-route="admin">
       <PageHeader icon={Shield} title={t('settings.adminTitle')} description={t('settings.adminSubtitle')} />
       <Tabs value={tab} onValueChange={next => void navigate({
-        to: '/admin', search: next === 'ai' || next === 'users' ? { tab: next } : {}, replace: true,
+        to: '/admin', resetScroll: false, search: next === 'ai' || next === 'users' ? { tab: next } : {}, replace: true,
       })}>
         <TabsList aria-label={t('settings.adminTitle')}>
           <TabsTrigger value="general"><SlidersHorizontal className="size-4" />{t('settings.tabs.general')}</TabsTrigger>
-          <TabsTrigger value="ai"><Sparkles className="size-4" />{t('settings.tabs.aiSearch')}</TabsTrigger>
-          <TabsTrigger value="users"><Users className="size-4" />{t('settings.tabs.users')}</TabsTrigger>
+          <TabsTrigger value="ai" prefetch={() => {
+            void queryClient.prefetchQuery(aiProvidersOptions)
+            void queryClient.prefetchQuery(indexStatusOptions)
+          }}><Sparkles className="size-4" />{t('settings.tabs.aiSearch')}</TabsTrigger>
+          <TabsTrigger value="users" prefetch={() => queryClient.prefetchQuery(usersOptions)}><Users className="size-4" />{t('settings.tabs.users')}</TabsTrigger>
         </TabsList>
         <TabsContent value="general"><GeneralSettings /></TabsContent>
         <TabsContent value="ai" className="space-y-5"><SearchSettings /></TabsContent>
@@ -193,7 +187,9 @@ function SearchSettings() {
         <AlertDescription>{t('settings.aiOptionalNote')}</AlertDescription>
       </Alert>
 
-      {hydrated && indexStatusQuery.data && (
+      {!hydrated || indexStatusQuery.isLoading ? <Skeleton className="h-32 rounded-xl" /> : indexStatusQuery.isLoadingError ? (
+        <p role="alert">{t('common.unexpectedError')}</p>
+      ) : indexStatusQuery.data && (
         <Card className="overflow-hidden">
           <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-3">
             <div className="flex items-start gap-3">
@@ -217,7 +213,7 @@ function SearchSettings() {
             <Button
               variant="outline"
               size="sm"
-              disabled={busy || !indexStatusQuery.data.embeddingConfigured}
+              loading={busy} disabled={!indexStatusQuery.data.embeddingConfigured}
               onClick={async () => {
                 setBusy(true)
                 try {
@@ -264,17 +260,17 @@ function InstanceUsers() {
   const { locale, timezone } = usePreferences()
   const { notify } = useToast()
   const { data: users } = useSuspenseQuery(usersOptions)
-  const [busy, setBusy] = useState(false)
+  const [resetting, setResetting] = useState<string | null>(null)
   const [sharedLink, setSharedLink] = useState<string | null>(null)
   async function resetPassword(userId: string) {
-    setBusy(true)
+    setResetting(userId)
     try {
       const url = await createPasswordResetLink({ data: { userId } })
       setSharedLink(url)
     } catch {
       notify(t('common.unexpectedError'), 'error')
     } finally {
-      setBusy(false)
+      setResetting(null)
     }
   }
 
@@ -298,7 +294,7 @@ function InstanceUsers() {
               <TableCell>{t(isAdmin(user.role) ? 'settings.roles.admin' : 'settings.roles.user')}</TableCell>
               <TableCell>{formatDate(user.createdAt, locale, timezone)}</TableCell>
               <TableCell className="text-right">
-                <Button variant="outline" size="sm" disabled={busy} onClick={() => void resetPassword(user.id)}>
+                <Button variant="outline" size="sm" loading={resetting === user.id} disabled={Boolean(resetting)} onClick={() => void resetPassword(user.id)}>
                   {t('members.resetPassword')}
                 </Button>
               </TableCell>

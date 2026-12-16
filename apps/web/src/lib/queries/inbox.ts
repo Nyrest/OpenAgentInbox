@@ -1,5 +1,6 @@
 import type { InboxFilterCriteria } from '@openagentinbox/core'
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
+import { searchInboxMessages } from '@/server/search.functions'
 import { listInboxDrafts, listInboxScheduledMessages } from '@/server/drafts.functions'
 import { getMessage, listInboxLabels, listInboxMessages } from '@/server/messages.functions'
 
@@ -21,10 +22,23 @@ type Browse = {
   criteria?: InboxFilterCriteria
 }
 
-export const messagesOptions = (browse: Browse) => infiniteQueryOptions({
+// Folders and searches share a row layout. Never carry a previous empty state
+// or a different inbox's messages into the newly selected view.
+export function previousMessageRows<T extends { pages: { items: unknown[] }[] }>(
+  previous: T | undefined, key: readonly unknown[] | undefined, browse: Pick<Browse, 'organizationId' | 'inboxId'>,
+): T | undefined {
+  if (key?.[0] !== 'messages' || key[1] !== browse.organizationId || key[2] !== browse.inboxId) return
+  return previous?.pages.some(page => page.items.length > 0) ? previous : undefined
+}
+
+export const messagesOptions = (browse: Browse, query = '') => infiniteQueryOptions({
   ...windowedPages,
-  queryKey: ['messages', browse],
-  queryFn: ({ pageParam }) => listInboxMessages({ data: { ...browse, limit: 50, cursor: pageParam.cursor } }),
+  // One observer can retain the visible page across folder, filter and search changes.
+  queryKey: ['messages', browse.organizationId, browse.inboxId, browse.folder, browse.criteria, query],
+  queryFn: async ({ pageParam }) => {
+    const data = { ...browse, limit: 50, cursor: pageParam.cursor }
+    return query ? searchInboxMessages({ data: { ...data, query } }) : listInboxMessages({ data })
+  },
 })
 
 export const draftsOptions = (organizationId: string | null, inboxId?: string) => infiniteQueryOptions({

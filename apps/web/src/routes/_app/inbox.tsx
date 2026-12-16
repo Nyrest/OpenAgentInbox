@@ -23,6 +23,7 @@ import {
   MailOpen,
   Paperclip,
   PenSquare,
+  Loader2,
   Plus,
   Reply,
   ReplyAll,
@@ -35,7 +36,7 @@ import {
   WrapText,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
 import { TintedIcon } from '@/components/brand-icons'
@@ -45,6 +46,7 @@ import { InboxFilters } from '@/components/inbox-filters'
 import { EmptyState } from '@/components/page-header'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { ActionButton } from '@/components/action-button'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -64,9 +66,9 @@ import {
 } from '@/server/drafts.functions'
 import { InboxEmptyState } from '@/components/inbox-empty-state'
 import { InboxPending } from '@/components/page-pending'
-import { draftsOptions, labelsOptions, messageOptions, messagesOptions, scheduledOptions, windowedPages } from '@/lib/queries/inbox'
-import { inboxesOptions, verifiedDomainsOptions } from '@/lib/queries/mail'
-import { canManage, currentWorkspace, sessionQueryOptions } from '@/lib/queries/session'
+import { draftsOptions, labelsOptions, messageOptions, messagesOptions, previousMessageRows, scheduledOptions } from '@/lib/queries/inbox'
+import { inboxesOptions } from '@/lib/queries/mail'
+import { currentWorkspace } from '@/lib/queries/session'
 import {
   createInboxLabel,
   getMessage,
@@ -75,7 +77,6 @@ import {
   setMessageLabel,
   updateMessageState,
 } from '@/server/messages.functions'
-import { searchInboxMessages } from '@/server/search.functions'
 
 const SPLIT_STORAGE_KEY = 'oai_inbox_split_pct'
 const DEFAULT_SPLIT_PCT = 36
@@ -92,28 +93,10 @@ const inboxSearchSchema = z.object({
 
 export const Route = createFileRoute('/_app/inbox')({
   validateSearch: inboxSearchSchema,
-  loaderDeps: ({ search: { view, inboxId, messageId } }) => ({ view, inboxId, messageId }),
-  loader: async ({ context: { queryClient }, deps: { inboxId, messageId, view = 'inbox' } }) => {
+  loader: async ({ context: { queryClient } }) => {
     const org = await currentWorkspace(queryClient)
     if (!org) return
-    if (inboxId && messageId) {
-      const remote = queryClient.getQueryData(sessionQueryOptions.queryKey)?.preferences.loadRemoteImages
-      void queryClient.prefetchQuery(messageOptions(inboxId, messageId, remote))
-      void queryClient.prefetchQuery(labelsOptions(inboxId))
-    }
-    const list = inboxesOptions(org.id)
-    // The domain choice is primary only for an empty workspace. Start it in
-    // parallel on a cold visit, then let populated inboxes render without it.
-    const domainRequest = canManage(org) && !queryClient.getQueryData(list.queryKey)?.length
-      ? queryClient.prefetchQuery(verifiedDomainsOptions(org.id))
-      : undefined
-    const [inboxes] = await Promise.all([
-      queryClient.ensureQueryData(list),
-      view === 'drafts' ? queryClient.ensureInfiniteQueryData(draftsOptions(org.id, inboxId))
-        : view === 'scheduled' ? queryClient.ensureInfiniteQueryData(scheduledOptions(org.id, inboxId))
-        : queryClient.ensureInfiniteQueryData(messagesOptions({ organizationId: org.id, inboxId, folder: view })),
-    ])
-    if (!inboxes.length) await domainRequest
+    await queryClient.ensureQueryData(inboxesOptions(org.id))
   },
   pendingComponent: InboxPending,
   component: UnifiedInboxPage,
@@ -158,6 +141,7 @@ function messageStatusKey(status: MessageStatus) {
 }
 
 function LoadMore({ query }: { query: {
+  data?: { pages: { items: { id: string }[] }[] }
   hasNextPage: boolean
   isFetching: boolean
   isFetchingNextPage: boolean
@@ -165,11 +149,26 @@ function LoadMore({ query }: { query: {
   fetchNextPage: () => Promise<unknown>
 } }) {
   const { t } = useTranslation()
+  const requestedBy = useRef<HTMLButtonElement | null>(null)
+  useLayoutEffect(() => {
+    const button = requestedBy.current
+    if (!button || query.isFetching) return
+    requestedBy.current = null
+    // Do not steal focus if the user moved on during the request.
+    if (document.activeElement !== document.body && document.activeElement !== button) return
+    const first = query.data?.pages.at(-1)?.items[0]
+    const row = first && !query.isFetchNextPageError && document.getElementById(`inbox-row-${first.id}`)
+    if (row) row.focus()
+    else button.focus()
+  }, [query.data, query.isFetching, query.isFetchNextPageError])
   if (!query.hasNextPage) return null
   return (
     <div className="flex justify-center px-4 py-3">
-      <Button variant="outline" size="sm" disabled={query.isFetching} onClick={() => void query.fetchNextPage()}>
-        {query.isFetchingNextPage ? t('common.loading') : query.isFetchNextPageError ? t('common.retry') : t('inbox.loadMore')}
+      <Button variant="outline" size="sm" loading={query.isFetchingNextPage} disabled={query.isFetching} onClick={event => {
+        requestedBy.current = event.currentTarget
+        void query.fetchNextPage()
+      }}>
+        {query.isFetchNextPageError ? t('common.retry') : t('inbox.loadMore')}
       </Button>
     </div>
   )
@@ -186,8 +185,8 @@ function LoadPrevious({ query }: { query: {
   if (!query.hasPreviousPage) return null
   return (
     <div className="flex justify-center px-4 py-3">
-      <Button variant="outline" size="sm" disabled={query.isFetching} onClick={() => void query.fetchPreviousPage()}>
-        {query.isFetchingPreviousPage ? t('common.loading') : query.isFetchPreviousPageError ? t('common.retry') : t('common.back')}
+      <Button variant="outline" size="sm" loading={query.isFetchingPreviousPage} disabled={query.isFetching} onClick={() => void query.fetchPreviousPage()}>
+        {query.isFetchPreviousPageError ? t('common.retry') : t('common.back')}
       </Button>
     </div>
   )
@@ -293,7 +292,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
   function handleInboxChange(nextId: string) {
     setSelectedLocator(null)
     void navigate({
-      to: '/inbox',
+      to: '/inbox', resetScroll: false,
       search: (prev) => ({
         ...prev,
         inboxId: nextId === 'all' ? undefined : nextId,
@@ -307,7 +306,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
     if (next === view) return
     setSelectedLocator(null)
     void navigate({
-      to: '/inbox',
+      to: '/inbox', resetScroll: false,
       search: (prev) => ({ ...prev, view: next === 'inbox' ? undefined : next, messageId: undefined, compose: undefined }),
     })
   }
@@ -319,6 +318,8 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
 
   const searchInputRef = useRef<HTMLInputElement>(null)
   const listScrollRef = useRef<HTMLDivElement>(null)
+  const detailHeading = useRef<HTMLHeadingElement>(null)
+  const returnToRow = useRef<string | null>(null)
 
   const inboxesQuery = useQuery(inboxesOptions(organizationId))
   const inboxes = inboxesQuery.data ?? []
@@ -333,28 +334,22 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
   const isSearching = !isDraftView && Boolean(debouncedQuery)
   const browse = { organizationId: organizationId ?? undefined, inboxId: effectiveInboxId, folder, criteria }
 
-  const messagesQuery = useInfiniteQuery({
-    ...messagesOptions(browse),
-    enabled: !isDraftView && !isSearching,
+  const messageListQuery = useInfiniteQuery({
+    ...messagesOptions(browse, debouncedQuery),
+    enabled: !isDraftView,
+    placeholderData: (previous, query) => previousMessageRows(previous, query?.queryKey, browse),
   })
+  const listUpdating = messageListQuery.isPlaceholderData || searchInput.trim() !== debouncedQuery
+  const firstPage = messageListQuery.data?.pages[0]
+  const searchFallbackReason = firstPage && 'mode' in firstPage && firstPage.mode === 'lexical'
+    && !listUpdating ? firstPage.degradedReason : null
 
-  const searchQuery = useInfiniteQuery({
-    ...windowedPages,
-    queryKey: ['search', browse, debouncedQuery],
-    enabled: isSearching,
-    queryFn: ({ pageParam }) =>
-      searchInboxMessages({
-        data: {
-          ...browse,
-          query: debouncedQuery,
-          limit: 50,
-          cursor: pageParam.cursor,
-        },
-      }),
-  })
-  const firstSearchPage = searchQuery.data?.pages[0]
-  const searchFallbackReason = firstSearchPage?.mode === 'lexical' ? firstSearchPage.degradedReason : null
-  const messageListQuery = isSearching ? searchQuery : messagesQuery
+  function prefetchFolder(next: InboxView) {
+    if (next === view) return
+    if (next === 'drafts') return queryClient.prefetchInfiniteQuery(draftsOptions(organizationId, effectiveInboxId))
+    if (next === 'scheduled') return queryClient.prefetchInfiniteQuery(scheduledOptions(organizationId, effectiveInboxId))
+    return queryClient.prefetchInfiniteQuery(messagesOptions({ ...browse, folder: next }, debouncedQuery))
+  }
 
   const draftsQuery = useInfiniteQuery({
     ...draftsOptions(organizationId, effectiveInboxId),
@@ -368,9 +363,10 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
   const draftItems = draftsQuery.data?.pages.flatMap((page) => page.items) ?? []
   const scheduledItems = scheduledQuery.data?.pages.flatMap((page) => page.items) ?? []
 
-  const rows: ListRow[] = useMemo(() => isSearching
-    ? searchQuery.data?.pages.flatMap((page) => page.items) ?? []
-    : messagesQuery.data?.pages.flatMap((page) => page.items) ?? [], [isSearching, searchQuery.data, messagesQuery.data])
+  type StatePatch = { read?: boolean; starred?: boolean; archived?: boolean }
+  const [pendingStates, setPendingStates] = useState<Record<string, StatePatch>>({})
+  const rows = useMemo<ListRow[]>(() => messageListQuery.data?.pages.flatMap<ListRow>(page => page.items) ?? [],
+    [messageListQuery.data])
 
   useEffect(() => {
     listScrollRef.current?.scrollTo({ top: 0 })
@@ -404,28 +400,46 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
     overscan: 6,
   })
 
-  function invalidateMail() {
-    void queryClient.invalidateQueries({ queryKey: ['messages'] })
-    void queryClient.invalidateQueries({ queryKey: ['search'] })
-    void queryClient.invalidateQueries({ queryKey: ['drafts'] })
-    void queryClient.invalidateQueries({ queryKey: ['scheduled'] })
-    void queryClient.invalidateQueries({ queryKey: ['message'] })
-    void queryClient.invalidateQueries({ queryKey: ['thread'] })
+  const virtualRows = rowVirtualizer.getVirtualItems()
+  useLayoutEffect(() => {
+    const id = returnToRow.current
+    if (selectedLocator || !id) return
+    const row = document.getElementById(`inbox-row-${id}`)
+    // A hidden mobile list needs a new size measurement before its rows mount.
+    if (!row && rows.some(item => item.id === id)) return
+    returnToRow.current = null
+    // Reading an unread message can remove it from the Unread folder.
+    const target = row ?? searchInputRef.current
+    target?.focus({ preventScroll: true })
+  }, [selectedLocator, rows, virtualRows])
+
+  function refreshLists(inboxId: string) {
+    return Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['messages', organizationId, inboxId] }),
+      queryClient.invalidateQueries({ queryKey: ['messages', organizationId, undefined] }),
+      queryClient.invalidateQueries({ queryKey: ['messages', 'recent', organizationId] }),
+    ])
   }
 
-  async function selectRow(row: ListRow) {
-    setSelectedLocator({ inboxId: row.inboxId, messageId: row.id })
+  function refreshMessage({ inboxId, messageId }: { inboxId: string; messageId: string }) {
+    return Promise.all([
+      refreshLists(inboxId),
+      queryClient.invalidateQueries({ queryKey: ['message', inboxId, messageId] }),
+    ])
+  }
+
+  function prefetchMessage(inboxId: string, id: string) {
+    void queryClient.prefetchQuery(messageOptions(inboxId, id, loadRemoteImages || allowedRemoteIds.includes(id)))
+    void queryClient.prefetchQuery(labelsOptions(inboxId))
+  }
+
+  function selectRow(row: Pick<ListRow, 'inboxId' | 'id' | 'readAt' | 'direction'>) {
+    const locator = { inboxId: row.inboxId, messageId: row.id }
+    setSelectedLocator(locator)
     setNewLabelName('')
     setLabelMenuOpen(false)
     setDetailsOpen(false)
-    if (!row.readAt && row.direction === 'inbound') {
-      try {
-        await updateMessageState({ data: { inboxId: row.inboxId, messageId: row.id, read: true } })
-        invalidateMail()
-      } catch {
-        // Viewer role may be read-only.
-      }
-    }
+    if (!viewer && !row.readAt && row.direction === 'inbound') void toggleState({ read: true }, locator, true)
   }
 
   const selectedIndex = useMemo(
@@ -433,14 +447,15 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
     [rows, selectedLocator],
   )
 
-  const shortcutsEnabled = !composeOpen && !filtersOpen && !detailsOpen
+  const dialogsClosed = !composeOpen && !filtersOpen && !detailsOpen
+  const shortcutsEnabled = dialogsClosed && !isDraftView && !listUpdating
 
   useHotkey('J', () => {
     if (rows.length === 0) return
     const index = Math.min(rows.length - 1, selectedIndex + 1)
     const next = rows[index]
     rowVirtualizer.scrollToIndex(index, { align: 'auto' })
-    if (next) void selectRow(next)
+    if (next) selectRow(next)
   }, { enabled: shortcutsEnabled })
 
   useHotkey('K', () => {
@@ -448,13 +463,13 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
     const index = Math.max(0, selectedIndex - 1)
     const prev = rows[index]
     rowVirtualizer.scrollToIndex(index, { align: 'auto' })
-    if (prev) void selectRow(prev)
+    if (prev) selectRow(prev)
   }, { enabled: shortcutsEnabled })
 
   useHotkey('C', () => {
     setComposeMode({ kind: 'new', defaultInboxId: effectiveInboxId })
     setComposeOpen(true)
-  }, { enabled: shortcutsEnabled && canCompose })
+  }, { enabled: dialogsClosed && canCompose })
 
   useHotkey('R', () => {
     if (!detailQuery.data) return
@@ -470,7 +485,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
   useHotkey('/', (e) => {
     e.preventDefault()
     searchInputRef.current?.focus()
-  }, { enabled: shortcutsEnabled && !isDraftView })
+  }, { enabled: dialogsClosed && !isDraftView })
 
   useHotkey('E', () => {
     if (!detailQuery.data) return
@@ -484,30 +499,44 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
     }
   }, [routeSearch.compose, canCompose, effectiveInboxId])
 
-  async function toggleState(patch: { read?: boolean; starred?: boolean; archived?: boolean }) {
-    if (!selectedLocator) return
+  async function toggleState(patch: StatePatch, locator = selectedLocator, automatic = false) {
+    if (!locator || pendingStates[locator.messageId]) return
+    const { messageId } = locator
+    setPendingStates(prev => ({ ...prev, [messageId]: patch }))
     try {
-      await updateMessageState({ data: { ...selectedLocator, ...patch } })
-      invalidateMail()
-      notify(t('common.savedSuccessfully'), 'success')
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+      await updateMessageState({ data: { ...locator, ...patch } })
+      await refreshMessage(locator)
+    } catch {
+      // Opening a message must still work for a read-only inbox.
+      if (!automatic) notify(t('common.unexpectedError'), 'error')
+    } finally {
+      setPendingStates(prev => {
+        const next = { ...prev }
+        delete next[messageId]
+        return next
+      })
     }
   }
 
+  const [creatingLabel, setCreatingLabel] = useState(false)
+  const [pendingLabel, setPendingLabel] = useState<{ messageId: string; labelId: string; assigned: boolean } | null>(null)
   async function handleToggleLabel(labelId: string, assigned: boolean) {
-    if (!selectedLocator) return
+    if (!selectedLocator || pendingLabel || creatingLabel) return
+    setPendingLabel({ messageId: selectedLocator.messageId, labelId, assigned })
     try {
       await setMessageLabel({ data: { ...selectedLocator, labelId, assigned } })
-      invalidateMail()
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+      await refreshMessage(selectedLocator)
+    } catch {
+      notify(t('common.unexpectedError'), 'error')
+    } finally {
+      setPendingLabel(null)
     }
   }
 
   async function handleCreateLabel(explicitName?: string) {
     const trimmed = (explicitName ?? newLabelName).trim()
-    if (!selectedLocator || !trimmed) return
+    if (!selectedLocator || !trimmed || pendingLabel || creatingLabel) return
+    setCreatingLabel(true)
     const existing = (labelsQuery.data ?? []).find((lbl) => lbl.name.toLowerCase() === trimmed.toLowerCase())
     try {
       if (existing) {
@@ -522,9 +551,11 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
       setNewLabelName('')
       setLabelMenuOpen(false)
       setHighlightedLabelIdx(0)
-      invalidateMail()
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+      await refreshMessage(selectedLocator)
+    } catch {
+      notify(t('common.unexpectedError'), 'error')
+    } finally {
+      setCreatingLabel(false)
     }
   }
 
@@ -565,10 +596,30 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
   }
 
   const detail = detailQuery.data
+  useLayoutEffect(() => {
+    // In the single-pane layout the selected row disappears while the detail loads.
+    const list = listScrollRef.current
+    if (!list || list.getClientRects().length || !detail?.id) return
+    const active = document.activeElement
+    if (active === document.body || list.contains(active)) {
+      detailHeading.current?.focus({ preventScroll: true })
+    }
+  }, [detail?.id])
+
+  const pending = detail && pendingStates[detail.id]
+  const read = pending?.read ?? Boolean(detail?.readAt)
+  const starred = pending?.starred ?? Boolean(detail?.starred)
+  const archived = pending?.archived ?? Boolean(detail?.archivedAt)
+  const assignedLabels = useMemo(() => {
+    if (!detail || pendingLabel?.messageId !== detail.id) return detail?.labels ?? []
+    const label = labelsQuery.data?.find(item => item.id === pendingLabel.labelId)
+    const remaining = detail.labels.filter(item => item.id !== pendingLabel.labelId)
+    return label && pendingLabel.assigned ? [...remaining, label] : remaining
+  }, [detail, labelsQuery.data, pendingLabel])
 
   const labelSuggestions = useMemo(() => {
     const all = labelsQuery.data ?? []
-    const assignedIds = new Set((detail?.labels ?? []).map((l) => l.id))
+    const assignedIds = new Set(assignedLabels.map((l) => l.id))
     const query = newLabelName.trim().toLowerCase()
     const matches = all.filter((lbl) => !assignedIds.has(lbl.id) && (!query || lbl.name.toLowerCase().includes(query)))
     const hasExact = query.length > 0 && all.some((lbl) => lbl.name.toLowerCase() === query)
@@ -577,7 +628,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
       canCreate: query.length > 0 && !hasExact,
       trimmed: newLabelName.trim(),
     }
-  }, [labelsQuery.data, detail?.labels, newLabelName])
+  }, [labelsQuery.data, assignedLabels, newLabelName])
 
   const detailHeaderEntries = useMemo(() => {
     const rawHeaders = detail?.headers
@@ -591,7 +642,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
   return (
     <div
       className={cn(
-        'flex flex-col h-[calc(100vh-3.5rem)] bg-background p-2.5 sm:p-3.5 gap-3 animate-page-in',
+        'flex flex-col h-[calc(100vh-3.5rem)] bg-background p-2.5 sm:p-3.5 gap-3',
         draggingSplit && 'select-none cursor-col-resize',
       )}
       data-route="inbox"
@@ -707,11 +758,13 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                 key={tab}
                 type="button"
                 aria-pressed={active}
+                onMouseEnter={() => void prefetchFolder(tab)}
+                onFocus={() => void prefetchFolder(tab)}
                 onClick={() => handleViewChange(tab)}
                 className={cn(
                   'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
                   active
-                    ? 'bg-accent text-accent-foreground font-semibold'
+                    ? 'bg-accent text-accent-foreground'
                     : 'text-muted-foreground hover:bg-muted/80 hover:text-foreground',
                 )}
               >
@@ -735,7 +788,8 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
 
       {/* Main Content Area: Single Elevated Panel (Drafts/Scheduled) or Balanced Draggable Split Panes */}
       {isDraftView ? (
-        <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-border/80 bg-card card-elevated p-4 sm:p-6">
+        <div aria-busy={draftViewQuery.isLoading}
+          className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-border/80 bg-card card-elevated p-4 sm:p-6 transition-opacity aria-busy:opacity-60">
           {draftViewQuery.isLoading ? (
             <Skeleton className="h-18 w-full max-w-3xl rounded-xl" />
           ) : draftViewQuery.isError && !draftViewQuery.data ? (
@@ -758,16 +812,16 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                       {!effectiveInboxId && <p className="text-2xs text-muted-foreground truncate mt-0.5">{inboxMap.get(draft.inboxId)?.email}</p>}
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <Button variant="outline" size="sm" onClick={() => void handleOpenDraft(draft.inboxId, draft.id)}>
+                      <ActionButton id={`inbox-row-${draft.id}`} variant="outline" size="sm" onClick={() => handleOpenDraft(draft.inboxId, draft.id)}>
                         {t('common.edit')}
-                      </Button>
-                      <Button
+                      </ActionButton>
+                      <ActionButton
                         variant="ghost"
                         size="icon-sm"
                         onClick={async () => {
                           try {
                             await deleteDraft({ data: { inboxId: draft.inboxId, draftId: draft.id } })
-                            invalidateMail()
+                            void queryClient.invalidateQueries({ queryKey: ['drafts', organizationId] })
                           } catch {
                             notify(t('common.unexpectedError'), 'error')
                           }
@@ -775,7 +829,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                         aria-label={t('common.delete')}
                       >
                         <Trash2 className="size-3.5 text-destructive" />
-                      </Button>
+                      </ActionButton>
                     </div>
                   </div>
                 ))}
@@ -798,13 +852,16 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                       </p>
                       {!effectiveInboxId && <p className="text-2xs text-muted-foreground truncate mt-0.5">{inboxMap.get(item.inboxId)?.email}</p>}
                     </div>
-                    <Button
+                    <ActionButton
+                      id={`inbox-row-${item.id}`}
                       variant="outline"
                       size="sm"
                       onClick={async () => {
                         try {
                           await cancelScheduledMessage({ data: { inboxId: item.inboxId, scheduleId: item.id } })
-                          invalidateMail()
+                          void queryClient.invalidateQueries({ queryKey: ['scheduled', organizationId] })
+                          void queryClient.invalidateQueries({ queryKey: ['drafts', organizationId] })
+                          void queryClient.invalidateQueries({ queryKey: ['metrics', organizationId] })
                           notify(t('common.savedSuccessfully'), 'success')
                         } catch {
                           notify(t('common.unexpectedError'), 'error')
@@ -812,7 +869,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                       }}
                     >
                       {t('inbox.cancelSchedule')}
-                    </Button>
+                    </ActionButton>
                   </div>
                 )
               })}
@@ -829,13 +886,15 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
           {/* Left Elevated Pane: Virtualized Message List */}
           <div
             ref={listScrollRef}
+            aria-busy={messageListQuery.isLoading || listUpdating}
+            inert={listUpdating}
             className={cn(
-              'w-full lg:w-[var(--inbox-list-width)] lg:shrink-0 rounded-2xl border border-border/80 bg-card card-elevated overflow-y-auto',
+              'w-full lg:w-[var(--inbox-list-width)] lg:shrink-0 rounded-2xl border border-border/80 bg-card card-elevated overflow-y-auto transition-opacity aria-busy:opacity-60',
               selectedLocator ? 'hidden lg:block' : 'block',
             )}
           >
             <LoadPrevious query={messageListQuery} />
-            {messageListQuery.isLoading ? (
+            {messageListQuery.isLoading || (listUpdating && !rows.length) ? (
               <div className="p-3.5 space-y-2.5">
                 <Skeleton className="h-18 w-full rounded-xl" />
                 <Skeleton className="h-18 w-full rounded-xl" />
@@ -858,20 +917,23 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
               </div>
             ) : (
               <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: 'relative', width: '100%' }}>
-                {rowVirtualizer.getVirtualItems().map((vRow) => {
+                {virtualRows.map((vRow) => {
                   const row = rows[vRow.index]!
                   const active = selectedLocator?.messageId === row.id
                   const when = new Date(row.messageAt)
                   const inboxMeta = inboxMap.get(row.inboxId)
                   const outgoing = row.direction === 'outbound'
-                  const unread = !outgoing && !row.readAt
+                  const unread = !outgoing && !(pendingStates[row.id]?.read ?? row.readAt)
                   const address = outgoing ? row.recipientAddress ?? row.fromAddress : row.fromAddress
                   const name = outgoing && row.recipientAddress ? row.recipientName || address : row.fromName || address
                   return (
                     <button
                       key={row.id}
+                      id={`inbox-row-${row.id}`}
                       type="button"
-                      onClick={() => void selectRow(row)}
+                      onMouseEnter={() => prefetchMessage(row.inboxId, row.id)}
+                      onFocus={() => prefetchMessage(row.inboxId, row.id)}
+                      onClick={() => selectRow(row)}
                       style={{
                         position: 'absolute',
                         top: 0,
@@ -904,7 +966,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                           <span className={`text-xs truncate flex-1 ${unread ? 'font-medium text-foreground' : 'text-foreground/80'}`}>
                             {row.subject || t('inbox.noSubject')}
                           </span>
-                          {row.starred && <Star aria-hidden="true" className="size-3.5 fill-warning text-warning shrink-0" />}
+                          {(pendingStates[row.id]?.starred ?? row.starred) && <Star aria-hidden="true" className="size-3.5 fill-warning text-warning shrink-0" />}
                         </div>
                         <div className="flex items-center justify-between gap-2 mt-1">
                           <span className="text-2xs text-muted-foreground truncate">
@@ -977,6 +1039,10 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                   <p className="mt-1.5 text-xs text-muted-foreground leading-relaxed">{t('inbox.selectMessageHint')}</p>
                 </div>
               </div>
+            ) : detailQuery.isLoadingError ? (
+              <EmptyState icon={Mail} title={t('common.unexpectedError')} action={
+                <Button variant="outline" size="sm" onClick={() => void detailQuery.refetch()}>{t('common.retry')}</Button>
+              } />
             ) : detailQuery.isLoading || !detail ? (
               <div className="p-6 space-y-4">
                 <Skeleton className="h-7 w-2/3 rounded-lg" />
@@ -992,7 +1058,10 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                       variant="ghost"
                       size="icon-sm"
                       className="lg:hidden"
-                      onClick={() => setSelectedLocator(null)}
+                      onClick={() => {
+                        returnToRow.current = selectedLocator.messageId
+                        setSelectedLocator(null)
+                      }}
                       aria-label={t('common.back')}
                     >
                       <ArrowLeft className="size-4" />
@@ -1056,28 +1125,37 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                     <Button
                       variant="ghost"
                       size="icon-sm"
-                      onClick={() => toggleState({ read: !detail.readAt })}
-                      title={detail.readAt ? t('inbox.markUnread') : t('inbox.markRead')}
-                      aria-label={detail.readAt ? t('inbox.markUnread') : t('inbox.markRead')}
+                      disabled={viewer}
+                      aria-disabled={Boolean(pending) || viewer}
+                      aria-busy={Boolean(pending)}
+                      onClick={() => toggleState({ read: !read })}
+                      title={read ? t('inbox.markUnread') : t('inbox.markRead')}
+                      aria-label={read ? t('inbox.markUnread') : t('inbox.markRead')}
                     >
-                      {detail.readAt ? <Mail className="size-4" /> : <MailOpen className="size-4" />}
+                      {read ? <Mail className="size-4" /> : <MailOpen className="size-4" />}
                     </Button>
                     <Button
                       variant="ghost"
                       size="icon-sm"
-                      onClick={() => toggleState({ starred: !detail.starred })}
-                      title={detail.starred ? t('inbox.unstar') : t('inbox.star')}
-                      aria-label={detail.starred ? t('inbox.unstar') : t('inbox.star')}
-                      aria-pressed={Boolean(detail.starred)}
+                      disabled={viewer}
+                      aria-disabled={Boolean(pending) || viewer}
+                      aria-busy={Boolean(pending)}
+                      onClick={() => toggleState({ starred: !starred })}
+                      title={starred ? t('inbox.unstar') : t('inbox.star')}
+                      aria-label={starred ? t('inbox.unstar') : t('inbox.star')}
+                      aria-pressed={Boolean(starred)}
                     >
-                      <Star className={`size-4 ${detail.starred ? 'fill-warning text-warning' : ''}`} />
+                      <Star className={`size-4 ${starred ? 'fill-warning text-warning' : ''}`} />
                     </Button>
                     <Button
                       variant="ghost"
                       size="icon-sm"
-                      onClick={() => toggleState({ archived: !detail.archivedAt })}
-                      title={detail.archivedAt ? t('inbox.unarchive') : t('inbox.archive')}
-                      aria-label={detail.archivedAt ? t('inbox.unarchive') : t('inbox.archive')}
+                      disabled={viewer}
+                      aria-disabled={Boolean(pending) || viewer}
+                      aria-busy={Boolean(pending)}
+                      onClick={() => toggleState({ archived: !archived })}
+                      title={archived ? t('inbox.unarchive') : t('inbox.archive')}
+                      aria-label={archived ? t('inbox.unarchive') : t('inbox.archive')}
                     >
                       <Archive className="size-4" />
                     </Button>
@@ -1097,13 +1175,13 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                 </div>
 
                 {/* Message Body + Thread */}
-                <div className="flex-1 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6 space-y-5">
+                <div key={detail.id} className="flex-1 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6 space-y-5">
                   <div className="space-y-4">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="flex items-start gap-3 min-w-0">
                         <EmailAvatar email={detail.fromAddress} text={detail.fromName || detail.fromAddress} size="md" />
                         <div className="min-w-0">
-                          <h2 className="text-lg font-bold leading-snug">
+                          <h2 ref={detailHeading} tabIndex={-1} className="text-lg font-bold leading-snug">
                             {detail.subject || t('inbox.noSubject')}
                           </h2>
                           <p className="text-xs text-muted-foreground mt-0.5">
@@ -1138,7 +1216,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
 
                     {/* Assigned Labels + Autocomplete Input */}
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                      {detail.labels.map((lbl) => (
+                      {assignedLabels.map((lbl) => (
                         <span
                           key={lbl.id}
                           className="inline-flex items-center gap-1 rounded-full bg-accent pl-2.5 pr-1.5 py-0.5 text-2xs font-medium text-accent-foreground"
@@ -1147,6 +1225,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                           <span>{lbl.name}</span>
                           <button
                             type="button"
+                            disabled={Boolean(pendingLabel) || creatingLabel}
                             onClick={() => void handleToggleLabel(lbl.id, false)}
                             aria-label={`${t('inbox.removeLabel')} ${lbl.name}`}
                             className="inline-flex size-3.5 items-center justify-center rounded-full hover:bg-foreground/10 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
@@ -1159,6 +1238,8 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                       <div className="relative">
                         <Input
                           value={newLabelName}
+                          aria-busy={creatingLabel || Boolean(pendingLabel)}
+                          readOnly={creatingLabel || Boolean(pendingLabel)}
                           role="combobox"
                           aria-expanded={labelMenuOpen}
                           aria-autocomplete="list"
@@ -1178,6 +1259,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                             setHighlightedLabelIdx(0)
                           }}
                           onKeyDown={(e) => {
+                            if (creatingLabel || pendingLabel) return
                             const totalOptions = labelSuggestions.items.length + (labelSuggestions.canCreate ? 1 : 0)
                             if (e.key === 'ArrowDown') {
                               e.preventDefault()
@@ -1214,6 +1296,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                                 key={lbl.id}
                                 type="button"
                                 role="option"
+                                disabled={creatingLabel || Boolean(pendingLabel)}
                                 aria-selected={idx === highlightedLabelIdx}
                                 onMouseDown={(e) => {
                                   e.preventDefault()
@@ -1235,6 +1318,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                               <button
                                 type="button"
                                 role="option"
+                                disabled={creatingLabel || Boolean(pendingLabel)}
                                 aria-selected={highlightedLabelIdx === labelSuggestions.items.length}
                                 onMouseDown={(e) => {
                                   e.preventDefault()
@@ -1248,7 +1332,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                                     : 'text-primary hover:bg-muted',
                                 )}
                               >
-                                <Plus className="size-3 shrink-0" />
+                                {creatingLabel ? <Loader2 className="size-3 animate-spin" /> : <Plus className="size-3 shrink-0" />}
                                 <span className="truncate">
                                   {t('inbox.createLabelNamed', { name: labelSuggestions.trimmed })}
                                 </span>
@@ -1340,7 +1424,9 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                           <button
                             key={item.id}
                             type="button"
-                            onClick={() => setSelectedLocator({ inboxId: item.inboxId, messageId: item.id })}
+                            onMouseEnter={() => prefetchMessage(item.inboxId, item.id)}
+                            onFocus={() => prefetchMessage(item.inboxId, item.id)}
+                            onClick={() => selectRow(item)}
                             aria-current={item.id === detail.id ? 'true' : undefined}
                             className={cn(
                               'w-full flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
@@ -1375,7 +1461,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
           setComposeOpen(next)
           if (!next && routeSearch.compose) {
             void navigate({
-              to: '/inbox',
+              to: '/inbox', resetScroll: false,
               search: (prev) => ({ ...prev, compose: undefined }),
               replace: true,
             })
@@ -1383,7 +1469,18 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
         }}
         mode={composeMode}
         inboxes={inboxes}
-        onSuccess={invalidateMail}
+        onSuccess={(action, inboxId) => {
+          void queryClient.invalidateQueries({ queryKey: ['drafts', organizationId] })
+          if (action === 'draft') return
+          void queryClient.invalidateQueries({ queryKey: ['metrics', organizationId] })
+          if (action === 'schedule') void queryClient.invalidateQueries({ queryKey: ['scheduled', organizationId] })
+          if (action === 'send') {
+            void refreshLists(inboxId)
+            if (detail?.threadId && composeMode.kind === 'reply') {
+              void queryClient.invalidateQueries({ queryKey: ['thread', inboxId, detail.threadId] })
+            }
+          }
+        }}
       />
 
       {/* Message Details & Raw Source Modal */}

@@ -58,7 +58,8 @@ export function ProviderCreateForm({
   const id = useId()
   const [name, setName] = useState<string>(() => t(`providers.drivers.${driver}`))
   const [fields, setFields] = useState<Record<string, string>>({})
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<'test' | 'save' | null>(null)
+  const busy = pending !== null
   const [testResult, setTestResult] = useState<TestResult | null>(null)
   function cleanFields() {
     const values: Record<string, string> = {}
@@ -72,7 +73,7 @@ export function ProviderCreateForm({
   }
 
   async function test() {
-    setBusy(true)
+    setPending('test')
     setTestResult(null)
     try {
       const result = await testProviderConnection({
@@ -82,14 +83,14 @@ export function ProviderCreateForm({
     } catch {
       setTestResult({ status: 'failed', failed: [] })
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!name.trim() || busy) return
-    setBusy(true)
+    setPending('save')
     try {
       const provider = await createProviderConnection({
         data: { organizationId, connection: { driver, name: name.trim(), fields: cleanFields() } },
@@ -99,7 +100,7 @@ export function ProviderCreateForm({
     } catch (error) {
       notify(error instanceof Error ? error.message : t('common.unexpectedError'), 'error')
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 
@@ -139,7 +140,7 @@ export function ProviderCreateForm({
       </DialogBody>
       <DialogFooter className="border-t border-border/70 bg-muted/35 px-6 py-3.5">
         <div className="flex flex-wrap items-center justify-between w-full gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={() => void test()} disabled={busy}>
+          <Button type="button" variant="outline" size="sm" onClick={() => void test()} loading={pending === 'test'} disabled={busy}>
             <Sparkles className="size-3.5 text-primary" />
             <span>{t('providers.testConnection')}</span>
           </Button>
@@ -147,8 +148,8 @@ export function ProviderCreateForm({
             <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={busy}>
               {t('common.cancel')}
             </Button>
-            <Button type="submit" size="sm" disabled={busy}>
-              {busy ? t('common.saving') : t('common.save')}
+            <Button type="submit" size="sm" loading={pending === 'save'} disabled={busy}>
+              {t('common.save')}
             </Button>
           </div>
         </div>

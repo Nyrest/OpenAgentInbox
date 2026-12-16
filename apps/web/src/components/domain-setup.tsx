@@ -31,6 +31,7 @@ import {
 } from '@/components/provider-setup'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { CardContent, CardFooter } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -80,8 +81,8 @@ function useDriverName() {
 
 /** Continues setup for a domain already in the workspace. */
 export function DomainSetupDialog({
-  open, onOpenChange, domainId, onChanged,
-}: { open: boolean; onOpenChange: (open: boolean) => void; domainId: string; onChanged: () => void }) {
+  open, onOpenChange, domainId, domainName, onChanged,
+}: { open: boolean; onOpenChange: (open: boolean) => void; domainId: string; domainName?: string; onChanged: () => void }) {
   const { t } = useTranslation()
   const { organizationId } = useWorkspace()
   const navigate = useNavigate()
@@ -114,7 +115,7 @@ export function DomainSetupDialog({
   const labels: string[] = [t('domains.steps.domain'), t('metrics.filterProvider'), t('domains.steps.records')]
   const needsTest = view && awaitingTest(view)
   if (needsTest || step === 3) labels.push(t('onboarding.steps.test'))
-  const title = view?.domain.name ?? t('common.loading')
+  const title = view?.domain.name ?? domainName ?? t('domains.title')
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -136,9 +137,8 @@ export function DomainSetupDialog({
                 <AlertDescription>{errorText(check.error, t('common.unexpectedError'))}</AlertDescription>
               </Alert>
             ) : (
-              <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" />
-                <span>{t('domains.records.checking')}</span>
+              <div role="status" aria-label={t('domains.records.checking')}>
+                <Skeleton className="h-48 w-full rounded-xl" />
               </div>
             )}
           </DialogBody>
@@ -243,8 +243,7 @@ function ServicesStep({
       </DialogBody>
       <DialogFooter className="border-t border-border/70 bg-muted/30 px-6 py-3.5">
         <Button size="sm" onClick={() => providerId !== undefined && save.mutate(providerId)}
-          disabled={save.isPending || (!selected && !(providerId === null && linked))}>
-          {save.isPending && <Loader2 className="size-3.5 animate-spin" />}
+          loading={save.isPending} disabled={(!selected && !(providerId === null && linked))}>
           <span>{t('common.continue')}</span>
         </Button>
       </DialogFooter>
@@ -679,10 +678,9 @@ function Automation({ organizationId, view, onView }: {
           <Button variant="ghost" size="sm" onClick={() => setReview(null)}>{t('common.cancel')}</Button>
           <Button
             size="sm"
-            disabled={!confirmed || run.isPending}
+            loading={run.isPending} disabled={!confirmed}
             onClick={() => run.mutate({ confirmationToken: review.confirmationToken, expiresAt: review.expiresAt })}
           >
-            {run.isPending && <Loader2 className="size-3.5 animate-spin" />}
             <span>{t('domains.review.apply')}</span>
           </Button>
         </div>

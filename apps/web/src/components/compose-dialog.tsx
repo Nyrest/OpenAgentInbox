@@ -1,5 +1,5 @@
 import { useForm } from '@tanstack/react-form'
-import { CalendarClock, Clock, Code2, FileText, Forward, Paperclip, Reply, Save, Send, Trash2 } from 'lucide-react'
+import { CalendarClock, Clock, Code2, FileText, Forward, Loader2, Paperclip, Reply, Save, Send, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { TintedIcon } from '@/components/brand-icons'
@@ -19,6 +19,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/components/ui/toast'
+import { useWorkspace } from '@/lib/workspace'
 import { createDraft, scheduleDraft, updateDraft } from '@/server/drafts.functions'
 import {
   deleteDraftAttachment,
@@ -91,17 +92,19 @@ export function ComposeDialog({
   onOpenChange: (open: boolean) => void
   mode: ComposeMode
   inboxes: InboxOption[]
-  onSuccess: () => void
+  onSuccess: (action: 'send' | 'draft' | 'schedule', inboxId: string) => void
 }) {
   const { t } = useTranslation()
   const { notify } = useToast()
+  const { mobileMenuButton } = useWorkspace()
   const [bodyTab, setBodyTab] = useState<'plain' | 'html'>('plain')
   const [showCcBcc, setShowCcBcc] = useState(false)
   const [showSchedule, setShowSchedule] = useState(false)
   const [scheduledAt, setScheduledAt] = useState('')
   const [draftState, setDraftState] = useState<{ id: string; revision: number } | null>(null)
   const [attachments, setAttachments] = useState<DraftAttachment[]>([])
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<string | null>(null)
+  const busy = pending !== null
   const sendKeys = useRef(new Map<string, string>())
   const scheduleAttempt = useRef<{
     fingerprint: string
@@ -177,7 +180,7 @@ export function ComposeDialog({
 
   async function handleSendNow(values: typeof form.state.values) {
     if (busy) return
-    setBusy(true)
+    setPending('send')
     try {
       const common = {
         subject: values.subject || undefined,
@@ -218,31 +221,31 @@ export function ComposeDialog({
         })
       }
       notify(t('inbox.sentToast'), 'success')
-      onSuccess()
+      onSuccess('send', form.state.values.inboxId)
       onOpenChange(false)
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 
   async function handleSaveDraft() {
-    setBusy(true)
+    setPending('draft')
     try {
       await ensureDraft(form.state.values)
       notify(t('inbox.draftSavedToast'), 'success')
-      onSuccess()
+      onSuccess('draft', form.state.values.inboxId)
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 
   async function handleSchedule() {
     if (!scheduledAt || busy) return
-    setBusy(true)
+    setPending('schedule')
     try {
       const values = form.state.values
       const dueAt = new Date(scheduledAt).toISOString()
@@ -262,18 +265,18 @@ export function ComposeDialog({
       }
       await scheduleDraft({ data: scheduleAttempt.current.data })
       notify(t('inbox.scheduledToast'), 'success')
-      onSuccess()
+      onSuccess('schedule', form.state.values.inboxId)
       onOpenChange(false)
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 
   async function handleAttachFile(file: File | undefined) {
     if (!file || busy) return
-    setBusy(true)
+    setPending('upload')
     try {
       const saved = await ensureDraft(form.state.values)
       const data = new FormData()
@@ -287,13 +290,13 @@ export function ComposeDialog({
     } catch (err) {
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 
   async function handleRemoveAttachment(attachmentId: string) {
     if (busy) return
-    setBusy(true)
+    setPending(attachmentId)
     try {
       const removed = await deleteDraftAttachment({ data: { inboxId: form.state.values.inboxId, attachmentId } })
       if (draftState && typeof removed.revision === 'number') {
@@ -303,7 +306,7 @@ export function ComposeDialog({
     } catch {
       notify(t('common.unexpectedError'), 'error')
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 
@@ -317,7 +320,7 @@ export function ComposeDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent padded={false} className="max-w-2xl">
+      <DialogContent padded={false} className="max-w-2xl" fallbackFocusRef={mobileMenuButton}>
         <DialogHeader
           className="border-b px-6 py-4"
           icon={<TintedIcon icon={headerIcon} tone="primary" />}
@@ -386,7 +389,7 @@ export function ComposeDialog({
                 </form.Field>
 
                 {showCcBcc && (
-                  <div className="grid gap-3 sm:grid-cols-2 animate-page-in">
+                  <div className="grid gap-3 sm:grid-cols-2">
                     <form.Field name="cc">
                       {(field) => (
                         <div className="space-y-1.5">
@@ -479,7 +482,7 @@ export function ComposeDialog({
                   <span>{t('inbox.attachments')}</span>
                 </span>
                 <label className="inline-flex items-center gap-1.5 rounded-md border border-input bg-card px-2.5 py-1 text-xs font-medium text-foreground shadow-xs hover:bg-muted cursor-pointer transition-colors focus-within:ring-2 focus-within:ring-ring">
-                  <Paperclip className="size-3" />
+                  {pending === 'upload' ? <Loader2 className="size-3 animate-spin" /> : <Paperclip className="size-3" />}
                   <span>{t('inbox.uploadAttachment')}</span>
                   <input
                     type="file"
@@ -507,7 +510,7 @@ export function ComposeDialog({
                         className="text-muted-foreground hover:text-destructive cursor-pointer"
                         aria-label={t('common.remove')}
                       >
-                        <Trash2 className="size-3" />
+                        {pending === att.id ? <Loader2 className="size-3 animate-spin" /> : <Trash2 className="size-3" />}
                       </button>
                     </div>
                   ))}
@@ -517,7 +520,7 @@ export function ComposeDialog({
 
             {/* Schedule Send Drawer */}
             {showSchedule && (
-              <div className="rounded-lg border border-primary/30 bg-accent/50 p-3.5 space-y-2.5 animate-page-in">
+              <div className="rounded-lg border border-primary/30 bg-accent/50 p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Label htmlFor="schedule-time" className="inline-flex items-center gap-1.5 text-accent-foreground">
                     <CalendarClock className="size-3.5" />
@@ -555,7 +558,7 @@ export function ComposeDialog({
                     onChange={(e) => setScheduledAt(e.target.value)}
                     className="flex-1"
                   />
-                  <Button size="sm" onClick={handleSchedule} disabled={busy || !scheduledAt}>
+                  <Button size="sm" onClick={handleSchedule} loading={pending === 'schedule'} disabled={busy || !scheduledAt}>
                     <Clock className="size-3.5" />
                     <span>{t('inbox.scheduleSend')}</span>
                   </Button>
@@ -569,7 +572,7 @@ export function ComposeDialog({
               <div className="flex items-center gap-1.5">
                 {mode.kind !== 'reply' && mode.kind !== 'forward' && (
                   <>
-                    <Button variant="outline" size="sm" onClick={handleSaveDraft} disabled={busy}>
+                    <Button variant="outline" size="sm" onClick={handleSaveDraft} loading={pending === 'draft'} disabled={busy}>
                       <Save className="size-3.5" />
                       <span>{t('inbox.saveDraft')}</span>
                     </Button>
@@ -590,9 +593,9 @@ export function ComposeDialog({
                 <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
                   {t('common.cancel')}
                 </Button>
-                <Button type="submit" size="sm" disabled={busy}>
+                <Button type="submit" size="sm" loading={pending === 'send'} disabled={busy}>
                   <Send className="size-3.5" />
-                  <span>{busy ? t('inbox.sending') : t('inbox.sendNow')}</span>
+                  <span>{t('inbox.sendNow')}</span>
                 </Button>
               </div>
             </div>

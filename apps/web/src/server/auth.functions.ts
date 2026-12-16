@@ -6,7 +6,8 @@ import { getRequest, setResponseHeader } from '@tanstack/react-start/server'
 import { isAPIError } from 'better-auth/api'
 import { z } from 'zod'
 import { createOrganizationApiKeySchema, issueOrganizationApiKey } from '../lib/api-keys.server'
-import { issuePasswordResetLink, listInstanceAccounts } from '../lib/auth'
+import { hasPasswordCredential, issuePasswordResetLink, listInstanceAccounts } from '../lib/auth'
+import { PASSWORD_LIMITS } from '../lib/auth-constants'
 import { getWebRuntime } from '../lib/runtime.server'
 import { requireWebSession } from './session.server'
 
@@ -60,10 +61,13 @@ export const listInstanceUsers = createServerFn().handler(async () => {
   return listInstanceAccounts(services, services.actor)
 })
 
-export const listAccountPasskeys = createServerFn().handler(async () => {
-  const { auth, request } = await requireWebSession()
-  const passkeys = await auth.api.listPasskeys({ headers: request.headers })
-  return passkeys.map(({ id, name, createdAt }) => ({ id, name, createdAt }))
+export const getAccountSecurity = createServerFn().handler(async () => {
+  const { auth, request, db, actor } = await requireWebSession()
+  const [passkeys, hasPassword] = await Promise.all([
+    auth.api.listPasskeys({ headers: request.headers }),
+    actor.userId ? hasPasswordCredential(db, actor.userId) : false,
+  ])
+  return { hasPassword, passkeys: passkeys.map(({ id, name, createdAt }) => ({ id, name, createdAt })) }
 })
 
 export const createPasswordResetLink = createServerFn({ method: 'POST' })
@@ -74,7 +78,7 @@ export const createPasswordResetLink = createServerFn({ method: 'POST' })
   })
 
 export const redeemPasswordResetLink = createServerFn({ method: 'POST' })
-  .validator(z.strictObject({ token: z.string().min(1).max(128), newPassword: z.string().min(12).max(128) }))
+  .validator(z.strictObject({ token: z.string().min(1).max(128), newPassword: z.string().min(PASSWORD_LIMITS.minPasswordLength).max(PASSWORD_LIMITS.maxPasswordLength) }))
   .handler(async ({ data }) => {
     setResponseHeader('Cache-Control', 'private, no-store')
     const { auth } = await getWebRuntime()

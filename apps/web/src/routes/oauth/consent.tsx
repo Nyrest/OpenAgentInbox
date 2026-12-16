@@ -24,14 +24,15 @@ function OAuthConsentPage() {
   const [details, setDetails] = useState<ConsentDetails | null>(null)
   const [selectedScopes, setSelectedScopes] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [decision, setDecision] = useState<boolean | null>(null)
+  const submitting = decision !== null
+  const [error, setError] = useState<'auth.oauthInvalidRequest' | 'auth.oauthSelectOneScope' | 'common.unexpectedError' | null>(null)
 
   useEffect(() => {
     const query = window.location.search.replace(/^\?/, '')
     setOauthQuery(query)
     if (!query) {
-      setError(t('auth.oauthInvalidRequest'))
+      setError('auth.oauthInvalidRequest')
       setLoading(false)
       return
     }
@@ -41,10 +42,10 @@ function OAuthConsentPage() {
         setSelectedScopes(res.scopes)
       })
       .catch(() => {
-        setError(t('auth.oauthInvalidRequest'))
+        setError('auth.oauthInvalidRequest')
       })
       .finally(() => setLoading(false))
-  }, [t])
+  }, [])
 
   function toggleScope(scope: string) {
     setSelectedScopes((prev) =>
@@ -54,11 +55,11 @@ function OAuthConsentPage() {
 
   async function submitDecision(accept: boolean) {
     if (accept && selectedScopes.length === 0) {
-      setError(t('auth.oauthSelectOneScope'))
+      setError('auth.oauthSelectOneScope')
       return
     }
     setError(null)
-    setSubmitting(true)
+    setDecision(accept)
     try {
       const res = await decideOAuthConsent({
         data: {
@@ -71,9 +72,9 @@ function OAuthConsentPage() {
         window.location.assign(res.url)
       }
     } catch {
-      setError(t('common.unexpectedError'))
+      setError('common.unexpectedError')
     } finally {
-      setSubmitting(false)
+      setDecision(null)
     }
   }
 
@@ -120,7 +121,7 @@ function OAuthConsentPage() {
             {error && (
               <Alert variant="destructive">
                 <AlertCircle className="size-4" />
-                <AlertDescription>{error}</AlertDescription>
+                <AlertDescription>{t(error)}</AlertDescription>
               </Alert>
             )}
 
@@ -152,6 +153,7 @@ function OAuthConsentPage() {
                           }`}
                         >
                           <Checkbox
+                            disabled={submitting}
                             checked={checked}
                             onCheckedChange={() => toggleScope(scope)}
                             className="mt-0.5"
@@ -173,10 +175,10 @@ function OAuthConsentPage() {
 
           {details && (
             <CardFooter className="justify-end gap-2 border-t pt-4">
-              <Button variant="outline" onClick={() => submitDecision(false)} disabled={submitting}>
+              <Button variant="outline" onClick={() => submitDecision(false)} loading={decision === false} disabled={submitting}>
                 {t('auth.oauthDeny')}
               </Button>
-              <Button onClick={() => submitDecision(true)} disabled={submitting}>
+              <Button onClick={() => submitDecision(true)} loading={decision === true} disabled={submitting}>
                 <ShieldCheck className="size-4" />
                 <span>{t('auth.oauthApprove')}</span>
               </Button>

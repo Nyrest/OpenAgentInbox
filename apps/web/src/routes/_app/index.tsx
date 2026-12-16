@@ -1,5 +1,5 @@
 import { formatDate, formatNumber, formatTime } from '@openagentinbox/i18n'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, useHydrated } from '@tanstack/react-router'
 import {
   AlertTriangle,
@@ -37,6 +37,7 @@ import { useWorkspace } from '@/lib/workspace'
 import { InboxEmptyState } from '@/components/inbox-empty-state'
 import { MetricsPending } from '@/components/page-pending'
 import { activeMcpSubscriptionOptions, apiKeysOptions, grantsOptions } from '@/lib/queries/developer'
+import { labelsOptions, messageOptions, messagesOptions } from '@/lib/queries/inbox'
 import { verifiedDomainsOptions, inboxesOptions, providersOptions } from '@/lib/queries/mail'
 import { overviewOptions, recentMessagesOptions, workerOptions } from '@/lib/queries/overview'
 import { canManage, currentWorkspace, isAdmin } from '@/lib/queries/session'
@@ -65,7 +66,8 @@ export const Route = createFileRoute('/_app/')({
 
 function DashboardPage() {
   const { t } = useTranslation()
-  const { locale, timezone } = usePreferences()
+  const { locale, timezone, loadRemoteImages } = usePreferences()
+  const queryClient = useQueryClient()
   const { organizationId, activeOrganization, isPlatformAdmin, openCreateWorkspace } = useWorkspace()
   const manager = canManage(activeOrganization)
   // Secondary requests can finish between SSR and hydration. Keep their
@@ -104,7 +106,7 @@ function DashboardPage() {
   const canCreateInbox = verifiedDomains.length > 0
 
   return (
-    <div className="workspace-page animate-page-in" data-route="dashboard">
+    <div className="workspace-page" data-route="dashboard">
       <PageHeader
         icon={LayoutDashboard}
         title={t('nav.dashboard')}
@@ -314,12 +316,14 @@ function DashboardPage() {
             </Button>
           </CardHeader>
           <CardContent>
-            {!hydrated || messagesQuery.isLoading ? (
+            {!hydrated || messagesQuery.isLoading || inboxesQuery.isLoading ? (
               <div className="space-y-2.5">
                 <Skeleton className="h-14 w-full rounded-lg" />
                 <Skeleton className="h-14 w-full rounded-lg" />
                 <Skeleton className="h-14 w-full rounded-lg" />
               </div>
+            ) : messagesQuery.isLoadingError || inboxesQuery.isLoadingError ? (
+              <p role="alert">{t('common.unexpectedError')}</p>
             ) : !inboxes.length ? (
               <InboxEmptyState />
             ) : (messagesQuery.data?.items.length ?? 0) === 0 ? (
@@ -332,9 +336,17 @@ function DashboardPage() {
               <div className="space-y-1.5">
                 {messagesQuery.data!.items.map((msg) => {
                   const when = new Date(msg.messageAt)
+                  function prefetchMessage() {
+                    if (!organizationId) return
+                    void queryClient.prefetchInfiniteQuery(messagesOptions({ organizationId, inboxId: msg.inboxId, folder: 'inbox' }))
+                    void queryClient.prefetchQuery(messageOptions(msg.inboxId, msg.id, loadRemoteImages))
+                    void queryClient.prefetchQuery(labelsOptions(msg.inboxId))
+                  }
                   return (
                     <Link
                       key={msg.id}
+                      onMouseEnter={prefetchMessage}
+                      onFocus={prefetchMessage}
                       to="/inbox"
                       search={{ inboxId: msg.inboxId, messageId: msg.id }}
                       className="flex items-center gap-3 rounded-xl px-3 py-2.5 transition-colors hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -389,6 +401,8 @@ function DashboardPage() {
                   <Skeleton className="h-12 w-full rounded-lg" />
                   <Skeleton className="h-12 w-full rounded-lg" />
                 </div>
+              ) : providersQuery.isLoadingError ? (
+                <p role="alert">{t('common.unexpectedError')}</p>
               ) : providers.length === 0 ? (
                 <EmptyState
                   icon={Plug}

@@ -1,11 +1,11 @@
 import { queryOptions } from '@tanstack/react-query'
-import { listAccountPasskeys, listInstanceUsers } from '@/server/auth.functions'
+import { getAccountSecurity, listInstanceUsers } from '@/server/auth.functions'
 import { listOrganizationInvitations, listOrganizationMembers } from '@/server/org.functions'
 import { getSearchIndexStatus, listAIProviders } from '@/server/search.functions'
 
-export const passkeysOptions = queryOptions({
-  queryKey: ['user-passkeys'],
-  queryFn: () => listAccountPasskeys(),
+export const securityOptions = queryOptions({
+  queryKey: ['account-security'],
+  queryFn: () => getAccountSecurity(),
 })
 
 export const usersOptions = queryOptions({

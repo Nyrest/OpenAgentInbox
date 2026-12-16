@@ -7,7 +7,7 @@ import { apikey, createDbClient, domains, inboxes, invitation, oauthAccessToken,
 import { ForbiddenError, NotFoundError, UnauthorizedError, type ActorContext } from '@openagentinbox/shared'
 import { eq } from 'drizzle-orm'
 import { createOrganizationApiKeySchema, issueOrganizationApiKey } from './api-keys.server'
-import { createAuth, issuePasswordResetLink, type Auth } from './auth'
+import { createAuth, hasPasswordCredential, issuePasswordResetLink, type Auth } from './auth'
 import { API_KEY_CONFIG_ID, API_KEY_PERMISSIONS_NAMESPACE } from './auth-constants'
 import { createCredentialVerifier } from './credentials.server'
 import { revokeAccountOAuthGrant } from './oauth-grants.server'
@@ -78,6 +78,34 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
       name: 'Bypass', email: 'bypass@example.test', password,
     }, identity.headers)).status).toBe(404)
 
+  })
+
+  test('change-password checks the current password and rotates only when revocation is requested', async () => {
+    const { headers, userId } = await createIdentity('password-change')
+    const email = 'password-change@example.test'
+    expect(await hasPasswordCredential(connection.db, userId)).toBe(true)
+    await connection.db.insert(user).values({ id: 'passwordless', name: 'Passwordless', email: 'passwordless@example.test' })
+    expect(await hasPasswordCredential(connection.db, 'passwordless')).toBe(false)
+    const other = await authPost(auth, 'sign-in/email', { email, password })
+    const cookies = (response: Response) => new Headers({
+      cookie: response.headers.getSetCookie().map(value => value.split(';', 1)[0]).join('; '),
+    })
+    const otherHeaders = cookies(other)
+    const newPassword = 'fresh-password-for-this-account'
+    const change = (currentPassword: string, next: string, revokeOtherSessions: boolean) =>
+      authPost(auth, 'change-password', { currentPassword, newPassword: next, revokeOtherSessions }, headers)
+    const wrong = await change('incorrect-password', newPassword, true)
+    expect(wrong.status).toBe(400)
+    expect(await wrong.json()).toMatchObject({ code: 'INVALID_PASSWORD' })
+    expect((await change(password, newPassword, false)).status).toBe(200)
+    expect((await auth.api.getSession({ headers: otherHeaders }))?.user.id).toBe(userId)
+    const finalPassword = 'updated-again-with-revocation'
+    const changed = await change(newPassword, finalPassword, true)
+    expect(changed.status).toBe(200)
+    expect((await auth.api.getSession({ headers: cookies(changed) }))?.user.id).toBe(userId)
+    expect(await auth.api.getSession({ headers: otherHeaders })).toBeNull()
+    expect((await authPost(auth, 'sign-in/email', { email, password: newPassword })).status).toBe(401)
+    expect((await authPost(auth, 'sign-in/email', { email, password: finalPassword })).status).toBe(200)
   })
 
   test('only a platform admin can issue a one-hour, single-use password reset link', async () => {

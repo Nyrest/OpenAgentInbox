@@ -212,8 +212,7 @@ export function PublicAddressSetting({ required = false }: { required?: boolean 
           placeholder={t('providerSetup.publicAddress.placeholder')}
           inputMode="url"
         />
-        <Button type="submit" variant="outline" disabled={save.isPending || draft === current || (required && !draft.trim())}>
-          {save.isPending ? <Loader2 className="size-3.5 animate-spin" /> : null}
+        <Button type="submit" variant="outline" loading={save.isPending} disabled={draft === current || (required && !draft.trim())}>
           <span>{t('providerSetup.publicAddress.save')}</span>
         </Button>
       </div>
@@ -360,8 +359,7 @@ export function AccountSetupDialog({ provider, onClose, onFinished }: {
               )}
               {run.isError && <p role="alert">{errorText(run.error, t('common.unexpectedError'))}</p>}
               {result?.status !== 'completed' && (
-                <Button size="sm" disabled={run.isPending || (driver === 'ses' && (!inspected || (!sending && !(canReceive && receiving))))} onClick={() => run.mutate()}>
-                  {run.isPending && <Loader2 className="size-3.5 animate-spin" />}
+                <Button size="sm" loading={run.isPending} disabled={(driver === 'ses' && (!inspected || (!sending && !(canReceive && receiving))))} onClick={() => run.mutate()}>
                   {t(result ? 'providerSetup.retry' : driver === 'ses' ? 'providerSetup.ses.start' : 'providerSetup.cloudflare.start')}
                 </Button>
               )}

@@ -81,6 +81,7 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
   const [apiKey, setApiKey] = useState('')
   const [busy, setBusy] = useState<'save' | 'test' | 'remove' | null>(null)
   const [models, setModels] = useState<DiscoveredModel[]>([])
+  const [discoveryRequested, setDiscoveryRequested] = useState(false)
   const [discovering, setDiscovering] = useState(false)
 
   const preset = AI_PROVIDER_PRESETS[provider]
@@ -94,6 +95,7 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
   const hasStoredKey = Boolean(config?.hasApiKey) && matchesSaved
 
   function selectProvider(next: AIProviderId) {
+    setDiscoveryRequested(true)
     setProvider(next)
     setModels([])
     setApiKey('')
@@ -117,7 +119,7 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
 
   const discoveryAuth = preset.discoveryAuth
   const discoveryKey = discoveryAuth === 'none' ? '' : apiKey.trim()
-  const canDiscover =
+  const canDiscover = discoveryRequested &&
     (!baseUrlEditable || isHttpUrl(effectiveBaseUrl)) &&
     (discoveryAuth !== 'required' || Boolean(discoveryKey) || hasStoredKey)
 
@@ -330,6 +332,7 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
               </Label>
               <Input
                 id={ids.model}
+                onFocus={() => setDiscoveryRequested(true)}
                 list={models.length > 0 ? ids.models : undefined}
                 autoComplete="off"
                 spellCheck={false}
@@ -383,13 +386,13 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
           </div>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={(event) => {
+            <Button type="button" variant="outline" size="sm" loading={busy === 'test'} disabled={busy !== null} onClick={(event) => {
               if (event.currentTarget.form?.reportValidity()) void handleTest()
             }}>
-              {busy === 'test' ? t('providers.testing') : t('settings.testModel')}
+              {t('settings.testModel')}
             </Button>
-            <Button type="submit" size="sm" disabled={busy !== null}>
-              {busy === 'save' ? t('common.saving') : t('settings.saveModel')}
+            <Button type="submit" size="sm" loading={busy === 'save'} disabled={busy !== null}>
+              {t('settings.saveModel')}
             </Button>
             {config && (
               <Button
@@ -398,6 +401,7 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
                 size="sm"
                 className="text-destructive hover:text-destructive hover:bg-destructive-soft"
                 disabled={busy !== null}
+                loading={busy === 'remove'}
                 onClick={handleRemove}
               >
                 {t('settings.removeModel')}

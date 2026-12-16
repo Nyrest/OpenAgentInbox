@@ -5,12 +5,13 @@ import { canManage, managerWorkspace } from '@/lib/queries/session'
 import { z } from 'zod'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { ChevronRight, Globe, Plus, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ProviderMark, StatusPulse, TintedIcon } from '@/components/brand-icons'
 import { DomainSetupDialog, linkedProviderId } from '@/components/domain-setup'
 import { MailOnboardingFlow } from '@/components/mail-onboarding'
 import { EmptyState, PageHeader } from '@/components/page-header'
+import { ActionButton } from '@/components/action-button'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -45,6 +46,7 @@ function DomainsPage() {
   const { add } = Route.useSearch()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const addTrigger = useRef<HTMLButtonElement>(null)
   const [dialog, setDialog] = useState<{ open: boolean; domainId: string | null }>({ open: false, domainId: null })
 
   const summaries = useQuery({ ...domainSummariesOptions(organizationId), enabled: canManage(activeOrganization) })
@@ -58,9 +60,8 @@ function DomainsPage() {
   }
 
   function closeAdd() {
-    if (add) void navigate({ to: '/domains', search: {}, replace: true })
+    if (add) void navigate({ to: '/domains', resetScroll: false, search: {}, replace: true })
     setDialog({ open: false, domainId: null })
-    refresh()
   }
 
   async function remove(domain: DomainSummary) {
@@ -74,14 +75,17 @@ function DomainsPage() {
   }
 
   const addButton = (
-    <Button size="sm" onClick={() => setDialog({ open: true, domainId: null })} disabled={!organizationId}>
+    <Button size="sm" disabled={!organizationId} onClick={event => {
+      addTrigger.current = event.currentTarget
+      setDialog({ open: true, domainId: null })
+    }}>
       <Plus className="size-3.5" />
       <span>{t('domains.addDomain')}</span>
     </Button>
   )
 
   return (
-    <div className="workspace-page animate-page-in" data-route="domains">
+    <div className="workspace-page" data-route="domains">
       <PageHeader icon={Globe} title={t('domains.title')} description={t('domains.subtitle')} actions={addButton} />
 
       {summaries.isLoading ? (
@@ -95,7 +99,7 @@ function DomainsPage() {
               key={domain.id}
               domain={domain}
               onOpen={() => setDialog({ open: true, domainId: domain.id })}
-              onRemove={() => void remove(domain)}
+              onRemove={() => remove(domain)}
             />
           ))}
         </div>
@@ -107,12 +111,20 @@ function DomainsPage() {
             key={`${organizationId}-${dialog.domainId}`}
             open={dialog.open}
             domainId={dialog.domainId}
+            domainName={domains.find(domain => domain.id === dialog.domainId)?.name}
             onOpenChange={(open) => setDialog((current) => ({ ...current, open }))}
             onChanged={refresh}
           />
         ) : (
           <Dialog open={dialog.open || Boolean(add)} onOpenChange={(open) => { if (!open) closeAdd() }}>
-            <DialogContent padded={false} className="max-w-3xl">
+            <DialogContent padded={false} className="max-w-3xl" onCloseAutoFocus={event => {
+              const trigger = addTrigger.current
+              addTrigger.current = null
+              if (trigger?.isConnected) {
+                event.preventDefault()
+                trigger.focus({ preventScroll: true })
+              }
+            }}>
               <DialogHeader className="border-b border-border/70 px-6 py-4">
                 <DialogTitle>{t('domains.addDomain')}</DialogTitle>
                 <DialogDescription>{t('domains.subtitle')}</DialogDescription>
@@ -122,6 +134,7 @@ function DomainsPage() {
                   key={organizationId}
                   organizationId={organizationId}
                   variant="dialog"
+                  onChanged={refresh}
                   onFinished={closeAdd}
                   onCancel={closeAdd}
                 />
@@ -134,7 +147,7 @@ function DomainsPage() {
   )
 }
 
-function DomainCard({ domain, onOpen, onRemove }: { domain: DomainSummary; onOpen: () => void; onRemove: () => void }) {
+function DomainCard({ domain, onOpen, onRemove }: { domain: DomainSummary; onOpen: () => void; onRemove: () => Promise<void> }) {
   const { t } = useTranslation()
   const state = domainState(domain)
   const service = linkedProviderId(domain) ? domain.receiving ?? domain.sending : null
@@ -173,7 +186,7 @@ function DomainCard({ domain, onOpen, onRemove }: { domain: DomainSummary; onOpe
           <span>{state === 'ready' ? t('domains.manage') : t('domains.continueSetup')}</span>
           <ChevronRight className="size-3.5" />
         </Button>
-        <Button
+        <ActionButton
           variant="ghost"
           size="icon-sm"
           className="hover:bg-destructive-soft"
@@ -182,7 +195,7 @@ function DomainCard({ domain, onOpen, onRemove }: { domain: DomainSummary; onOpe
           onClick={onRemove}
         >
           <Trash2 className="size-3.5 text-destructive" />
-        </Button>
+        </ActionButton>
       </div>
     </Card>
   )

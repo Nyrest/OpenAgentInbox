@@ -15,7 +15,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const notify = useCallback((message: string, tone: ToastTone = 'default') => {
     const id = Date.now() + Math.floor(Math.random() * 1000)
-    setItems((prev) => [...prev.slice(-3), { id, message, tone }])
+    setItems((prev) => [...prev.filter(item => item.message !== message || item.tone !== tone).slice(-3), { id, message, tone }])
     setTimeout(() => {
       setItems((prev) => prev.filter((item) => item.id !== id))
     }, 4200)
