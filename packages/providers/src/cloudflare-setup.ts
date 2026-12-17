@@ -1,5 +1,6 @@
 import { ValidationError } from "@openagentinbox/shared";
 import { normalizedDomain, parseJson, parseObject, ProviderError, readBytes, textField, timeoutMs, type ProviderFetch } from "./common";
+import { isSpf, matchesDnsRecord, normalizeDnsHost } from "./dns-records";
 
 const apiOrigin = "https://api.cloudflare.com/client/v4";
 const workerCompatibilityDate = "2026-11-30";
@@ -45,6 +46,22 @@ export function matchingCloudflareZone(zones: CloudflareZone[], domain: string, 
 }
 
 export type CloudflareDnsEntry = { type: "MX" | "TXT" | "CNAME"; name: string; content: string; priority?: number; ttl?: number };
+
+function hasRoutingSpf(txt: string[]) {
+  const spf = txt.filter(isSpf);
+  return spf.length === 1 && spf[0]!.trim().replace(/^"|"$/g, "").toLowerCase().split(/\s+/).includes(cloudflareSpfInclude);
+}
+
+function routingRecordPresent(required: CloudflareDnsEntry, zoneRecords: CloudflareDnsEntry[]) {
+  const rows = zoneRecords.filter(row => row.name === required.name && row.type === required.type);
+  // Cloudflare assigns the final MX priorities during provisioning.
+  if (required.type === "MX") return rows.some(row => row.priority !== undefined
+    && normalizeDnsHost(row.content) === normalizeDnsHost(required.content));
+  const txt = rows.map(row => row.content);
+  if (isSpf(required.content)) return hasRoutingSpf(txt);
+  // Each zone entry is already a separate DNS record, never a split resolver answer.
+  return txt.some(value => matchesDnsRecord({ ...required, value: required.content }, { txt: [value] }));
+}
 export type CloudflareSendingDomain = {
   id: string;
   enabled: boolean;
@@ -61,11 +78,12 @@ export type CloudflareInboundPlan = {
   domain: string;
   missingPermissions: CloudflarePermissionId[];
   routingEnabled: boolean;
+  routingDnsReady: boolean;
   supportSubaddress: boolean | null;
   addressRulesUsed: number | null;
   addressRuleEmails: string[];
   /** Records Cloudflare Email Routing needs. Shown so the user knows what changes. */
-  requiredRecords: CloudflareDnsEntry[];
+  requiredRecords: (CloudflareDnsEntry & { confirmed: boolean })[];
   catchAll: CloudflareCatchAll | null;
   routesAddresses: boolean;
   /** The catch-all rule currently sends mail somewhere else. */
@@ -373,34 +391,45 @@ export class CloudflareSetupClient {
     const routesAddresses = Boolean(workerName && rules?.some((rule) => rule.enabled === true
       && routesToWorker(rule, workerName) && literalAddresses(rule).some((email) => email.endsWith(`@${domain}`))));
 
+    // Email Routing can assign different priorities when it provisions the same MX hosts.
     const mxSet = (records: CloudflareDnsEntry[]) => records.filter((r) => r.type === "MX")
-      .map((r) => `${r.priority ?? 10} ${r.content.toLowerCase().replace(/\.$/, "")}`).sort();
+      .map((r) => normalizeDnsHost(r.content)).sort();
     const wantedMx = mxSet(requiredRecords);
     const currentMx = mxSet(existing ?? []);
-    const spf = (existing ?? []).filter((r) => r.type === "TXT" && /^v=spf1(?:\s|$)/i.test(r.content.replace(/^"|"$/g, "").trim()));
+    const txt = (existing ?? []).filter(r => r.type === "TXT").map(r => r.content);
     const changesMx = currentMx.length > 0 && JSON.stringify(currentMx) !== JSON.stringify(wantedMx);
-    const changesSpf = spf.length > 1 || spf.some((r) => !r.content.replace(/^"|"$/g, "").toLowerCase().split(/\s+/).includes(cloudflareSpfInclude));
     const routingEnabled = settingsResult?.enabled === true
-      && (apex || (currentMx.length > 0 && !changesMx && spf.length === 1 && !changesSpf));
+      && (apex || (currentMx.length > 0 && !changesMx && hasRoutingSpf(txt)));
+    // /routing/dns lists requirements. The zone's configuration status is on /routing.
+    const zoneReady = routingEnabled && wantedMx.length > 0
+      && (settingsResult?.status === undefined || settingsResult.status === "ready");
     // Enabling Email Routing creates a complete set. Never ask it to modify a partial set.
-    let dnsConflict = !routingEnabled && (!wantedMx.length || !requiredRecords.some((r) => r.type === "TXT" && /^"?v=spf1\b/i.test(r.content))
-      || currentMx.length > 0 || spf.length > 0 || !!existing?.some((row) => row.type === "CNAME"));
-    if (!routingEnabled && !dnsConflict) {
+    let dnsConflict = !routingEnabled && (!wantedMx.length || !requiredRecords.some((r) => r.type === "TXT" && isSpf(r.content))
+      || currentMx.length > 0 || txt.some(isSpf) || !!existing?.some((row) => row.type === "CNAME"));
+    const zoneRecords = [...(existing ?? [])];
+    // Zone status describes the apex only. Read all required subdomain owners, including
+    // selectors, even if MX or SPF already conflict. Each missing row must stay visible.
+    if (!apex || (!routingEnabled && !dnsConflict)) {
       for (const host of new Set(requiredRecords.map((record) => record.name))) {
         if (host === domain) continue;
         const records = await probe("dns", () => this.listRecords(zone.id, host));
-        if (records?.some((record) => record.type === "CNAME" || record.type === "TXT")) dnsConflict = true;
+        zoneRecords.push(...(records ?? []));
+        if (!routingEnabled && records?.some((record) => record.type === "CNAME" || record.type === "TXT")) dnsConflict = true;
       }
     }
+    const checkedRecords = requiredRecords.map(record => ({
+      ...record, confirmed: apex ? zoneReady : routingRecordPresent(record, zoneRecords),
+    }));
     const catchAllConflict = Boolean(catchAll?.enabled && catchAll.action !== "drop"
       && !(catchAll.action === "worker" && workerName && catchAll.targets.length === 1 && catchAll.targets[0] === workerName));
     return {
       zone, domain,
       missingPermissions: cloudflareSetupPermissions.map(({ id }) => id).filter((id) => missing.has(id)),
       routingEnabled,
+      routingDnsReady: zoneReady && checkedRecords.every(record => record.confirmed),
       supportSubaddress: typeof settingsResult?.support_subaddress === "boolean" ? settingsResult.support_subaddress : null,
       ...(rules && workerName ? domainRules(rules, domain) : { addressRulesUsed: null, addressRuleEmails: [] }),
-      requiredRecords,
+      requiredRecords: checkedRecords,
       routesAddresses,
       catchAll,
       catchAllConflict,
@@ -432,15 +461,11 @@ export class CloudflareSetupClient {
     const results = await Promise.allSettled([domain, ...selectors].map((name) => this.listRecords(zoneId, name)));
     const rows = results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
     const mx = rows.filter((row) => row.name === domain && row.type === "MX");
-    const spf = rows.filter((row) => row.name === domain && row.type === "TXT" && /^"?v=spf1(?:\s|$)/i.test(row.content.trim()));
+    const spf = rows.filter((row) => row.name === domain && row.type === "TXT" && isSpf(row.content));
     const dkim = rows.filter((row) => selectors.includes(row.name) && row.type === "TXT");
-    const host = (value: string) => value.toLowerCase().replace(/\.$/, "");
-    const missingMx = required.some((wanted) => wanted.type === "MX"
-      && !mx.some((row) => row.priority !== undefined && host(row.content) === host(wanted.content)));
-    const needsReview = results.some((result) => result.status === "rejected") || !mx.length || missingMx
-      || mx.some((row) => !/^route[0-9]+\.mx\.cloudflare\.net$/.test(host(row.content)))
-      || spf.length !== 1 || !spf[0]!.content.replace(/^"|"$/g, "").toLowerCase().split(/\s+/).includes(cloudflareSpfInclude)
-      || selectors.some((name) => !dkim.some((row) => row.name === name && row.content.trim()));
+    const needsReview = results.some((result) => result.status === "rejected") || !mx.length
+      || mx.some((row) => !/^route[0-9]+\.mx\.cloudflare\.net$/.test(normalizeDnsHost(row.content)))
+      || required.some(record => !routingRecordPresent(record, rows));
     return { records: [...mx, ...spf, ...dkim], needsReview };
   }
 

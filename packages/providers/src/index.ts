@@ -13,6 +13,7 @@ export * from "./cloudflare-dns";
 export * from "./cloudflare-setup";
 export * from "./aws-setup";
 export * from "./dns-hosts";
+export * from "./dns-records";
 export * from "./resend-domains";
 export * from "./resend-webhooks";
 

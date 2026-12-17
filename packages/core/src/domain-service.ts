@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import { domainToASCII } from "node:url";
 import { domainDnsRecords, domains, inboxAliases, inboxes, type Db } from "@openagentinbox/db";
-import type { CloudflareDnsRecord, CloudflareDnsService } from "@openagentinbox/providers";
+import { isSpf, joinTxtAnswers, matchesDnsRecord, normalizeDnsHost, type CloudflareDnsRecord, type CloudflareDnsService } from "@openagentinbox/providers";
 import { ConflictError, ForbiddenError, NotFoundError, orgRoleSchema, ValidationError, type ActorContext } from "@openagentinbox/shared";
 import { and, eq, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -94,34 +94,6 @@ function parseInput<T>(schema: z.ZodType<T>, input: unknown): T {
 
 function ownerRecordName(domain: string): string {
   return `_openagentinbox.${domain}`;
-}
-
-function isSpfValue(value: string): boolean {
-  return /^v=spf1(?:\s|$)/i.test(value.trim());
-}
-
-function normalizeSpf(value: string): string {
-  return value.trim().replace(/\s+/g, " ").toLowerCase();
-}
-
-function normalizeDmarc(value: string): string {
-  return value
-    .trim()
-    .split(";")
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .map((part) => {
-      const idx = part.indexOf("=");
-      if (idx === -1) return part.toLowerCase();
-      const key = part.slice(0, idx).trim().toLowerCase();
-      const val = part.slice(idx + 1).trim();
-      return `${key}=${key === "v" ? val.toUpperCase() : val.toLowerCase()}`;
-    })
-    .join("; ");
-}
-
-function normalizeDkimTxt(value: string): string {
-  return value.replace(/\s+/g, "").replace(/;+$/, "");
 }
 
 function isMissingDns(error: unknown): boolean {
@@ -248,7 +220,13 @@ export class DomainService {
     finish?: (tx: Transaction, domain: Domain) => Promise<void>,
   ) {
     if (actor) requireAllowedDomain(actor, domain.id);
-    return this.verifyDomain(domain, actor, zoneOwnership, finish, !finish && zoneOwnership !== undefined);
+    try {
+      return await this.verifyDomain(domain, actor, zoneOwnership, finish, !finish && zoneOwnership !== undefined);
+    } catch (error) {
+      // Optional, user-tracked DNS must not override the provider's ownership or setup result.
+      if (!(error instanceof DomainDnsUnavailableError) || zoneOwnership === undefined || !finish) throw error;
+      return this.verifyDomain(domain, actor, zoneOwnership, finish, true);
+    }
   }
 
   private async verifyDomain(
@@ -256,11 +234,14 @@ export class DomainService {
     finish?: (tx: Transaction, domain: Domain) => Promise<void>, zoneOnly = false,
   ) {
     const { organizationId, id: domainId } = domain;
-    const existing = zoneOnly ? [] : await this.records(this.db, domainId);
+    // Guided checks replace setup rows in finish under this same lock. A standalone public
+    // DNS check has no authority to change Cloudflare's result for its managed records.
+    const checkDns = (row: RecordRow) => row.details.source !== "setup" || (!finish && row.details.provider !== "cloudflare");
+    const existing = zoneOnly ? [] : (await this.records(this.db, domainId)).filter(checkDns);
     const txtNames = [...new Set(existing.filter((r) => r.type === "TXT"
       && (zoneOwnership === undefined || r.name !== ownerRecordName(domain.name))).map((r) => r.name))];
     const mxNames = [...new Set([
-      ...(zoneOnly ? [] : [domain.name]),
+      ...(zoneOnly || (finish && zoneOwnership !== undefined) ? [] : [domain.name]),
       ...existing.filter((r) => r.type === "MX").map((r) => r.name),
     ])];
     const cnameNames = [...new Set(existing.filter((r) => r.type === "CNAME").map((r) => r.name))];
@@ -268,18 +249,18 @@ export class DomainService {
     const [txtEntries, mxEntries, cnameEntries] = await Promise.all([
       Promise.all(txtNames.map(async (name) => {
         const raw = await resolveRecords(this.dns.resolveTxt(name));
-        return [name, raw.map((chunks) => chunks.join(""))] as const;
+        return [name, joinTxtAnswers(raw)] as const;
       })),
       Promise.all(mxNames.map(async (name) => {
         const raw = await resolveRecords(this.dns.resolveMx(name));
         return [name, raw.map(({ exchange, priority }) => ({
-          exchange: exchange.toLowerCase().replace(/\.$/, ""), priority,
+          exchange: normalizeDnsHost(exchange), priority,
         }))] as const;
       })),
       Promise.all(cnameNames.map(async (name) => {
         if (!this.dns.resolveCname) return [name, [] as string[]] as const;
         const raw = await resolveRecords(this.dns.resolveCname(name));
-        return [name, raw.map((target) => target.toLowerCase().replace(/\.$/, ""))] as const;
+        return [name, raw] as const;
       })),
     ]);
 
@@ -299,17 +280,21 @@ export class DomainService {
         await tx.delete(domainDnsRecords).where(and(eq(domainDnsRecords.domainId, domainId),
           eq(domainDnsRecords.type, "TXT"), eq(domainDnsRecords.name, ownerRecordName(domain.name))));
       }
-      const expected = zoneOnly ? [] : await this.records(tx, domainId);
+      const expected = zoneOnly ? [] : (await this.records(tx, domainId)).filter(checkDns);
       const now = new Date();
       let ownershipVerified = zoneOwnership === true;
       for (const record of expected) {
-        const verified = this.recordMatches(record, domain.name, txtByName, mxByName, cnameByName);
+        const verified = matchesDnsRecord({ ...record, priority: record.details.priority }, {
+          txt: txtByName.get(record.name), mx: mxByName.get(record.name), cname: cnameByName.get(record.name),
+        });
         if (record.type === "TXT" && record.name === ownerRecordName(domain.name) && verified) ownershipVerified = true;
         await tx.update(domainDnsRecords).set({ status: verified ? "verified" : "failed", updatedAt: now })
           .where(and(eq(domainDnsRecords.domainId, domainId), eq(domainDnsRecords.id, record.id)));
       }
+      const details = zoneOwnership !== undefined ? sql`${domains.setupDetails} - 'manual'` : sql`${domains.setupDetails}`;
       const [updated] = await tx.update(domains).set({
-        setupDetails: zoneOwnership !== undefined ? sql`${domains.setupDetails} - 'manual'` : undefined,
+        // Standalone verification refreshes public DNS rows outside the guided setup snapshot.
+        setupDetails: !finish && !zoneOnly ? sql`${details} - 'progress'` : details,
         status: ownershipVerified ? "verified" : "failed", lastVerifiedAt: now, updatedAt: now,
       }).where(this.scope(organizationId, domainId)).returning();
       if (!updated) throw new NotFoundError();
@@ -401,7 +386,7 @@ export class DomainService {
       const key = `${record.type}\0${record.name}\0${record.content}`;
       if (seen.has(key)) throw new ValidationError("Duplicate DNS record");
       seen.add(key);
-      if (record.type === "TXT" && isSpfValue(record.content)) {
+      if (record.type === "TXT" && isSpf(record.content)) {
         if (spfNames.has(record.name)) {
           throw new ValidationError("Only one SPF record is allowed per DNS name");
         }
@@ -424,7 +409,7 @@ export class DomainService {
     const ownedRecord = (await this.records(this.db, domain.id)).find((record) => record.type === "TXT" && record.name === ownerRecordName(domain.name));
     if (domain.status !== "verified" || !ownedRecord) throw new ForbiddenError("Verify domain ownership before changing DNS");
     const txt = await resolveRecords(this.dns.resolveTxt(ownedRecord.name));
-    if (!txt.some((chunks) => chunks.join("") === ownedRecord.value)) throw new ForbiddenError("Domain ownership record is missing");
+    if (!matchesDnsRecord(ownedRecord, { txt: joinTxtAnswers(txt) })) throw new ForbiddenError("Domain ownership record is missing");
   }
 
   private async cloudflare(domain: Domain) {
@@ -473,7 +458,8 @@ export class DomainService {
         ...(typeof record.details.priority === "number" ? { priority: record.details.priority } : {}),
         ...(typeof record.details.purpose === "string" ? { purpose: record.details.purpose } : {}),
         ...(record.details.source === "setup" ? { source: "setup" as const } : {}),
-      } as { priority?: number; purpose?: string; source?: "setup" },
+        ...(record.details.provider === "cloudflare" ? { provider: "cloudflare" as const } : {}),
+      } as { priority?: number; purpose?: string; source?: "setup"; provider?: "cloudflare" },
     }));
   }
 
@@ -494,43 +480,5 @@ export class DomainService {
       value: record.content,
       details: record.type === "MX" && typeof record.priority === "number" ? { priority: record.priority } : {},
     }))).onConflictDoNothing();
-  }
-
-  private recordMatches(
-    record: RecordRow,
-    domain: string,
-    txtByName: Map<string, string[]>,
-    mxByName: Map<string, { exchange: string; priority: number }[]>,
-    cnameByName: Map<string, string[]>,
-  ) {
-    if (record.type === "TXT") {
-      const values = txtByName.get(record.name) ?? [];
-      if (record.name === ownerRecordName(domain)) {
-        return values.includes(record.value);
-      }
-      if (isSpfValue(record.value)) {
-        // RFC 7208 §3.2: publishing multiple v=spf1 records at the same name yields PermError.
-        const spfRecords = values.filter(isSpfValue);
-        return spfRecords.length === 1 && normalizeSpf(spfRecords[0]!) === normalizeSpf(record.value);
-      }
-      if (record.name === `_dmarc.${domain}`) {
-        const expected = normalizeDmarc(record.value);
-        return values.some((value) => normalizeDmarc(value) === expected);
-      }
-      if (record.name.includes("._domainkey.")) {
-        const expected = normalizeDkimTxt(record.value);
-        return values.some((value) => normalizeDkimTxt(value) === expected);
-      }
-      return values.some((value) => value.trim() === record.value.trim());
-    }
-    if (record.type === "MX") {
-      const observed = mxByName.get(record.name) ?? [];
-      return observed.some(({ exchange, priority }) => exchange === record.value && priority === record.details.priority);
-    }
-    if (record.type === "CNAME") {
-      const observed = cnameByName.get(record.name) ?? [];
-      return observed.includes(record.value.toLowerCase().replace(/\.$/, ""));
-    }
-    return false;
   }
 }

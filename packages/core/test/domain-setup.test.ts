@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
 import { composeMimeBytes } from "@openagentinbox/mail-engine";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
 import { MessageService } from "../src/message-service";
@@ -598,6 +599,129 @@ describe("DomainSetupService", () => {
 
   });
 
+  test("Resend DKIM and absolute MX targets verify consistently in setup and standalone checks", async () => {
+    const name = "resend-dns.example.org";
+    const domain = await domainService.create(owner, "dom-a", { name });
+    const provider = await providers.create(owner, "dom-a", {
+      driver: "resend", name: "Resend DNS", fields: { apiKey: resendKey },
+    });
+    const { publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const dkim = "p=" + publicKey.export({ format: "der", type: "spki" }).toString("base64");
+    const spf = "v=spf1 include:amazonses.com ~all";
+    resendDomains.set("rd-dns", {
+      id: "rd-dns", name, status: "verified", capabilities: { sending: "enabled", receiving: "disabled" },
+      records: [
+        { record: "SPF", type: "MX", name: "send", value: "FEEDBACK-SMTP.us-east-1.amazonses.com.", priority: 10, status: "verified" },
+        { record: "SPF", type: "TXT", name: "send", value: spf, status: "verified" },
+        { record: "DKIM", type: "TXT", name: "resend._domainkey", value: dkim, status: "verified" },
+      ],
+    });
+    txt.set("_openagentinbox." + name, [[domain.dnsRecords[0]!.value]]);
+    txt.set("send." + name, [[spf]]);
+    mx.set("send." + name, [{ exchange: "feedback-smtp.us-east-1.amazonses.com", priority: 10 }]);
+    await setup.link(owner, "dom-a", domain.id, { providerId: provider.id });
+    const a = dkim.slice(0, 255), b = dkim.slice(255);
+    expect([a.length, b.length]).toEqual([255, 139]);
+    for (const { answers, ready } of [
+      { answers: [[a, b]], ready: true },
+      { answers: [[a], [b]], ready: true },
+      { answers: [["other"], [a], [b], ["unrelated"]], ready: true },
+      { answers: [[dkim], ["other"]], ready: true },
+      { answers: [[dkim.slice(0, 200)], [dkim.slice(200)]], ready: false },
+      { answers: [[a], ["other"], [b]], ready: false },
+    ]) {
+      txt.set("resend._domainkey." + name, answers);
+      const view = await setup.check(owner, "dom-a", domain.id);
+      expect(view.ready).toBe(ready);
+      expect(view.progress).toEqual({ total: 4, verified: ready ? 4 : 3 });
+      const verified = await domainService.verify(owner, "dom-a", domain.id);
+      expect(verified.dnsRecords.find(row => row.type === "MX")?.status).toBe("verified");
+      expect(verified.dnsRecords.find(row => row.name.startsWith("resend."))?.status).toBe(ready ? "verified" : "failed");
+      const summary = (await setup.summaries(owner, "dom-a")).find(row => row.id === domain.id);
+      expect(summary).toMatchObject({ setupReady: ready, records: view.progress });
+    }
+    await domainService.remove(owner, "dom-a", domain.id);
+    await providers.remove(owner, "dom-a", provider.id);
+    resendDomains.delete("rd-dns");
+  });
+
+  test("Cloudflare apex uses provider readiness for both lanes and the list before the first inbox", async () => {
+    const name = "daokuan.dev";
+    const bounce = "cf-bounce." + name;
+    const domain = await domainService.create(owner, "dom-a", { name });
+    const provider = await providers.create(owner, "dom-a", {
+      driver: "cloudflare", name: "Cloudflare apex", fields: {
+        accountId: routeZone.account.id, apiToken: cloudflareToken, workerName: "mail-worker", webhookSecret: "cf".repeat(32),
+      },
+    });
+    const spf = "v=spf1 include:_spf.mx.cloudflare.net ~all";
+    const dkim = "v=DKIM1; h=sha256; k=rsa; p=".padEnd(420, "A");
+    const exchanges = [16, 25, 74].map((priority, index) => ({ exchange: `route${index + 1}.mx.cloudflare.net`, priority }));
+    const records = (host: string, selector: string) => [
+      ...exchanges.map(({ exchange, priority }) => ({ type: "MX", name: host, content: exchange + ".", priority })),
+      { type: "TXT", name: host, content: spf },
+      { type: "TXT", name: selector + "._domainkey." + name, content: dkim },
+    ];
+    // Bun 1.4.4 exposes each chunk as a separate answer for both 420-byte DKIM TXT records.
+    for (const selector of ["cf2024-1", "cf-bounce"]) {
+      txt.set(selector + "._domainkey." + name, [[dkim.slice(0, 255)], [dkim.slice(255)]]);
+    }
+    for (const host of [name, bounce]) {
+      mx.set(host, exchanges);
+      txt.set(host, [[spf]]);
+    }
+    txt.set("_dmarc." + name, [["v=DMARC1; p=reject"]]);
+    let status = "ready";
+    let enabled = true;
+    const service = new DomainSetupService(connection.db, authz, providers, domainService, {
+      confirmationSecret: "apex", encryptionKey, dns,
+      async fetch(input, init) {
+        const path = new URL(input).pathname;
+        const ok = (result: unknown) => json({ success: true, result });
+        if (path.endsWith("/zones")) return ok([{ ...routeZone, name }]);
+        if (path.endsWith("/email/routing")) return ok({ enabled: true, status, support_subaddress: true });
+        if (path.endsWith("/email/routing/dns")) return ok(records("@", "cf2024-1"));
+        if (path.endsWith("/rules/catch_all")) return ok({ enabled: false, actions: [] });
+        if (path.endsWith("/rules")) return ok(["old", "test"].map(local => ({
+          enabled: true, matchers: [{ type: "literal", field: "to", value: local + "@" + name }],
+          actions: [{ type: "worker", value: ["mail-worker"] }],
+        })));
+        if (path.endsWith("/sending/limits")) return ok({ recipient_mode: "arbitrary" });
+        if (path.endsWith("/sending/subdomains")) return ok([{
+          name, enabled, tag: "sending", drop_suppressed_recipients: true, preview_enabled: false,
+        }]);
+        if (path.endsWith("/subdomains/sending/dns")) return ok(records(bounce, "cf-bounce"));
+        return fakeFetch(input, init);
+      },
+    });
+    const summary = async () => (await service.summaries(owner, "dom-a")).find(row => row.id === domain.id)!;
+    const view = await service.link(owner, "dom-a", domain.id, { providerId: provider.id });
+    expect(view.native).toContainEqual(expect.objectContaining({ key: "addressRules", value: 2 }));
+    expect(view.native).toContainEqual(expect.objectContaining({ key: "routingMode", value: "addresses" }));
+    expect(view.records).toHaveLength(10);
+    expect(view.progress).toEqual((await summary()).records);
+    expect(view.services.receiving?.status).toBe("ready");
+    expect(view.services.sending?.status).toBe("ready");
+    expect({ missing: view.records.filter(r => r.state !== "ok").map(r => r.name), counts: (await summary()).records, ready: view.ready })
+      .toEqual({ missing: [], counts: { total: 10, verified: 10 }, ready: true });
+    expect((await summary()).setupReady).toBe(true);
+    status = "misconfigured";
+    expect((await service.check(owner, "dom-a", domain.id)).ready).toBe(false);
+    expect((await summary()).setupReady).toBe(false);
+    status = "ready";
+    enabled = false;
+    expect((await service.check(owner, "dom-a", domain.id)).ready).toBe(false);
+    enabled = true;
+    mx.delete(name);
+    mx.delete(bounce);
+    expect((await service.check(owner, "dom-a", domain.id)).ready).toBe(true);
+    const verifier = new DomainService(connection.db, authz, { dns, zoneOwnership: row => service.zoneOwnership(row) });
+    await verifier.verify(owner, "dom-a", domain.id);
+    expect(await summary()).toMatchObject({ setupReady: true, records: { total: 10, verified: 10 } });
+    await service.link(owner, "dom-a", domain.id, { providerId: null });
+    await providers.remove(owner, "dom-a", provider.id);
+  });
+
   test("only Email Routing provisions a clean apex and conflicts block before any write", async () => {
     const name = "clean.example";
     const domain = await domainService.create(owner, "dom-a", { name });
@@ -742,7 +866,7 @@ describe("DomainSetupService", () => {
     expect(routing.worker).toBe("existing-worker");
     routing.worker = "";
     expect((await setup.check(owner, "dom-a", domain.id, "addresses")).services.receiving).toMatchObject({
-      status: "pending", reason: "cloudflareAwaitingAddresses",
+      status: "ready", reason: "cloudflareAwaitingAddresses",
     });
     await domainService.verify(owner, "dom-a", domain.id);
     const inbox = await inboxes.create(owner, "dom-a", { domainId: domain.id, localPart: "apex" });
@@ -797,9 +921,9 @@ describe("DomainSetupService", () => {
     expect(disabled.native).toContainEqual(expect.objectContaining({ key: "subaddressing", state: "notNeeded" }));
     expect(plusWrites).toBe(priorWrites + 1);
     await domainService.update(owner, "dom-a", domain.id, { subaddressing: true });
-    expect(applied.view.services.receiving).toMatchObject({ status: "pending", reason: "cloudflareAwaitingAddresses" });
+    expect(applied.view.services.receiving).toMatchObject({ status: "ready", reason: "cloudflareAwaitingAddresses" });
     expect((await setup.check(owner, "dom-a", domain.id)).services.receiving).toMatchObject({
-      status: "pending", reason: "cloudflareAwaitingAddresses",
+      status: "ready", reason: "cloudflareAwaitingAddresses",
     });
     await setup.link(owner, "dom-a", domain.id, { providerId: provider.id, sendProviderId: null });
     expect(plusWrites).toBe(priorWrites + 1);
@@ -873,8 +997,10 @@ describe("DomainSetupService", () => {
     await providers.remove(owner, "dom-a", provider.id);
   });
 
-  for (const scenario of ["changed MX priorities", "missing SPF", "missing DKIM"] as const) {
+  for (const scenario of ["changed MX priorities", "missing MX", "missing SPF", "missing DKIM"] as const) {
     test(`Cloudflare routing reads back actual records with ${scenario}`, async () => {
+      routing.enabled = true;
+      plusEnabled = true;
       const name = scenario.toLowerCase().replaceAll(" ", "-") + ".example.com";
       const domain = await domainService.create(owner, "dom-a", { name });
       const provider = await providers.create(owner, "dom-a", {
@@ -895,6 +1021,7 @@ describe("DomainSetupService", () => {
           if (init?.method !== "POST") return json({ success: true, result: required });
           writes++;
           for (const record of required) {
+            if (scenario === "missing MX" && record.content.startsWith("route3.")) continue;
             if (scenario === "missing SPF" && record.content.startsWith("v=spf1")) continue;
             if (scenario === "missing DKIM" && record.name.includes("_domainkey")) continue;
             const priority = "priority" in record ? record.priority + (scenario === "changed MX priorities" ? 7 : 0) : undefined;
@@ -911,15 +1038,30 @@ describe("DomainSetupService", () => {
       const result = await service.autoConfigure(owner, "dom-a", domain.id, {});
       expect(writes).toBe(1);
       const adjusted = scenario === "changed MX priorities";
+      const checked = await service.check(owner, "dom-a", domain.id);
+      expect(checked.progress).toEqual({ total: 5, verified: adjusted ? 5 : 4 });
+      expect(checked.ready).toBe(adjusted);
+      expect(checked.records.filter(record => record.state !== "ok").map(record => record.name))
+        .toEqual(adjusted ? [] : [scenario === "missing DKIM" ? `cf2024-1._domainkey.${name}` : name]);
+      const summary = (await service.summaries(owner, "dom-a")).find(row => row.id === domain.id);
+      expect(summary).toMatchObject({ setupReady: checked.ready, records: checked.progress });
       expect(result.status).toBe(adjusted ? "applied" : "needsReview");
       if (result.status !== "applied" && result.status !== "needsReview") throw new Error("Expected readback");
       expect(result.providerAdjusted).toBe(true);
       expect(result.provisionedRecords).toHaveLength(adjusted ? 5 : 4);
       expect(result.applied).toBe(result.provisionedRecords.length);
       expect(result.provisionedRecords.filter((row) => row.type === "MX").map((row) => row.priority))
-        .toEqual(adjusted ? [17, 27, 37] : [10, 20, 30]);
+        .toEqual(adjusted ? [17, 27, 37] : scenario === "missing MX" ? [10, 20] : [10, 20, 30]);
       expect(result.provisionedRecords.some((row) => row.name === `cf2024-1._domainkey.${name}`)).toBe(scenario !== "missing DKIM");
       expect(result.provisionedRecords.some((row) => row.content.startsWith("v=spf1"))).toBe(scenario !== "missing SPF");
+      if (scenario === "missing DKIM") {
+        expect(checked.services.receiving?.status).toBe("pending");
+        const selector = { id: "dkim-" + nextRecord++, name: `cf2024-1._domainkey.${name}`, type: "TXT", content: "v=DKIM1; p=FIXTURE", ttl: 1 };
+        cloudflareRecords.push(selector);
+        expect((await service.check(owner, "dom-a", domain.id)).progress.verified).toBe(4);
+        selector.content = '"v=DKIM1; p=fixture"';
+        expect(await service.check(owner, "dom-a", domain.id)).toMatchObject({ ready: true, progress: { total: 5, verified: 5 } });
+      }
       await service.link(owner, "dom-a", domain.id, { providerId: null });
       await providers.remove(owner, "dom-a", provider.id);
     });
@@ -1279,7 +1421,7 @@ describe("DomainSetupService", () => {
     expect(cfSending.drop).toBe(true);
     expect(applied.view.native).toContainEqual(expect.objectContaining({ key: "dropSuppressedRecipients", state: "ok", value: true }));
     expect(applied.view.native).toContainEqual(expect.objectContaining({ key: "previewEnabled", state: "ok", value: false }));
-    expect(applied.view.native).toContainEqual(expect.objectContaining({ key: "sendingDomain", state: "ok", value: true }));
+    expect(applied.view.native).toContainEqual(expect.objectContaining({ key: "sendingDomain", state: "action", value: false }));
     expect(applied.view.native).toContainEqual(expect.objectContaining({ key: "dmarc", state: "action", value: false }));
     txt.set(dmarc, [["v=DMARC1; p=reject;"]]);
     const active = await setup.view(owner, "dom-a", domain.id);

@@ -89,7 +89,10 @@ export function MailOnboardingFlow({
     const data = { organizationId, domainId }
     const saved = await getDomain({ data })
     const linked = saved.receiveProviderId || saved.sendProviderId
-    return { name: saved.name, view: linked ? await checkDomainSetup({ data }) : null }
+    if (!linked) return { name: saved.name, view: null }
+    const view = await checkDomainSetup({ data })
+    onChanged?.()
+    return { name: saved.name, view }
   }
 
   const resume = useQuery({

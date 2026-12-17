@@ -54,7 +54,7 @@ function DomainsPage() {
   const domains = summaries.data ?? []
 
   function refresh() {
-    void queryClient.invalidateQueries({ queryKey: ['domain-summaries', organizationId] })
+    void queryClient.invalidateQueries({ queryKey: domainSummariesOptions(organizationId).queryKey })
     void queryClient.invalidateQueries({ queryKey: ['domains', organizationId] })
     void queryClient.invalidateQueries({ queryKey: ['providers', organizationId] })
   }

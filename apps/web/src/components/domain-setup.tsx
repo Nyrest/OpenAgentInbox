@@ -188,8 +188,8 @@ export function RecordsStep({
   const manual = view.records.filter((record) => record.provider !== 'cloudflare')
   const pending = manual.some((record) => !record.optional && record.state !== 'ok')
   const managed = Boolean(view.cloudflareRecords?.length)
-  const required = view.records.filter((record) => !record.optional)
-  const requiredDone = required.filter((record) => record.state === 'ok').length
+  const waitingOnCloudflare = view.records.filter(record => !record.optional && record.provider === 'cloudflare' && record.state !== 'ok')
+  const { verified: requiredDone, total } = view.progress
   const [lastCheck, setLastCheck] = useState(checkedAt ?? null)
   const automationReady = !view.manual && view.automation?.state === 'ready'
   const sending = view.services.sending
@@ -205,7 +205,8 @@ export function RecordsStep({
     && (result.status === 'needsReview' || (result.status === 'applied' && result.providerAdjusted)) ? result : null
   const needsReview = provisioned?.status === 'needsReview'
   const canContinue = !needsReview && (view.ready || (awaitingTest(view)
-    && view.domain.status === 'verified' && requiredDone === required.length
+    && view.domain.status === 'verified' && requiredDone === total
+    && !view.native.some(row => row.key === 'subaddressing' && row.state === 'action')
     && (!sending || sending.status === 'ready' || sending.status === 'info')))
   const { mutate: check, isPending: checking, error: checkError } = useMutation({
     mutationFn: (input: { routing?: RoutingChoice; prepareNative?: boolean }) =>
@@ -280,12 +281,12 @@ export function RecordsStep({
           </div>
         ) : (
           <div className="space-y-1.5 empty:hidden">
-            {required.length > 0 && (
+            {total > 0 && (
               <>
-                <p className="text-xs font-medium">{t('domains.records.progress', { done: requiredDone, total: required.length })}</p>
+                <p className="text-xs font-medium">{t('domains.records.progress', { done: requiredDone, total })}</p>
                 <div className="h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar"
-                  aria-label={t('domains.steps.records')} aria-valuenow={requiredDone} aria-valuemax={required.length}>
-                  <div className="h-full rounded-full bg-primary" style={{ width: `${(requiredDone / required.length) * 100}%` }} />
+                  aria-label={t('domains.steps.records')} aria-valuenow={requiredDone} aria-valuemax={total}>
+                  <div className="h-full rounded-full bg-primary" style={{ width: `${(requiredDone / total) * 100}%` }} />
                 </div>
               </>
             )}
@@ -312,8 +313,22 @@ export function RecordsStep({
           )}
         </div>
 
+        {!managed && waitingOnCloudflare.length > 0 && (
+          <Alert variant="warning">
+            <AlertTriangle />
+            <AlertTitle>{t('domains.service.pending', { provider: t('providers.drivers.cloudflare') })}</AlertTitle>
+            <AlertDescription>
+              <ul className="space-y-1 break-all font-mono text-xs">
+                {waitingOnCloudflare.map(record => (
+                  <li key={record.id}>{record.type} {record.name} {record.type === 'MX' && record.value}</li>
+                ))}
+              </ul>
+            </AlertDescription>
+          </Alert>
+        )}
+
         {manual.length > 0 && (
-          <details className="space-y-3" open={pending && !automationReady}>
+          <details className="space-y-3" open={pending}>
             <summary className="cursor-pointer text-sm font-medium">{t('domains.steps.records')}</summary>
             {pending && (
               <div className="space-y-1">
@@ -352,7 +367,7 @@ export function RecordsStep({
 
         <CustomRecords organizationId={organizationId} domainId={domainId} domain={domain} />
 
-        {requiredDone < required.length && !onContinue && <p className="text-2xs text-muted-foreground leading-relaxed">{t('domains.records.propagation')}</p>}
+        {pending && !onContinue && <p className="text-2xs text-muted-foreground leading-relaxed">{t('domains.records.propagation')}</p>}
         {error && <Alert variant="destructive"><XCircle /><AlertDescription>{errorText(error, t('common.unexpectedError'))}</AlertDescription></Alert>}
       </Body>
       <Footer className="flex-wrap gap-2 border-t border-border/70 bg-muted/30 px-6 py-3.5 sm:justify-between">

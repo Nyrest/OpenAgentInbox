@@ -213,6 +213,7 @@ function SetupWizardPage() {
             organizationId={organizationId}
             variant="page"
             initialDomain={resumeDomain}
+            onChanged={() => void queryClient.invalidateQueries({ queryKey: domainSummariesOptions(organizationId).queryKey })}
             onFinished={handleEmailFinished}
           />
         )}

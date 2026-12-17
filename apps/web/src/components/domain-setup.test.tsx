@@ -102,6 +102,10 @@ function setupFixture() {
   const queryClient = new QueryClient()
   const now = new Date()
   const view: DomainSetupView = {
+    get progress() {
+      const required = this.records.filter(row => !row.optional)
+      return { total: required.length, verified: required.filter(row => row.state === 'ok').length }
+    },
     native: [],
     domain: {
       subaddressing: true,
@@ -242,6 +246,42 @@ test('specific routing and sending reasons show actionable guidance and preview 
   expect(html).toMatch(/<details[^>]*><summary[^>]*>.*<\/summary>.*spf.conflict.*dkim.missing.*<\/details>/)
 })
 
+test('Cloudflare apex with two address rules can continue before the first inbox and exposes blocked records', () => {
+  const { view, render } = setupFixture()
+  const name = 'daokuan.dev'
+  view.domain.name = name
+  view.domain.sendProviderId = 'cloudflare'
+  view.services.receiving!.status = 'ready'
+  view.services.sending = { id: 'cloudflare', name: 'Cloudflare', role: 'send', driver: 'cloudflare', status: 'ready' }
+  const dashboardUrl = 'https://dash.cloudflare.com/'
+  view.native = [
+    { role: 'receive', provider: 'cloudflare', key: 'addressRules', state: 'ok', value: 2, dashboardUrl },
+    { role: 'receive', provider: 'cloudflare', key: 'routingMode', state: 'ok', value: 'addresses', dashboardUrl },
+  ]
+  const base = view.records[0]!
+  view.records = (['receiving', 'sending'] as const).flatMap(group => {
+    const host = group === 'receiving' ? name : 'cf-bounce.' + name
+    return [
+      ...[1, 2, 3].map(n => ({ ...base, group, id: group + n, name: host, value: `route${n}.mx.cloudflare.net` })),
+      { ...base, group, id: group + 'spf', type: 'TXT' as const, name: host, value: 'v=spf1 include:_spf.mx.cloudflare.net ~all' },
+      { ...base, group, id: group + 'dkim', type: 'TXT' as const, name: group + '._domainkey.' + name, value: 'p=test' },
+    ]
+  })
+  const button = new RegExp(`<button[^>]*>${i18n.t('common.continue')}</button>`)
+  view.ready = true
+  const ready = render()
+  expect(ready).toContain(i18n.t('domains.records.readyTitle', { domain: name }))
+  expect(ready.match(button)?.[0]).toBeDefined()
+  expect(ready.match(button)?.[0]).not.toContain(' disabled=""')
+  view.ready = false
+  for (const row of view.records.filter(row => row.id.endsWith('dkim'))) row.state = 'missing'
+  const blocked = render()
+  expect(blocked.match(button)?.[0]).toContain(' disabled=""')
+  expect(blocked).toContain(i18n.t('domains.records.progress', { done: 8, total: 10 }))
+  expect(blocked).toContain('receiving._domainkey.daokuan.dev')
+  expect(blocked).toContain('sending._domainkey.daokuan.dev')
+})
+
 test('lets onboarding proceed once DNS is ready and Cloudflare only needs an address', () => {
   const { view, render } = setupFixture()
   const continueButton = new RegExp(`<button[^>]*>${i18n.t('common.continue')}</button>`)
@@ -252,7 +292,7 @@ test('lets onboarding proceed once DNS is ready and Cloudflare only needs an add
   view.automation = { provider: 'cloudflare', state: 'ready', tokenUrl: '' }
   const waiting = render()
   expect(waiting.match(continueButton)?.[0]).toContain(' disabled=""')
-  expect(waiting).not.toContain('route1.mx.cloudflare.net')
+  expect(waiting).toContain('route1.mx.cloudflare.net')
   expect(waiting).not.toContain(i18n.t('domains.automatic.button'))
   view.services.receiving!.reason = 'cloudflareRoutingOff'
   view.automation = null

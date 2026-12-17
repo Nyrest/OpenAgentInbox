@@ -156,7 +156,7 @@ test("Cloudflare setup uploads the Worker with a secret binding, enables routing
   expect(module.type).toBe("application/javascript+module");
 
   await client.enableRouting({
-    zone, domain: zone.name, missingPermissions: [], routingEnabled: false, requiredRecords: [],
+    zone, domain: zone.name, missingPermissions: [], routingEnabled: false, routingDnsReady: false, requiredRecords: [],
     supportSubaddress: false, addressRulesUsed: 0, addressRuleEmails: [],
     catchAll: null, routesAddresses: false, catchAllConflict: false, dnsConflict: false,
   });
