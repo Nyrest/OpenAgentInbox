@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
-import { boolean, foreignKey, index, jsonb, pgEnum, pgTable, text, unique, uniqueIndex } from "drizzle-orm/pg-core";
+import { boolean, foreignKey, integer, index, jsonb, pgEnum, pgTable, text, unique, uniqueIndex } from "drizzle-orm/pg-core";
 import { organization, user } from "./auth";
-import { createdAt, entityId, updatedAt, type JsonObject } from "./common";
+import { createdAt, entityId, updatedAt, time, type JsonObject } from "./common";
 import { domains } from "./configuration";
 
 export const inboxes = pgTable("inboxes", {
@@ -64,7 +64,6 @@ export const inboxAliases = pgTable("inbox_aliases", {
 
 export const ruleAction = pgEnum("rule_action", ["allow", "block"]);
 export const ruleOperation = pgEnum("rule_operation", ["send", "receive", "reply"]);
-export const automationAction = pgEnum("automation_action", ["forward", "reply", "label", "filter"]);
 
 export const inboxAccessRules = pgTable("inbox_access_rules", {
   id: entityId(),
@@ -75,14 +74,43 @@ export const inboxAccessRules = pgTable("inbox_access_rules", {
   createdAt: createdAt(),
 }, (table) => [unique("inbox_access_rule_unique").on(table.inboxId, table.operation, table.action, table.pattern)]);
 
-export const inboxAutomationRules = pgTable("inbox_automation_rules", {
+export const automations = pgTable("automations", {
   id: entityId(),
-  inboxId: text("inbox_id").notNull().references(() => inboxes.id, { onDelete: "cascade" }),
+  organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
-  action: automationAction("action").notNull(),
   enabled: boolean("enabled").notNull().default(true),
-  conditions: jsonb("conditions").$type<JsonObject>().default({}).notNull(),
-  options: jsonb("options").$type<JsonObject>().default({}).notNull(),
+  position: integer("position").notNull(),
+  inboxIds: text("inbox_ids").array(),
+  trigger: jsonb("trigger").$type<JsonObject>().notNull(),
+  actions: jsonb("actions").$type<JsonObject[]>().notNull(),
+  stopProcessing: boolean("stop_processing").default(false).notNull(),
+  revision: integer("revision").default(1).notNull(),
+  migrated: boolean("migrated").default(false).notNull(),
+  createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
-}, (table) => [index("automation_inbox_idx").on(table.inboxId)]);
+}, (table) => [
+  unique("automation_org_position").on(table.organizationId, table.position),
+  unique("automation_org_id").on(table.organizationId, table.id),
+]);
+
+export type ActionResult = {
+  actionId: string; type: string; status: "done" | "queued" | "skipped" | "failed"; error?: string;
+};
+
+export const automationRuns = pgTable("automation_runs", {
+  id: entityId(),
+  organizationId: text("organization_id").notNull(),
+  automationId: text("automation_id").notNull(),
+  revision: integer("revision").notNull(),
+  messageId: text("message_id"),
+  inboxId: text("inbox_id").notNull(),
+  status: text("status", { enum: ["applied", "partial", "failed", "dropped"] }).notNull(),
+  actionResults: jsonb("action_results").$type<ActionResult[]>().notNull(),
+  createdAt: createdAt(),
+}, (t) => [
+  foreignKey({ columns: [t.organizationId, t.automationId], foreignColumns: [automations.organizationId, automations.id] }).onDelete("cascade"),
+  foreignKey({ columns: [t.organizationId, t.inboxId], foreignColumns: [inboxes.organizationId, inboxes.id] }).onDelete("cascade"),
+  uniqueIndex("automation_message_unique").on(t.automationId, t.messageId).where(sql`${t.messageId} is not null`),
+  index("automation_runs_activity").on(t.automationId, t.createdAt, t.id),
+]);

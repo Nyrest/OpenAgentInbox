@@ -1,5 +1,5 @@
 import {
-  AuthzService, DomainService, DomainSetupService, DraftService, InboxFilterService, InboxService,
+  AuthzService, AutomationService, DomainService, DomainSetupService, DraftService, InboxFilterService, InboxService,
   EventService, LabelService, NotificationService, OrganizationService, ProviderIngressService, ProviderSetupService,
   UserPreferenceService, type ProviderSetupOptions,
 } from '@openagentinbox/core'
@@ -55,6 +55,7 @@ async function startWebRuntime({ env = loadServerEnv(), eventResolver, cloudflar
       preferences: new UserPreferenceService(db),
       domains,
       domainSetup,
+      automations: new AutomationService(db, authz),
       inboxes: new InboxService(db, authz, domainSetup),
       inboxFilters: new InboxFilterService(db, authz),
       labels: new LabelService(db, authz),

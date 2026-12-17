@@ -1,9 +1,9 @@
 import { paginationSchema } from "@openagentinbox/shared";
 import { z } from "zod";
-import { mailIdSchema } from "./mail-input";
+import { mailIdSchema, messageFolderSchema } from "./mail-input";
 import { searchQuerySchema } from "./search-input";
 
-export const inboxFolderSchema = z.enum(["all", "inbox", "sent", "unread", "starred", "archived"]);
+export const inboxFolderSchema = messageFolderSchema;
 export type InboxFolder = z.infer<typeof inboxFolderSchema>;
 
 export const inboxFilterCriteriaSchema = z.strictObject({

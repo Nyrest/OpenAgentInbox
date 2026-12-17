@@ -76,7 +76,7 @@ afterAll(() => connection.close());
 
 test("inbox categories keep archive, outgoing and unread activity in the right workspace views", async () => {
   const expected: Record<InboxFolder, string[]> = {
-    all: ["outbound", "read", "inbound", "archived", "sent-archived"], inbox: ["read", "inbound"],
+    trash: [], spam: [], all: ["outbound", "read", "inbound", "archived", "sent-archived"], inbox: ["read", "inbound"],
     sent: ["outbound", "sent-archived"], unread: ["inbound"], starred: ["archived"], archived: ["archived", "sent-archived"],
   };
   for (const [folder, ids] of Object.entries(expected)) {

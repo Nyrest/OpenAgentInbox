@@ -31,10 +31,12 @@ const outgoingFields = {
 export const sendMessageSchema = z.strictObject({ inboxId: mailIdSchema, ...recipientFields, ...outgoingFields });
 export const replyMessageSchema = messageLocatorSchema.extend({ ...outgoingFields, replyAll: z.boolean().optional() });
 export const forwardMessageSchema = messageLocatorSchema.extend({ ...recipientFields, ...outgoingFields });
+export const messageFolderSchema = z.enum(["all", "inbox", "sent", "unread", "starred", "archived", "trash", "spam"]);
 export const messageListSchema = paginationSchema.extend({
   inboxId: mailIdSchema.optional(),
   threadId: mailIdSchema.optional(),
   labelId: mailIdSchema.optional(),
+  folder: messageFolderSchema.optional(),
   search: z.string().trim().min(1).max(200).optional(),
   archived: z.boolean().optional(),
   starred: z.boolean().optional(),
@@ -43,6 +45,7 @@ export const messageListSchema = paginationSchema.extend({
 export const threadListSchema = paginationSchema.extend({ inboxId: mailIdSchema.optional() });
 export const threadLocatorSchema = z.strictObject({ inboxId: mailIdSchema, threadId: mailIdSchema });
 export const messageStateSchema = messageLocatorSchema.extend({
+  trashed: z.boolean().optional(), spam: z.boolean().optional(),
   read: z.boolean().optional(),
   archived: z.boolean().optional(),
   starred: z.boolean().optional(),

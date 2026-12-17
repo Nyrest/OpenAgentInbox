@@ -33,6 +33,9 @@ import { Route as OauthConsentRouteImport } from './routes/oauth/consent'
 import { Route as DotwellKnownOauthAuthorizationServerIndexRouteImport } from './routes/[.]well-known/oauth-authorization-server/index'
 import { Route as DotwellKnownOauthProtectedResourceIndexRouteImport } from './routes/[.]well-known/oauth-protected-resource/index'
 import { Route as DotwellKnownOauthProtectedResourceMcpRouteImport } from './routes/[.]well-known/oauth-protected-resource/mcp'
+import { Route as AppAutomationsIndexRouteImport } from './routes/_app/automations.index'
+import { Route as AppAutomationsIdRouteImport } from './routes/_app/automations.$id'
+import { Route as AppAutomationsNewRouteImport } from './routes/_app/automations.new'
 import { Route as ApiAttachmentsAttachmentIdRouteImport } from './routes/api/attachments/$attachmentId'
 import { Route as ApiAttachmentsUploadRouteImport } from './routes/api/attachments/upload'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
@@ -163,6 +166,21 @@ const DotwellKnownOauthProtectedResourceMcpRoute =
     path: '/.well-known/oauth-protected-resource/mcp',
     getParentRoute: () => rootRouteImport,
   } as any)
+const AppAutomationsIndexRoute = AppAutomationsIndexRouteImport.update({
+  id: '/automations/',
+  path: '/automations/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppAutomationsIdRoute = AppAutomationsIdRouteImport.update({
+  id: '/automations/$id',
+  path: '/automations/$id',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppAutomationsNewRoute = AppAutomationsNewRouteImport.update({
+  id: '/automations/new',
+  path: '/automations/new',
+  getParentRoute: () => AppRoute,
+} as any)
 const ApiAttachmentsAttachmentIdRoute =
   ApiAttachmentsAttachmentIdRouteImport.update({
     id: '/api/attachments/$attachmentId',
@@ -225,6 +243,8 @@ export interface FileRoutesByFullPath {
   '/api/openapi.json': typeof ApiOpenapiDotjsonRoute
   '/oauth/consent': typeof OauthConsentRoute
   '/.well-known/oauth-protected-resource/mcp': typeof DotwellKnownOauthProtectedResourceMcpRoute
+  '/automations/$id': typeof AppAutomationsIdRoute
+  '/automations/new': typeof AppAutomationsNewRoute
   '/api/attachments/$attachmentId': typeof ApiAttachmentsAttachmentIdRoute
   '/api/attachments/upload': typeof ApiAttachmentsUploadRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -232,6 +252,7 @@ export interface FileRoutesByFullPath {
   '/webhooks/providers/$providerId': typeof WebhooksProvidersProviderIdRoute
   '/.well-known/oauth-authorization-server/': typeof DotwellKnownOauthAuthorizationServerIndexRoute
   '/.well-known/oauth-protected-resource/': typeof DotwellKnownOauthProtectedResourceIndexRoute
+  '/automations/': typeof AppAutomationsIndexRoute
   '/.well-known/oauth-authorization-server/api/auth': typeof DotwellKnownOauthAuthorizationServerApiAuthRoute
   '/.well-known/oauth-protected-resource/api/v1': typeof DotwellKnownOauthProtectedResourceApiV1Route
 }
@@ -257,6 +278,8 @@ export interface FileRoutesByTo {
   '/oauth/consent': typeof OauthConsentRoute
   '/': typeof AppIndexRoute
   '/.well-known/oauth-protected-resource/mcp': typeof DotwellKnownOauthProtectedResourceMcpRoute
+  '/automations/$id': typeof AppAutomationsIdRoute
+  '/automations/new': typeof AppAutomationsNewRoute
   '/api/attachments/$attachmentId': typeof ApiAttachmentsAttachmentIdRoute
   '/api/attachments/upload': typeof ApiAttachmentsUploadRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -264,6 +287,7 @@ export interface FileRoutesByTo {
   '/webhooks/providers/$providerId': typeof WebhooksProvidersProviderIdRoute
   '/.well-known/oauth-authorization-server': typeof DotwellKnownOauthAuthorizationServerIndexRoute
   '/.well-known/oauth-protected-resource': typeof DotwellKnownOauthProtectedResourceIndexRoute
+  '/automations': typeof AppAutomationsIndexRoute
   '/.well-known/oauth-authorization-server/api/auth': typeof DotwellKnownOauthAuthorizationServerApiAuthRoute
   '/.well-known/oauth-protected-resource/api/v1': typeof DotwellKnownOauthProtectedResourceApiV1Route
 }
@@ -291,6 +315,8 @@ export interface FileRoutesById {
   '/oauth/consent': typeof OauthConsentRoute
   '/_app/': typeof AppIndexRoute
   '/.well-known/oauth-protected-resource/mcp': typeof DotwellKnownOauthProtectedResourceMcpRoute
+  '/_app/automations/$id': typeof AppAutomationsIdRoute
+  '/_app/automations/new': typeof AppAutomationsNewRoute
   '/api/attachments/$attachmentId': typeof ApiAttachmentsAttachmentIdRoute
   '/api/attachments/upload': typeof ApiAttachmentsUploadRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -298,6 +324,7 @@ export interface FileRoutesById {
   '/webhooks/providers/$providerId': typeof WebhooksProvidersProviderIdRoute
   '/.well-known/oauth-authorization-server/': typeof DotwellKnownOauthAuthorizationServerIndexRoute
   '/.well-known/oauth-protected-resource/': typeof DotwellKnownOauthProtectedResourceIndexRoute
+  '/_app/automations/': typeof AppAutomationsIndexRoute
   '/.well-known/oauth-authorization-server/api/auth': typeof DotwellKnownOauthAuthorizationServerApiAuthRoute
   '/.well-known/oauth-protected-resource/api/v1': typeof DotwellKnownOauthProtectedResourceApiV1Route
 }
@@ -325,6 +352,8 @@ export interface FileRouteTypes {
     | '/api/openapi.json'
     | '/oauth/consent'
     | '/.well-known/oauth-protected-resource/mcp'
+    | '/automations/$id'
+    | '/automations/new'
     | '/api/attachments/$attachmentId'
     | '/api/attachments/upload'
     | '/api/auth/$'
@@ -332,6 +361,7 @@ export interface FileRouteTypes {
     | '/webhooks/providers/$providerId'
     | '/.well-known/oauth-authorization-server/'
     | '/.well-known/oauth-protected-resource/'
+    | '/automations/'
     | '/.well-known/oauth-authorization-server/api/auth'
     | '/.well-known/oauth-protected-resource/api/v1'
   fileRoutesByTo: FileRoutesByTo
@@ -357,6 +387,8 @@ export interface FileRouteTypes {
     | '/oauth/consent'
     | '/'
     | '/.well-known/oauth-protected-resource/mcp'
+    | '/automations/$id'
+    | '/automations/new'
     | '/api/attachments/$attachmentId'
     | '/api/attachments/upload'
     | '/api/auth/$'
@@ -364,6 +396,7 @@ export interface FileRouteTypes {
     | '/webhooks/providers/$providerId'
     | '/.well-known/oauth-authorization-server'
     | '/.well-known/oauth-protected-resource'
+    | '/automations'
     | '/.well-known/oauth-authorization-server/api/auth'
     | '/.well-known/oauth-protected-resource/api/v1'
   id:
@@ -390,6 +423,8 @@ export interface FileRouteTypes {
     | '/oauth/consent'
     | '/_app/'
     | '/.well-known/oauth-protected-resource/mcp'
+    | '/_app/automations/$id'
+    | '/_app/automations/new'
     | '/api/attachments/$attachmentId'
     | '/api/attachments/upload'
     | '/api/auth/$'
@@ -397,6 +432,7 @@ export interface FileRouteTypes {
     | '/webhooks/providers/$providerId'
     | '/.well-known/oauth-authorization-server/'
     | '/.well-known/oauth-protected-resource/'
+    | '/_app/automations/'
     | '/.well-known/oauth-authorization-server/api/auth'
     | '/.well-known/oauth-protected-resource/api/v1'
   fileRoutesById: FileRoutesById
@@ -595,6 +631,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DotwellKnownOauthProtectedResourceMcpRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_app/automations/': {
+      id: '/_app/automations/'
+      path: '/automations'
+      fullPath: '/automations/'
+      preLoaderRoute: typeof AppAutomationsIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/automations/$id': {
+      id: '/_app/automations/$id'
+      path: '/automations/$id'
+      fullPath: '/automations/$id'
+      preLoaderRoute: typeof AppAutomationsIdRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/automations/new': {
+      id: '/_app/automations/new'
+      path: '/automations/new'
+      fullPath: '/automations/new'
+      preLoaderRoute: typeof AppAutomationsNewRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/api/attachments/$attachmentId': {
       id: '/api/attachments/$attachmentId'
       path: '/api/attachments/$attachmentId'
@@ -658,6 +715,9 @@ interface AppRouteChildren {
   AppSettingsRoute: typeof AppSettingsRoute
   AppWorkspaceRoute: typeof AppWorkspaceRoute
   AppIndexRoute: typeof AppIndexRoute
+  AppAutomationsIdRoute: typeof AppAutomationsIdRoute
+  AppAutomationsNewRoute: typeof AppAutomationsNewRoute
+  AppAutomationsIndexRoute: typeof AppAutomationsIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
@@ -671,6 +731,9 @@ const AppRouteChildren: AppRouteChildren = {
   AppSettingsRoute: AppSettingsRoute,
   AppWorkspaceRoute: AppWorkspaceRoute,
   AppIndexRoute: AppIndexRoute,
+  AppAutomationsIdRoute: AppAutomationsIdRoute,
+  AppAutomationsNewRoute: AppAutomationsNewRoute,
+  AppAutomationsIndexRoute: AppAutomationsIndexRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)

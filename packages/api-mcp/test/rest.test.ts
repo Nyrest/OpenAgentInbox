@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import {
-  AttachmentService, AuthzService, DomainService, DomainSetupService, DraftService, EventService, InboxService, LabelService,
+  AttachmentService, AuthzService, AutomationService, DomainService, DomainSetupService, DraftService, EventService, InboxService, LabelService,
   MessageService, MetricsService, ProviderService, SearchService,
 } from "@openagentinbox/core";
 import {
@@ -21,7 +21,7 @@ const { db } = client;
 const storage = new MemoryStreamingStorage();
 const scopes: Scope[] = [
   "inboxes:read", "inboxes:manage", "messages:read", "messages:send", "drafts:manage", "attachments:read",
-  "labels:manage", "events:read", "events:manage", "metrics:read", "domains:manage", "providers:manage",
+  "automations:read", "automations:manage", "labels:manage", "events:read", "events:manage", "metrics:read", "domains:manage", "providers:manage",
 ];
 let cookieChecks = 0;
 const authz = new AuthzService(db, {
@@ -60,6 +60,7 @@ const services: TransportServices = {
     encryptionKey: "89".repeat(32),
     resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
   }),
+  automations: new AutomationService(db, authz),
   inboxes: new InboxService(db, authz),
   labels: new LabelService(db, authz),
   metrics: new MetricsService(db, authz),
@@ -201,8 +202,8 @@ test("manages inbox aliases, access rules, automation rules, labels, members and
   }));
   expect(access.status).toBe(201);
   expect(await access.json()).toMatchObject({ pattern: "@spam.example.com" });
-  const automation = await request(inbox + "/automation-rules", json("POST", {
-    name: "Auto-archive", action: "filter", options: { archive: true },
+  const automation = await request("/organizations/org-a/automations", json("POST", {
+    name: "Auto-archive", inboxIds: ["box-a"], trigger: { match: "all" }, actions: [{ id: "a", type: "archive" }],
   }));
   expect(automation.status).toBe(201);
   const label = await request(inbox + "/labels", json("POST", { name: "Priority", color: "#445566" }));
@@ -517,4 +518,47 @@ test("generates only the public routes in OpenAPI 3.1 and serves the pinned Scal
   expect(html).toContain("@scalar/api-reference@1.86.1/esm.js");
   expect(html).toContain("/api/openapi.json");
   expect(html).toContain("telemetry: false");
+});
+
+test("automation REST guards keyed writes, validates patterns and supports preview, order, activity and state", async () => {
+  await db.insert(threads).values({ id: "thread-preview", inboxId: "box-a", organizationId: "org-a" });
+  await db.insert(messageTable).values({
+    id: "preview-a", inboxId: "box-a", organizationId: "org-a", threadId: "thread-preview",
+    fromAddress: "sender@example.net", subject: "Preview", rawStorageKey: "fixture/preview", direction: "inbound", status: "received",
+  });
+  const base = "/organizations/org-a/automations";
+  const draft = { name: "Automation", inboxIds: ["box-a"], trigger: { match: "all" }, actions: [{ id: "star", type: "star" }] };
+  expect((await request("/inboxes/box-a/automation-rules")).status).toBe(404);
+  expect((await request(base, {}, "limited")).status).toBe(403);
+  expect((await request(base, json("POST", { ...draft, inboxIds: null }), "mail-agent")).status).toBe(403);
+  const invalid = await request(base, json("POST", { ...draft, trigger: { match: "conditions", root: {
+    type: "group", combinator: "and", children: [{ type: "condition", field: "body", operator: "matchesRegex", value: "(" }],
+  } } }));
+  expect(invalid.status).toBe(400);
+  expect(await invalid.text()).toContain("trigger.root.children.0.value");
+  for (const text of ["bad\0text", "bad\ud800text"]) {
+    const rejected = await request(base, json("POST", { ...draft, actions: [{ id: "reply", type: "autoReply", text }] }));
+    expect(rejected.status).toBe(400);
+    expect(await rejected.json()).toMatchObject({ error: { code: "validation_error" } });
+  }
+  const create = () => request(base, json("POST", draft, "automation-once"), "mail-agent");
+  const created = await create();
+  expect(created.status).toBe(201);
+  const { id } = await created.json() as { id: string };
+  expect((await create()).headers.get("Idempotency-Replayed")).toBe("true");
+  const item = base + "/" + id;
+  expect(await (await request(item)).json()).toMatchObject(draft);
+  expect(await (await request(item, json("PATCH", { enabled: false }))).json()).toMatchObject({ revision: 2 });
+  const rows = await (await request(base + "?inboxId=box-a")).json() as { id: string }[];
+  expect(rows.some(row => row.id === id)).toBe(true);
+  expect((await request(base + "/reorder", json("POST", { ids: rows.map(row => row.id).reverse() }))).status).toBe(204);
+  expect(await (await request(item + "/runs")).json()).toEqual({ items: [], nextCursor: null });
+  const preview = await request(base + "/preview", json("POST", { automation: draft, limit: 1 }));
+  expect(await preview.json()).toMatchObject([{ messageId: "preview-a", matched: true }]);
+  const state = "/inboxes/box-a/messages/preview-a/state";
+  expect(await (await request(state, json("PATCH", { trashed: true }))).json()).toMatchObject({ starred: false, trashedAt: expect.any(String) });
+  expect(await (await request("/messages?folder=trash")).json()).toMatchObject({ items: [{ id: "preview-a" }] });
+  expect(await (await request(state, json("PATCH", { spam: true }))).json()).toMatchObject({ spamAt: expect.any(String), trashedAt: null });
+  expect(await (await request(state, json("PATCH", { spam: false }))).json()).toMatchObject({ spamAt: null });
+  expect((await request(item, { method: "DELETE" })).status).toBe(204);
 });

@@ -1,7 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import {
   attachments, backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, deliveryEvents, domains, failBackgroundJob,
-  inboxAccessRules, inboxAutomationRules, inboxes, member, messages, organization, outboundAttempts, outboxEvents, providerConnections,
+  inboxAccessRules, automations, inboxes, member, messages, organization, outboundAttempts, outboxEvents, providerConnections,
   runMigrations, scheduledMessages, user,
 } from "@openagentinbox/db";
 import { composeMimeBytes, parseMime } from "@openagentinbox/mail-engine";
@@ -496,8 +496,11 @@ test("enforces receive/reply rules and suppresses auto-reply loops", async () =>
     from: { address: "user@blocked.example.org" }, to: [recipient], subject: "Blocked", text: "No",
   }));
   expect(blocked.status).toBe("blocked");
-  await db.insert(inboxAutomationRules).values({
-    inboxId, name: "Auto reply", action: "reply", conditions: { subjectContains: "automatic loop test" }, options: { text: "Auto response" },
+  await db.insert(automations).values({
+    organizationId: "mail-org", position: 0, inboxIds: [inboxId], name: "Auto reply",
+    trigger: { match: "conditions", root: { type: "group", combinator: "and", children: [
+      { type: "condition", field: "subject", operator: "contains", value: "automatic loop test" },
+    ] } }, actions: [{ id: "a", type: "autoReply", text: "Auto response" }],
   });
   const automaticRaw = await composeMimeBytes({
     from: sender, to: [recipient], subject: "Automatic loop test", text: "Auto",
@@ -527,15 +530,17 @@ test("enforces receive/reply rules and suppresses auto-reply loops", async () =>
 
 test("auto-replies and auto-forwards record a terminal failure on a receive-only domain", async () => {
   await db.update(domains).set({ sendProviderId: null }).where(eq(domains.id, "mail-domain"));
-  await db.insert(inboxAutomationRules).values([
-    { id: "missing-reply", inboxId, name: "Reply", action: "reply", conditions: { subjectContains: "No sender" }, options: { text: "Reply" } },
-    { id: "missing-forward", inboxId, name: "Forward", action: "forward", conditions: { subjectContains: "No sender" }, options: { to: secondRecipient.address } },
-  ]);
+  await db.insert(automations).values({
+    id: "missing", position: 1, organizationId: "mail-org", inboxIds: [inboxId], name: "Missing sender",
+    trigger: { match: "conditions", root: { type: "group", combinator: "and", children: [
+      { type: "condition", field: "subject", operator: "equals", value: "No sender" },
+    ] } }, actions: [{ id: "a", type: "autoReply", text: "Reply" }, { id: "b", type: "forward", to: [secondRecipient.address] }],
+  });
   const incoming = await receive("missing-sender", await composeMimeBytes({
     from: { address: "automation@example.org" }, to: [recipient], subject: "No sender", text: "Message",
   }));
   const job = await claim(MAIL_AUTOMATION_JOB);
-  expect(job?.idempotencyKey).toBe(incoming.messageId!);
+  expect(job?.payload.messageId).toBe(incoming.messageId!);
   if (!job?.lockToken) throw new Error("Expected a claimed automation job");
   const warn = spyOn(console, "warn").mockImplementation(() => {});
   try {
@@ -543,10 +548,12 @@ test("auto-replies and auto-forwards record a terminal failure on a receive-only
     expect(await completeBackgroundJob(db, job.id, job.lockToken)).toBe(false);
     const [stored] = await db.select().from(backgroundJobs).where(eq(backgroundJobs.id, job.id));
     expect(stored).toMatchObject({ status: "failed", attempts: 1, lastError: "no_send_provider", lockToken: null });
+    const second = await claim(MAIL_AUTOMATION_JOB);
+    await mail.processAutomation(second!);
     expect(await claim(MAIL_AUTOMATION_JOB)).toBeNull();
-    expect(warn.mock.calls.map(([entry]) => JSON.parse(String(entry)))).toEqual([
-      { event: "automation_send_failed", reason: "no_send_provider", inboxId, ruleId: "missing-forward" },
-      { event: "automation_send_failed", reason: "no_send_provider", inboxId, ruleId: "missing-reply" },
+    expect(warn.mock.calls.map(([entry]) => JSON.parse(String(entry))).sort((a,b) => a.actionId.localeCompare(b.actionId))).toEqual([
+      { event: "automation_send_failed", reason: "no_send_provider", inboxId, automationId: "missing", actionId: "a" },
+      { event: "automation_send_failed", reason: "no_send_provider", inboxId, automationId: "missing", actionId: "b" },
     ]);
   } finally {
     warn.mockRestore();

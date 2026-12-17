@@ -8,6 +8,8 @@ function contains(column: SQLWrapper, value: string) {
 
 function folderPredicate(folder: InboxFolder) {
   switch (folder) {
+    case "trash": return isNotNull(messages.trashedAt);
+    case "spam": return isNotNull(messages.spamAt);
     case "all": return undefined;
     case "inbox": return and(eq(messages.direction, "inbound"), isNull(messages.archivedAt));
     case "sent": return eq(messages.direction, "outbound");
@@ -27,6 +29,7 @@ export function inboxMessagePredicate(db: Db, folder: InboxFolder, criteria?: In
 
   return and(
     folderPredicate(folder),
+    folder === "trash" || folder === "spam" ? undefined : and(isNull(messages.trashedAt), isNull(messages.spamAt)),
     criteria?.from ? or(contains(messages.fromAddress, criteria.from), contains(messages.fromName, criteria.from)) : undefined,
     recipients ? exists(recipients) : undefined,
     criteria?.subject ? contains(messages.subject, criteria.subject) : undefined,

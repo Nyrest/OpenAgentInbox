@@ -37,6 +37,7 @@ type Context<Path extends string, Query extends z.ZodType, Body extends z.ZodTyp
 };
 type Guard = { kind: "inbox"; permission: InboxPermission; scope: Scope }
   | { kind: "organization"; roles?: readonly OrgRole[]; scope: Scope }
+  | { kind: "automation"; scope: "automations:manage" }
   | { kind: "event"; scope: "events:read" | "events:manage" };
 type Idempotency = "core" | "memo" | "secret";
 type Execution = {
@@ -76,7 +77,11 @@ export function eventWrite(scope: "events:manage" = "events:manage"): Guard {
 
 function parse<Input>(schema: z.ZodType<Input>, input: unknown): Input {
   const parsed = schema.safeParse(input);
-  if (!parsed.success) throw new ValidationError("Invalid API request");
+  if (!parsed.success) {
+    const regex = parsed.error.issues.find(issue => issue.message === "Invalid regular expression");
+    if (regex) throw new ValidationError("Invalid regular expression at " + regex.path.join("."));
+    throw new ValidationError("Invalid API request");
+  }
   return parsed.data;
 }
 
@@ -164,6 +169,11 @@ function parsePath(path: string, template: string) {
 
 async function authorizeKeyedMutation(execution: Execution, guard: Guard, data: unknown) {
   const { actor, params, services } = execution;
+  if (guard.kind === "automation") {
+    // Mutations check the full scope in their transaction. Replays check the stored response below.
+    services.authz.requireScope(actor, guard.scope);
+    return;
+  }
   if (guard.kind === "inbox" && params.inboxId) {
     await services.authz.requireInbox(actor, params.inboxId, guard.permission, guard.scope);
     return;
@@ -299,6 +309,10 @@ export function defineRoute<
           resource: config.path + JSON.stringify(params),
           key, bodyHash: mutationHash({ body, query, digest, contentType: config.binary === "upload" ? request.headers.get("content-type") : undefined }),
         }, { replayable: config.idempotency !== "secret" }, execute);
+        if (result.replayed && config.guard.kind === "automation" && result.data) {
+          const saved = z.object({ inboxIds: z.array(id).nullable() }).parse(result.data);
+          await services.automations.requireManage(actor, execution.params.organizationId!, saved.inboxIds);
+        }
         if (stream && digest && result.replayed) await verifyReplayedUpload(stream, digest);
         return writeReply(result.status, result.data, result.replayed);
       }

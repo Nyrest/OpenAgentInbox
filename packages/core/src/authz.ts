@@ -144,7 +144,7 @@ export class AuthzService {
     requireAllowedDomain(actor, domainId);
   }
 
-  private async organizationAccess(
+  async organizationAccess(
     actor: ActorContext, organizationId: string, roles: readonly OrgRole[] | undefined, db: AuthorizationReader,
   ): Promise<OrganizationAccess> {
     if (actor.organizationId !== undefined && actor.organizationId !== organizationId) throw new ForbiddenError();

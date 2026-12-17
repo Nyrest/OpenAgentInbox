@@ -7,6 +7,10 @@ import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   Archive,
+  ArchiveRestore,
+  Ellipsis,
+  ShieldCheck,
+  ShieldAlert,
   ArrowLeft,
   Clock,
   Copy,
@@ -50,6 +54,7 @@ import { Badge } from '@/components/ui/badge'
 import { ActionButton } from '@/components/action-button'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
@@ -84,7 +89,7 @@ const DEFAULT_SPLIT_PCT = 36
 const MIN_SPLIT_PCT = 24
 const MAX_SPLIT_PCT = 62
 
-const inboxViewSchema = z.enum(['all', 'inbox', 'sent', 'unread', 'starred', 'archived', 'drafts', 'scheduled'])
+const inboxViewSchema = z.enum(['all', 'inbox', 'sent', 'unread', 'starred', 'archived', 'trash', 'spam', 'drafts', 'scheduled'])
 const inboxSearchSchema = z.object({
   inboxId: z.string().optional(),
   messageId: z.string().optional(),
@@ -113,6 +118,8 @@ const VIEW_TABS: { key: InboxView; icon: typeof InboxIcon }[] = [
   { key: 'unread', icon: Mail },
   { key: 'starred', icon: Star },
   { key: 'archived', icon: Archive },
+  { key: 'trash', icon: Trash2 },
+  { key: 'spam', icon: ShieldAlert },
   { key: 'drafts', icon: FileEdit },
   { key: 'scheduled', icon: Clock },
 ]
@@ -130,6 +137,8 @@ type ListRow = {
   status: MessageStatus
   readAt?: Date | string | null
   archivedAt?: Date | string | null
+  trashedAt?: Date | string | null
+  spamAt?: Date | string | null
   starred?: boolean
   messageAt: Date | string
   snippet?: string
@@ -335,10 +344,23 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
   const isSearching = !isDraftView && Boolean(debouncedQuery)
   const browse = { organizationId: organizationId ?? undefined, inboxId: effectiveInboxId, folder, criteria }
 
+  const trash = useInfiniteQuery(messagesOptions({ organizationId, inboxId: effectiveInboxId, folder: 'trash' }))
+  const spam = useInfiniteQuery(messagesOptions({ organizationId, inboxId: effectiveInboxId, folder: 'spam' }))
+  function folderCount(query: typeof trash) {
+    const pages = query.data?.pages
+    if (!pages?.length) return
+    const count = pages.reduce((n, page) => n + page.items.length, 0)
+    return query.hasNextPage || query.hasPreviousPage ? t('automations.moreCount', { count }) : formatNumber(count, locale)
+  }
+
   const messageListQuery = useInfiniteQuery({
     ...messagesOptions(browse, debouncedQuery),
     enabled: !isDraftView,
-    placeholderData: (previous, query) => previousMessageRows(previous, query?.queryKey, browse),
+    placeholderData: (previous, query) => {
+      const prior = query?.queryKey[3]
+      if (prior !== folder && (prior === 'trash' || prior === 'spam' || folder === 'trash' || folder === 'spam')) return
+      return previousMessageRows(previous, query?.queryKey, browse)
+    },
   })
   const listUpdating = messageListQuery.isPlaceholderData || searchInput.trim() !== debouncedQuery
   const firstPage = messageListQuery.data?.pages[0]
@@ -364,7 +386,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
   const draftItems = draftsQuery.data?.pages.flatMap((page) => page.items) ?? []
   const scheduledItems = scheduledQuery.data?.pages.flatMap((page) => page.items) ?? []
 
-  type StatePatch = { read?: boolean; starred?: boolean; archived?: boolean }
+  type StatePatch = { read?: boolean; starred?: boolean; archived?: boolean; trashed?: boolean; spam?: boolean }
   const [pendingStates, setPendingStates] = useState<Record<string, StatePatch>>({})
   const rows = useMemo<ListRow[]>(() => messageListQuery.data?.pages.flatMap<ListRow>(page => page.items) ?? [],
     [messageListQuery.data])
@@ -488,6 +510,9 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
     searchInputRef.current?.focus()
   }, { enabled: dialogsClosed && !isDraftView })
 
+  const canMove = shortcutsEnabled && !viewer && Boolean(detailQuery.data)
+  useHotkey('T', () => { void toggleState({ trashed: !detailQuery.data?.trashedAt }) }, { enabled: canMove })
+  useHotkey('S', () => { void toggleState({ spam: !detailQuery.data?.spamAt }) }, { enabled: canMove })
   useHotkey('E', () => {
     if (!detailQuery.data) return
     void toggleState({ archived: !detailQuery.data.archivedAt })
@@ -506,6 +531,8 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
     setPendingStates(prev => ({ ...prev, [messageId]: patch }))
     try {
       await updateMessageState({ data: { ...locator, ...patch } })
+      if (patch.trashed !== undefined || patch.spam !== undefined)
+        setSelectedLocator(current => current?.messageId === messageId ? null : current)
       await refreshMessage(locator)
     } catch {
       // Opening a message must still work for a read-only inbox.
@@ -517,6 +544,18 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
         return next
       })
     }
+  }
+
+  function moveActions(row: Pick<ListRow, 'id' | 'inboxId' | 'trashedAt' | 'spamAt'>, menu = false) {
+    const target = { inboxId: row.inboxId, messageId: row.id }
+    const choices = [
+      { icon: row.trashedAt ? ArchiveRestore : Trash2, label: t(row.trashedAt ? 'automations.restore' : 'automations.actions.moveToTrash'), patch: { trashed: !row.trashedAt } },
+      { icon: row.spamAt ? ShieldCheck : ShieldAlert, label: t(row.spamAt ? 'automations.notSpam' : 'automations.actions.markSpam'), patch: { spam: !row.spamAt } },
+    ]
+    return choices.map(({ icon: Icon, label, patch }) => menu
+      ? <DropdownMenuItem key={label} onSelect={() => void toggleState(patch, target)}><Icon />{label}</DropdownMenuItem>
+      : <Button key={label} variant="ghost" size="icon-sm" title={label} aria-label={label}
+          disabled={viewer || !!pendingStates[row.id]} onClick={() => void toggleState(patch, target)}><Icon /></Button>)
   }
 
   const [creatingLabel, setCreatingLabel] = useState(false)
@@ -739,6 +778,8 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
               <p>C — {t('inbox.shortcutCompose')}</p>
               <p>R — {t('inbox.shortcutReply')}</p>
               <p>E — {t('inbox.shortcutArchive')}</p>
+              <p>T — {t('automations.trashShortcut')}</p>
+              <p>S — {t('automations.spamShortcut')}</p>
               <p>/ — {t('inbox.shortcutSearch')}</p>
             </TooltipContent>
           </Tooltip>
@@ -777,7 +818,9 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                 )}
               >
                 <TabIcon className="size-3.5" />
-                <span>{t(`inbox.views.${tab}`)}</span>
+                {tab === 'trash' || tab === 'spam'
+                  ? <><span>{t(`automations.${tab}`)}</span><span className="tabular-nums">{folderCount(tab === 'trash' ? trash : spam)}</span></>
+                  : <span>{t(`inbox.views.${tab}`)}</span>}
               </button>
             )
           })}
@@ -935,57 +978,65 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                   const address = outgoing ? row.recipientAddress ?? row.fromAddress : row.fromAddress
                   const name = outgoing && row.recipientAddress ? row.recipientName || address : row.fromName || address
                   return (
-                    <button
-                      key={row.id}
-                      id={`inbox-row-${row.id}`}
-                      type="button"
-                      onMouseEnter={() => prefetchMessage(row.inboxId, row.id)}
-                      onFocus={() => prefetchMessage(row.inboxId, row.id)}
-                      onClick={() => selectRow(row)}
-                      style={{
-                        position: 'absolute',
-                        top: 0,
-                        left: 0,
-                        width: '100%',
-                        transform: `translateY(${vRow.start}px)`,
-                      }}
-                      aria-current={active ? 'true' : undefined}
-                      className={cn(
-                        'relative w-full text-left px-4 py-3 border-b border-border/60 transition-colors cursor-pointer flex items-start gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40',
-                        active ? 'bg-accent/80' : 'hover:bg-muted/60',
-                      )}
-                    >
-                      {active && <span aria-hidden="true" className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r-full bg-primary" />}
-                      <EmailAvatar email={address} text={name} size="sm" />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="min-w-0 flex items-baseline gap-1.5">
-                            {outgoing && row.recipientAddress && <span className="text-2xs text-muted-foreground shrink-0">{t('inbox.to')}</span>}
-                            <span className={`text-sm truncate ${unread ? 'font-semibold text-foreground' : 'font-medium text-foreground/85'}`}>
-                              {name}
+                    <div key={row.id} style={{
+                      position: 'absolute',
+                      top: 0,
+                      left: 0,
+                      width: '100%',
+                      transform: `translateY(${vRow.start}px)`,
+                    }}>
+                      <button
+                        id={`inbox-row-${row.id}`}
+                        type="button"
+                        onMouseEnter={() => prefetchMessage(row.inboxId, row.id)}
+                        onFocus={() => prefetchMessage(row.inboxId, row.id)}
+                        onClick={() => selectRow(row)}
+                        aria-current={active ? 'true' : undefined}
+                        className={cn(
+                          'relative w-full text-left px-4 py-3 border-b border-border/60 transition-colors cursor-pointer flex items-start gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40',
+                          !viewer && 'pr-10',
+                          active ? 'bg-accent/80' : 'hover:bg-muted/60',
+                        )}
+                      >
+                        {active && <span aria-hidden="true" className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r-full bg-primary" />}
+                        <EmailAvatar email={address} text={name} size="sm" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="min-w-0 flex items-baseline gap-1.5">
+                              {outgoing && row.recipientAddress && <span className="text-2xs text-muted-foreground shrink-0">{t('inbox.to')}</span>}
+                              <span className={`text-sm truncate ${unread ? 'font-semibold text-foreground' : 'font-medium text-foreground/85'}`}>
+                                {name}
+                              </span>
                             </span>
-                          </span>
-                          <span className="text-2xs text-muted-foreground tabular-nums shrink-0">
-                            {formatDate(when, locale, timezone, { month: 'short', day: 'numeric' })}
-                          </span>
+                            <span className="text-2xs text-muted-foreground tabular-nums shrink-0">
+                              {formatDate(when, locale, timezone, { month: 'short', day: 'numeric' })}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            {unread && <span aria-hidden="true" className="size-1.5 rounded-full bg-primary shrink-0" />}
+                            <span className={`text-xs truncate flex-1 ${unread ? 'font-medium text-foreground' : 'text-foreground/80'}`}>
+                              {row.subject || t('inbox.noSubject')}
+                            </span>
+                            {(pendingStates[row.id]?.starred ?? row.starred) && <Star aria-hidden="true" className="size-3.5 fill-warning text-warning shrink-0" />}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 mt-1">
+                            <span className="text-2xs text-muted-foreground truncate">
+                              {row.snippet ?? inboxMeta?.email ?? ''}
+                            </span>
+                            <Badge variant={messageStatusVariant(row.status)} className="py-0">
+                              {t(messageStatusKey(row.status))}
+                            </Badge>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-1.5 mt-0.5">
-                          {unread && <span aria-hidden="true" className="size-1.5 rounded-full bg-primary shrink-0" />}
-                          <span className={`text-xs truncate flex-1 ${unread ? 'font-medium text-foreground' : 'text-foreground/80'}`}>
-                            {row.subject || t('inbox.noSubject')}
-                          </span>
-                          {(pendingStates[row.id]?.starred ?? row.starred) && <Star aria-hidden="true" className="size-3.5 fill-warning text-warning shrink-0" />}
-                        </div>
-                        <div className="flex items-center justify-between gap-2 mt-1">
-                          <span className="text-2xs text-muted-foreground truncate">
-                            {row.snippet ?? inboxMeta?.email ?? ''}
-                          </span>
-                          <Badge variant={messageStatusVariant(row.status)} className="py-0">
-                            {t(messageStatusKey(row.status))}
-                          </Badge>
-                        </div>
-                      </div>
-                    </button>
+                      </button>
+                      {!viewer && <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button variant="ghost" size="icon-sm" className="absolute right-1 top-1/2 -translate-y-1/2"
+                            disabled={!!pendingStates[row.id]} aria-label={t('automations.more')}><Ellipsis /></Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">{moveActions(row, true)}</DropdownMenuContent>
+                      </DropdownMenu>}
+                    </div>
                   )
                 })}
               </div>
@@ -1167,6 +1218,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                     >
                       <Archive className="size-4" />
                     </Button>
+                    {moveActions(detail)}
                     <Button
                       variant="ghost"
                       size="icon-sm"

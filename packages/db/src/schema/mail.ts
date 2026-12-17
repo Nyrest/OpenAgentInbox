@@ -59,6 +59,10 @@ export const messages = pgTable("messages", {
   status: messageStatus("status").notNull(),
   readAt: time("read_at"),
   archivedAt: time("archived_at"),
+  trashedAt: time("trashed_at"),
+  spamAt: time("spam_at"),
+  envelopeRecipient: text("envelope_recipient"),
+  rawSize: integer("raw_size"),
   starred: boolean("starred").default(false).notNull(),
   messageAt: time("message_at").defaultNow().notNull(),
   searchVector: tsVector("search_vector").generatedAlwaysAs(sql`

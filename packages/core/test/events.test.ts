@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
 import {
-  backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, deliveryEvents, domains, eventSubscriptions, failBackgroundJob, inboxAutomationRules,
+  backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, deliveryEvents, domains, eventSubscriptions, failBackgroundJob, automations,
   inboxes, labels, member, messages, notifications, organization, outboundAttempts, outboxEvents, providerConnections,
   runMigrations, threads, user, webhookDeliveries,
 } from "@openagentinbox/db";
@@ -145,9 +145,12 @@ test("rejects private destinations and rechecks DNS at delivery before any HTTP 
 test("dispatches label-filtered receipt events before the asynchronous automation job runs", async () => {
   const labelId = "automatic-receipt-label";
   await db.insert(labels).values({ id: labelId, inboxId: inboxScope.inboxId, name: "Automatic receipts" });
-  await db.insert(inboxAutomationRules).values({
-    id: "receipt-rule", inboxId: inboxScope.inboxId, action: "label", name: "Label receipts",
-    conditions: { from: "@example.com", subjectContains: "receipt" }, options: { labelId },
+  await db.insert(automations).values({
+    id: "receipt-rule", organizationId: "a", inboxIds: [inboxScope.inboxId], position: 0, name: "Label receipts",
+    trigger: { match: "conditions", root: { type: "group", combinator: "and", children: [
+      { type: "condition", field: "from", operator: "domainIs", value: "example.com" },
+      { type: "condition", field: "subject", operator: "contains", value: "receipt" },
+    ] } }, actions: [{ id: "a", type: "addLabels", labelNames: ["Automatic receipts"] }],
   });
   const subscription = await events.createSubscription(actor, {
     ...inboxScope, eventTypes: ["message.received"], labelIds: [labelId],
@@ -175,14 +178,14 @@ test("dispatches label-filtered receipt events before the asynchronous automatio
   }
   const applied = await db.select({ metadata: outboxEvents.metadata }).from(outboxEvents)
     .where(eq(outboxEvents.eventType, "automation.applied"));
-  expect(applied).toMatchObject([{ metadata: { messageId: matching.messageId, ruleId: "receipt-rule" } }]);
+  expect(applied).toMatchObject([{ metadata: { messageId: matching.messageId, automationId: "receipt-rule", revision: 1 } }]);
 
   const legacy = await receive("legacy-tagged-message", "Legacy report");
-  await db.update(backgroundJobs).set({ payload: { messageId: legacy.messageId } })
-    .where(eq(backgroundJobs.idempotencyKey, legacy.messageId!));
-  await db.insert(inboxAutomationRules).values({
-    id: "legacy-report-rule", inboxId: inboxScope.inboxId, action: "label", name: "Label legacy reports",
-    conditions: { subjectContains: "legacy report" }, options: { labelId },
+  await db.insert(backgroundJobs).values({ organizationId: "a", jobType: MAIL_AUTOMATION_JOB,
+    idempotencyKey: legacy.messageId!, payload: { messageId: legacy.messageId } });
+  await db.insert(automations).values({
+    id: "legacy-report-rule", organizationId: "a", inboxIds: [inboxScope.inboxId], position: 1, name: "Label legacy reports",
+    migrated: true, trigger: { match: "all" }, actions: [{ id: "a", type: "addLabels", labelNames: ["Automatic receipts"] }],
   });
 
   const readLegacyEvent = async () => {

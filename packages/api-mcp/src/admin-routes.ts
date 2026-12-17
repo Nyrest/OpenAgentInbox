@@ -1,6 +1,6 @@
 import {
   createDomainSchema, createInboxSchema, domainDnsRecordsInputSchema, inboxAccessRuleSchema, inboxAliasSchema,
-  inboxAutomationRuleSchema, inboxMemberSchema, mailIdSchema, updateDomainSchema, updateInboxSchema,
+  inboxMemberSchema, mailIdSchema, updateDomainSchema, updateInboxSchema,
 } from "@openagentinbox/core";
 import { inboxPermissionSchema, pageSchema, paginationSchema } from "@openagentinbox/shared";
 import { z } from "zod";
@@ -27,10 +27,6 @@ const member = z.object({
 const memberSummary = member.pick({ id: true, userId: true, permission: true }).extend({ name: z.string() });
 const rule = z.object({ id: mailIdSchema, inboxId: mailIdSchema, createdAt: z.iso.datetime() });
 const accessRule = rule.extend({ ...inboxAccessRuleSchema.shape }).extend({ pattern: z.string() });
-const automationRule = rule.extend({
-  name: z.string(), enabled: z.boolean(), action: z.enum(["forward", "reply", "label", "filter"]),
-  conditions: schemas.openObject, options: schemas.openObject, updatedAt: z.iso.datetime(),
-});
 const zone = z.object({ id: z.string(), name: z.string() }).nullable();
 const dnsRecord = z.object({
   id: mailIdSchema, domainId: mailIdSchema, name: z.string(), type: z.string(), value: z.string(),
@@ -130,28 +126,6 @@ export const adminRoutes = [
     ...empty, ...memo, method: "delete", path: "/inboxes/{inboxId}/access-rules/{ruleId}", operationId: "deleteInboxAccessRule",
     summary: "Delete an inbox access rule", tag: "Inboxes", guard: inboxGuard,
     handle: ({ services, actor, params }) => services.inboxes.removeAccessRule(actor, params.inboxId, params.ruleId),
-  }),
-  defineRoute({
-    method: "get", path: "/inboxes/{inboxId}/automation-rules", operationId: "listInboxAutomationRules",
-    summary: "List inbox automation rules", tag: "Inboxes", response: z.array(automationRule),
-    handle: ({ services, actor, params }) => services.inboxes.listAutomationRules(actor, params.inboxId),
-  }),
-  defineRoute({
-    ...memo, status: 201, method: "post", path: "/inboxes/{inboxId}/automation-rules", operationId: "createInboxAutomationRule",
-    summary: "Create an inbox automation rule", tag: "Inboxes", guard: inboxGuard,
-    body: inboxAutomationRuleSchema, response: automationRule,
-    handle: ({ services, actor, params, body }) => services.inboxes.addAutomationRule(actor, params.inboxId, body),
-  }),
-  defineRoute({
-    ...memo, method: "put", path: "/inboxes/{inboxId}/automation-rules/{ruleId}", operationId: "updateInboxAutomationRule",
-    summary: "Replace an inbox automation rule", tag: "Inboxes", guard: inboxGuard,
-    body: inboxAutomationRuleSchema, response: automationRule,
-    handle: ({ services, actor, params, body }) => services.inboxes.updateAutomationRule(actor, params.inboxId, params.ruleId, body),
-  }),
-  defineRoute({
-    ...empty, ...memo, method: "delete", path: "/inboxes/{inboxId}/automation-rules/{ruleId}", operationId: "deleteInboxAutomationRule",
-    summary: "Delete an inbox automation rule", tag: "Inboxes", guard: inboxGuard,
-    handle: ({ services, actor, params }) => services.inboxes.removeAutomationRule(actor, params.inboxId, params.ruleId),
   }),
   defineRoute({
     method: "get", path: "/organizations/{organizationId}/providers", operationId: "listProviders",

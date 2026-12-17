@@ -57,6 +57,13 @@
       "when": 1797500000000,
       "tag": "0007_domain_setup_details",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797600000000,
+      "tag": "0008_automations",
+      "breakpoints": true
     }
   ]
 }

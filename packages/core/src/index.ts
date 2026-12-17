@@ -33,3 +33,5 @@ export * from "./search-input";
 export { SEARCH_INDEX_JOB, SEARCH_BACKFILL_JOB } from "./search-index";
 export { pruneWorkflowHistory } from "./workflow-retention";
 export * from "./inbox-filter-service";
+export * from "./automation-input";
+export * from "./automation-service";

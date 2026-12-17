@@ -38,14 +38,15 @@ export function eventTypeVariants(value: string): string[] {
   return [canonical, ...Object.keys(legacyTypes).filter((legacy) => legacyTypes[legacy] === canonical)];
 }
 
-const metadataKeys = ["messageId", "threadId", "draftId", "scheduledId", "recipient", "status", "ruleId"] as const;
+const metadataKeys = ["messageId", "threadId", "draftId", "scheduledId", "recipient", "status", "ruleId", "automationId"] as const;
 
 export function eventMetadata(value: Record<string, unknown>) {
-  const metadata: Partial<Record<typeof metadataKeys[number], string>> = {};
+  const metadata: Partial<Record<typeof metadataKeys[number], string>> & { revision?: number } = {};
   for (const key of metadataKeys) {
     const entry = value[key];
     if (typeof entry === "string" && entry.length <= 512) metadata[key] = entry;
   }
+  if (typeof value.revision === "number") metadata.revision = value.revision;
   return metadata;
 }
 
@@ -80,7 +81,7 @@ export type McpEventFilters = z.infer<typeof mcpEventFilters>;
 const metadataField = z.string().max(512).optional();
 export const mcpEventPayload = z.strictObject({
   organizationId: z.string(), inboxId: z.string(), messageId: metadataField, threadId: metadataField,
-  draftId: metadataField, scheduledId: metadataField, ruleId: metadataField, status: metadataField,
+  draftId: metadataField, scheduledId: metadataField, ruleId: metadataField, automationId: metadataField, revision: z.number().int().optional(), status: metadataField,
   recipient: metadataField, recipients: z.array(z.string().max(320)).max(100).optional(),
 });
 const inputSchema = z.toJSONSchema(mcpEventFilters);

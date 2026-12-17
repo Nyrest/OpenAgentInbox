@@ -112,6 +112,7 @@ export class SearchService {
     if (!page.items.length) return { ...page, items: [] };
     const states = await this.db.select({
       id: messages.id, status: messages.status, readAt: messages.readAt, archivedAt: messages.archivedAt,
+      trashedAt: messages.trashedAt, spamAt: messages.spamAt,
       starred: messages.starred, recipientPreview: outboundRecipientPreview,
     }).from(messages).innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.organizationId, messages.organizationId)))
       .where(and(this.scope(actor, data), inArray(messages.id, page.items.map(({ id }) => id))));
@@ -403,7 +404,7 @@ export class SearchService {
 
   private scope(actor: ActorContext, query: Query) {
     return and(visibleInboxPredicate(actor, query.organizationId), query.inboxId ? eq(messages.inboxId, query.inboxId) : undefined,
-      query.folder ? inboxMessagePredicate(this.db, query.folder, query.criteria) : undefined,
+      inboxMessagePredicate(this.db, query.folder ?? "all", query.criteria),
       query.direction ? eq(messages.direction, query.direction) : undefined,
       query.labelId ? exists(this.db.select({ id: messageLabels.labelId }).from(messageLabels)
         .where(and(eq(messageLabels.messageId, messages.id), eq(messageLabels.labelId, query.labelId)))) : undefined);

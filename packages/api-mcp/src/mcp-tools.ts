@@ -1,6 +1,7 @@
 import type { SchemaOutput } from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import {
+  automationSchema, updateAutomationSchema, reorderAutomationsSchema, previewAutomationSchema,
   attachmentLocatorSchema, createDraftSchema, createInboxSchema, createSubscriptionSchema,
   draftListSchema, draftLocatorSchema, eventListSchema, forwardMessageSchema, inboxAccessRuleSchema,
   mailIdSchema, messageLabelSchema, messageListSchema, messageLocatorSchema, metricsQuerySchema, replyMessageSchema,
@@ -73,6 +74,31 @@ async function readAttachmentBytes(body: ReadableStream<Uint8Array>, length: num
 }
 
 export function registerCoreTools(registry: McpExtensionRegistry): void {
+  const automation = organizationLocator.extend({ id });
+  readOnlyTool(registry, "automations_list", "List visible automations in execution order.",
+    organizationLocator.extend({ inboxId: id.optional() }),
+    ({ organizationId, inboxId }, { services, actor }) => services.automations.list(actor, organizationId, inboxId));
+  readOnlyTool(registry, "automations_get", "Get an automation.", automation,
+    ({ organizationId, id }, { services, actor }) => services.automations.get(actor, organizationId, id));
+  writeTool(registry, "automations_create", "Create an incoming mail automation.",
+    organizationLocator.extend({ automation: automationSchema }),
+    ({ organizationId, automation }, { services, actor }) => services.automations.create(actor, organizationId, automation));
+  writeTool(registry, "automations_update", "Change an automation.", automation.extend({ changes: updateAutomationSchema }),
+    ({ organizationId, id, changes }, { services, actor }) => services.automations.update(actor, organizationId, id, changes));
+  writeTool(registry, "automations_delete", "Delete an automation and its history.", automation,
+    async ({ organizationId, id }, { services, actor }) => {
+      await services.automations.remove(actor, organizationId, id);
+      return { deleted: true };
+    });
+  writeTool(registry, "automations_reorder", "Reorder selected automations within their positions.",
+    organizationLocator.extend(reorderAutomationsSchema.shape), async ({ organizationId, ids }, { services, actor }) => {
+      await services.automations.reorder(actor, organizationId, { ids });
+      return { ids };
+    });
+  readOnlyTool(registry, "automations_preview", "Test a draft against recent inbound mail without making changes.",
+    organizationLocator.extend(previewAutomationSchema.shape), async ({ organizationId, ...input }, { services, actor }) =>
+      (await services.automations.preview(actor, organizationId, input)).map(emailSummary));
+
   writeTool(registry, "domains_set_providers", "Link or unlink receiving and sending providers for a domain.",
     setDomainProviders.extend({ domainId: id }),
     async ({ domainId, ...links }, { services, actor }) =>

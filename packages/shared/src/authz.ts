@@ -7,7 +7,7 @@ export const inboxPermissionSchema = z.enum(["read", "send", "manage"]);
 export const scopeSchema = z.enum([
   "inboxes:read", "inboxes:manage", "messages:read", "messages:send",
   "drafts:manage", "attachments:read", "labels:manage",
-  "events:read", "events:manage", "metrics:read", "organizations:read",
+  "events:read", "events:manage", "automations:read", "automations:manage", "metrics:read", "organizations:read",
   "organizations:manage", "providers:manage", "domains:manage", "setup:manage",
 ]);
 export type OrgRole = z.infer<typeof orgRoleSchema>;
@@ -16,7 +16,7 @@ export type Scope = z.infer<typeof scopeSchema>;
 
 export const MAIL_AGENT_SCOPES = [
   "inboxes:read", "inboxes:manage", "messages:read", "messages:send", "drafts:manage",
-  "attachments:read", "labels:manage", "events:read", "events:manage",
+  "attachments:read", "labels:manage", "events:read", "events:manage", "automations:read", "automations:manage",
 ] as const satisfies readonly Scope[];
 
 export const MAX_KEY_RESTRICTION_IDS = 100;

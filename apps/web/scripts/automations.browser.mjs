@@ -1,0 +1,78 @@
+// Run against an isolated English fixture with two or more enabled, editable rules.
+// The caller supplies an authenticated Playwright Page. Reorder is verified after
+// a reload, then reversed. Changes made in the editor are discarded.
+import assert from 'node:assert/strict'
+
+export async function testAutomations(page, origin) {
+  const button = name => page.getByRole('button', { name, exact: true })
+  const combo = name => page.getByRole('combobox', { name, exact: true })
+  const option = name => page.getByRole('option', { name, exact: true })
+  const handles = page.locator('main button[aria-label^="Reorder "]')
+  const names = () => handles.evaluateAll(items => items.map(i => i.getAttribute('aria-label')))
+  async function reorder(index, key) {
+    await handles.nth(index).focus()
+    await page.keyboard.press('Space')
+    await page.locator('main button[aria-pressed="true"][aria-label^="Reorder "]').waitFor()
+    const live = page.locator('main [aria-live="assertive"]').first()
+    // Wait for collision detection to measure the rows before moving.
+    await live.getByText(/was moved over/).waitFor({ state: 'attached' })
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    const before = await live.textContent()
+    await page.keyboard.press(key)
+    await page.waitForFunction(previous => {
+      const current = document.querySelector('main [aria-live="assertive"]')?.textContent
+      return current !== previous && current?.includes('was moved over')
+    }, before)
+    const response = page.waitForResponse(r => r.request().method() === 'POST' && r.url().startsWith(origin))
+    await page.keyboard.press('Space')
+    assert((await response).ok())
+    await page.reload()
+    await handles.nth(1).waitFor()
+  }
+  await page.goto(origin + '/automations')
+  await handles.nth(1).waitFor()
+  const [first, second, ...rest] = await names()
+  await reorder(0, 'ArrowDown')
+  assert.deepEqual(await names(), [second, first, ...rest])
+  await reorder(1, 'ArrowUp')
+  assert.deepEqual(await names(), [first, second, ...rest])
+
+  await page.goto(origin + '/automations/new?template=invoices')
+  await combo('Field').first().waitFor()
+  assert.equal(await combo('Field').count(), 2)
+  await button('Add condition').click()
+  await button('Add group').click()
+  assert.equal(await combo('Field').count(), 4)
+  await button('Add group').first().click()
+  assert.equal(await button('Add group').count(), 2)
+  assert.equal(await combo('Field').count(), 5)
+  await button('Remove').nth(6).click()
+  await page.getByText('Add at least one condition.').waitFor()
+  assert(await button('Save').isDisabled())
+  await button('Remove').nth(5).click()
+  assert.equal(await combo('Field').count(), 4)
+  await combo('Field').first().click()
+  await option('Size').click()
+  await combo('Operator').first().click()
+  await option('greater than').waitFor()
+  assert.equal(await option('contains').count(), 0)
+  await option('greater than').click()
+  await combo('Field').first().click()
+  await option('Subject').click()
+  await combo('Operator').first().click()
+  await option('matches regex').click()
+  await page.getByLabel('Value', { exact: true }).first().fill('[')
+  await page.getByText('Invalid regular expression.').waitFor()
+  assert(await button('Save').isDisabled())
+  await button('Add action').click()
+  assert(await page.getByRole('menuitem', { name: 'Add labels' }).isDisabled())
+  await page.getByRole('menuitem', { name: 'Drop' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Drop' }).click()
+  assert(await button('Add action').isDisabled())
+  assert.equal(await combo('Action').count(), 1)
+  await page.getByText('Matching messages are discarded and never stored.').waitFor()
+  const dialog = page.waitForEvent('dialog').then(d => d.accept())
+  await page.getByRole('link', { name: 'Cancel' }).click()
+  await dialog
+  await handles.nth(1).waitFor()
+}

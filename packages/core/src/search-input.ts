@@ -1,3 +1,4 @@
+import { messageFolderSchema } from "./mail-input";
 import { paginationSchema, ValidationError } from "@openagentinbox/shared";
 import { z } from "zod";
 import { aiProviderPresetIds } from "./ai-provider-presets";
@@ -8,6 +9,7 @@ export const searchQuerySchema = paginationSchema.extend({
   query: z.string().trim().min(1).max(300),
   inboxId: identifier.optional(),
   organizationId: identifier.optional(),
+  folder: messageFolderSchema.optional(),
   direction: z.enum(["inbound", "outbound"]).optional(),
   labelId: identifier.optional(),
   enhanced_search: z.boolean().default(false),

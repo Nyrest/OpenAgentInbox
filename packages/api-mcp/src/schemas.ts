@@ -16,7 +16,7 @@ export const summary = messageSchema.extend({
   organizationId: id,
   fromAddress: z.string(), fromName: z.string().nullable(),
   status: z.enum(["received", "queued", "sending", "sent", "failed", "unknown", "cancelled"]),
-  readAt: date.nullable(), archivedAt: date.nullable(), starred: z.boolean(),
+  trashedAt: date.nullable(), spamAt: date.nullable(), readAt: date.nullable(), archivedAt: date.nullable(), starred: z.boolean(),
   messageAt: date, updatedAt: date,
 });
 export const attachment = attachmentSchema.extend({

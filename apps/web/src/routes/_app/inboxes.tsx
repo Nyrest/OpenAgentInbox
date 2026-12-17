@@ -57,22 +57,20 @@ import { getDomainSetup, listVerifiedDomainOptions } from '@/server/domains.func
 import {
   addInboxAccessRule,
   addInboxAlias,
-  addInboxAutomationRule,
   createInbox,
   deleteInbox,
   listInboxAccessRules,
   listInboxAliases,
-  listInboxAutomationRules,
   listInboxes,
   listInboxMembers,
   removeInboxAccessRule,
   removeInboxAlias,
-  removeInboxAutomationRule,
   removeInboxMember,
   setInboxMember,
   updateInbox,
 } from '@/server/inboxes.functions'
-import { labelsOptions } from '@/lib/queries/inbox'
+import { automationOptions } from '@/lib/queries/automations'
+import { InboxAutomations } from '@/components/automations/list'
 
 const inboxesSearchSchema = z.object({
   manage: z.string().optional(),
@@ -568,7 +566,6 @@ function InboxSettingsModalContent({
   const [isCatchAll, setIsCatchAll] = useState(Boolean(inbox.isCatchAll))
   const [saving, setSaving] = useState(false)
   const [savingAlias, setSavingAlias] = useState(false)
-  const [savingAutomation, setSavingAutomation] = useState(false)
 
   const [tab, setTab] = useState('general')
   const members = queryOptions({
@@ -583,11 +580,7 @@ function InboxSettingsModalContent({
     queryKey: ['inbox-access', inbox.id],
     queryFn: () => listInboxAccessRules({ data: { inboxId: inbox.id } }),
   })
-  const automation = queryOptions({
-    queryKey: ['inbox-automation', inbox.id],
-    queryFn: () => listInboxAutomationRules({ data: { inboxId: inbox.id } }),
-  })
-  const labels = labelsOptions(inbox.id)
+  const automation = automationOptions(organizationId, inbox.id)
   const workspaceMembers = membersOptions(organizationId)
   const domains = verifiedDomainsOptions(organizationId)
   const membersQuery = useQuery({ ...members, enabled: tab === 'members' })
@@ -596,7 +589,6 @@ function InboxSettingsModalContent({
   const domainsQuery = useQuery({ ...domains, enabled: tab === 'aliases' })
   const accessQuery = useQuery({ ...access, enabled: tab === 'access' })
   const automationQuery = useQuery({ ...automation, enabled: tab === 'automation' })
-  const labelsQuery = useQuery({ ...labels, enabled: tab === 'automation' })
   const orgMembers = orgMembersQuery.data ?? []
   const verifiedDomains = domainsQuery.data ?? []
 
@@ -607,17 +599,6 @@ function InboxSettingsModalContent({
   const [accessAction, setAccessAction] = useState<'allow' | 'block'>('block')
   const [accessOp, setAccessOp] = useState<'receive' | 'send' | 'reply'>('receive')
   const [accessPattern, setAccessPattern] = useState('')
-
-  const [ruleName, setRuleName] = useState('')
-  const [ruleAction, setRuleAction] = useState<'forward' | 'reply' | 'label' | 'filter'>('forward')
-  const [condFrom, setCondFrom] = useState('')
-  const [condSubject, setCondSubject] = useState('')
-  const [forwardTo, setForwardTo] = useState('')
-  const [replySubject, setReplySubject] = useState('')
-  const [replyBody, setReplyBody] = useState('')
-  const [ruleLabelId, setRuleLabelId] = useState('')
-  const [filterRead, setFilterRead] = useState(true)
-  const [filterArchive, setFilterArchive] = useState(false)
 
   const selectedAliasDomain = verifiedDomains.find((domain) => domain.id === aliasDomainId) ?? verifiedDomains[0]
 
@@ -645,58 +626,6 @@ function InboxSettingsModalContent({
       notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
     } finally {
       setSaving(false)
-    }
-  }
-
-  async function handleAddAutomation(event: FormEvent) {
-    event.preventDefault()
-    if (savingAutomation) return
-    setSavingAutomation(true)
-    const conditions = {
-      ...(condFrom.trim() ? { from: condFrom.trim() } : {}),
-      ...(condSubject.trim() ? { subjectContains: condSubject.trim() } : {}),
-    }
-    try {
-      if (ruleAction === 'forward') {
-        await addInboxAutomationRule({
-          data: { inboxId: inbox.id, rule: { name: ruleName.trim(), action: 'forward', conditions, options: { to: forwardTo.trim() } } },
-        })
-      } else if (ruleAction === 'reply') {
-        await addInboxAutomationRule({
-          data: {
-            inboxId: inbox.id,
-            rule: {
-              name: ruleName.trim(),
-              action: 'reply',
-              conditions,
-              options: { ...(replySubject.trim() ? { subject: replySubject.trim() } : {}), text: replyBody },
-            },
-          },
-        })
-      } else if (ruleAction === 'label') {
-        await addInboxAutomationRule({
-          data: { inboxId: inbox.id, rule: { name: ruleName.trim(), action: 'label', conditions, options: { labelId: ruleLabelId } } },
-        })
-      } else {
-        await addInboxAutomationRule({
-          data: {
-            inboxId: inbox.id,
-            rule: { name: ruleName.trim(), action: 'filter', conditions, options: { read: filterRead, archive: filterArchive } },
-          },
-        })
-      }
-      setRuleName('')
-      setCondFrom('')
-      setCondSubject('')
-      setForwardTo('')
-      setReplySubject('')
-      setReplyBody('')
-      void queryClient.invalidateQueries({ queryKey: ['inbox-automation', inbox.id] })
-      notify(t('common.savedSuccessfully'), 'success')
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
-    } finally {
-      setSavingAutomation(false)
     }
   }
 
@@ -738,7 +667,6 @@ function InboxSettingsModalContent({
             </TabsTrigger>
             <TabsTrigger value="automation" className="gap-1.5" prefetch={() => {
               void queryClient.prefetchQuery(automation)
-              void queryClient.prefetchQuery(labels)
             }}>
               <Sparkles className="size-3.5" />
               <span>{t('inboxes.tabs.automation')}</span>
@@ -993,104 +921,8 @@ function InboxSettingsModalContent({
           </TabsContent>
 
           <TabsContent value="automation" className="space-y-4"
-            loading={automationQuery.isLoading || labelsQuery.isLoading}
-            failed={automationQuery.isLoadingError || labelsQuery.isLoadingError}>
-            <p className="text-xs text-muted-foreground">{t('inboxes.automationHint')}</p>
-            <form onSubmit={handleAddAutomation} className="space-y-3 rounded-lg border bg-muted/50 p-4">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <Label>{t('inboxes.ruleName')}</Label>
-                  <Input value={ruleName} onChange={(e) => setRuleName(e.target.value)} required />
-                </div>
-                <div className="space-y-1">
-                  <Label>{t('common.actions')}</Label>
-                  <Select value={ruleAction} onValueChange={(v) => setRuleAction(v as typeof ruleAction)}>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="forward">{t('inboxes.ruleAction.forward')}</SelectItem>
-                      <SelectItem value="reply">{t('inboxes.ruleAction.reply')}</SelectItem>
-                      <SelectItem value="label">{t('inboxes.ruleAction.label')}</SelectItem>
-                      <SelectItem value="filter">{t('inboxes.ruleAction.filter')}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <Label>{t('inboxes.conditionFrom')}</Label>
-                  <Input value={condFrom} onChange={(e) => setCondFrom(e.target.value)} placeholder="@example.com" />
-                </div>
-                <div className="space-y-1">
-                  <Label>{t('inboxes.conditionSubject')}</Label>
-                  <Input value={condSubject} onChange={(e) => setCondSubject(e.target.value)} />
-                </div>
-              </div>
-
-              {ruleAction === 'forward' && (
-                <div className="space-y-1">
-                  <Label>{t('inboxes.forwardTo')}</Label>
-                  <Input type="email" value={forwardTo} onChange={(e) => setForwardTo(e.target.value)} required />
-                </div>
-              )}
-              {ruleAction === 'reply' && (
-                <div className="space-y-2">
-                  <Input value={replySubject} onChange={(e) => setReplySubject(e.target.value)} placeholder={t('inboxes.replySubject')} />
-                  <Textarea rows={3} value={replyBody} onChange={(e) => setReplyBody(e.target.value)} placeholder={t('inboxes.replyBody')} required />
-                </div>
-              )}
-              {ruleAction === 'label' && (
-                <Select value={ruleLabelId} onValueChange={setRuleLabelId}>
-                  <SelectTrigger>
-                    <SelectValue placeholder={t('inbox.labels')} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(labelsQuery.data ?? []).map((lbl) => (
-                      <SelectItem key={lbl.id} value={lbl.id}>
-                        {lbl.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-              {ruleAction === 'filter' && (
-                <div className="flex flex-wrap gap-4 text-xs">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <Checkbox checked={filterRead} onCheckedChange={(v) => setFilterRead(Boolean(v))} />
-                    <span>{t('inboxes.markAsRead')}</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <Checkbox checked={filterArchive} onCheckedChange={(v) => setFilterArchive(Boolean(v))} />
-                    <span>{t('inboxes.archiveImmediately')}</span>
-                  </label>
-                </div>
-              )}
-
-              <Button type="submit" size="sm" loading={savingAutomation}>
-                <Sparkles className="size-3.5" />
-                <span>{t('common.add')}</span>
-              </Button>
-            </form>
-
-            <div className="space-y-1.5">
-              {(automationQuery.data ?? []).map((rule) => (
-                <div key={rule.id} className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-semibold truncate">{rule.name}</span>
-                    <Badge variant="secondary">{t(`inboxes.ruleAction.${rule.action}`)}</Badge>
-                  </div>
-                  <ActionButton
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={async () => {
-                      await removeInboxAutomationRule({ data: { inboxId: inbox.id, ruleId: rule.id } })
-                      void queryClient.invalidateQueries({ queryKey: ['inbox-automation', inbox.id] })
-                    }}
-                  >
-                    <Trash2 className="size-3.5 text-destructive" />
-                  </ActionButton>
-                </div>
-              ))}
-            </div>
+            loading={automationQuery.isLoading} failed={automationQuery.isLoadingError}>
+            <InboxAutomations rows={automationQuery.data ?? []} inboxId={inbox.id} />
           </TabsContent>
         </Tabs>
       </DialogBody>

@@ -101,3 +101,8 @@ export function sanitizeEmailHtml(
     },
   });
 }
+
+export function emailHtmlText(html: string) {
+  return sanitizeHtml(html, { allowedTags: [], allowedAttributes: {}, textFilter: text => text + " " })
+    .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&").replace(/\s+/g, " ").trim();
+}

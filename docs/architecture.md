@@ -28,7 +28,7 @@ OpenAgentInbox is an open-source, self-hosted, multi-user, agent-native email pl
    - `provider_connections` (one driver and encrypted credential set, capability cache, health and archive status).
    - `domains` (DNS verification, Cloudflare zone ID and one service selection projected onto the existing organization-scoped routing columns), `domain_dns_records`. Verified names are unique across workspaces.
 4. **Inboxes, Access Controls & Automation:**
-   - `inboxes` and `inbox_aliases` store full addresses on verified domains with globally unique mail addresses. Each domain can have one catch-all inbox. `inbox_members` grants inbox-level access. `inbox_access_rules` and `inbox_automation_rules` control filtering, replies, and forwarding.
+   - `inboxes` and `inbox_aliases` store full addresses on verified domains with globally unique mail addresses. Each domain can have one catch-all inbox. `inbox_members` grants inbox-level access. `inbox_access_rules` control access before ordered workspace `automations` run on incoming mail. Each match records its revision and action results in `automation_runs`.
 5. **Email Engine:**
    - `threads` (org/inbox scoped, normalized subject, last message timestamp, participants summary).
    - `messages` (raw `.eml` storage key, `Message-ID`, `In-Reply-To`, `References`, headers JSONB, sanitized HTML + plain text, direction, status, `tsvector` generated/maintained column).

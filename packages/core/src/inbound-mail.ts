@@ -1,19 +1,22 @@
 import {
-  attachments, backgroundJobs, domains, failBackgroundJob, inboxAccessRules, inboxAliases, inboxAutomationRules, inboxes, inboundDedup, labels,
-  messageLabels, messageRecipients, messages, organization, outboxEvents, providerConnections, threads,
+  attachments, automationRuns, automations, backgroundJobs, domains, failBackgroundJob, inboxAccessRules, inboxAliases, inboxes, inboundDedup,
+  messageRecipients, messages, organization, outboxEvents, providerConnections, threads,
 } from "@openagentinbox/db";
 import { limitMimeSource, normalizeSubject, parseMime, sanitizeEmailHtml, type MimeSource, type ParsedMessage } from "@openagentinbox/mail-engine";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@openagentinbox/shared";
 import { and, desc, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { ATTACHMENT_EXTRACT_JOB } from "./attachment-service";
+import { ATTACHMENT_EXTRACT_JOB, STORAGE_DELETE_JOB } from "./attachment-service";
 import { domainOf, inboundTargets, subaddressOf } from "./inbound-routing";
-import { inboxAutomationRuleSchema, isInboxAddressAllowed, matchesInboxAddress } from "./inbox-service";
+import { isInboxAddressAllowed } from "./inbox-service";
 import { mailAddressSchema } from "./mail-input";
 import { discardUnreferenced, inlineAttachmentPath, storagePath, type MailContext, type MailTransaction } from "./mail-storage";
-import { mailFingerprint, NoSendingProviderError, queueOutbound, saveThread } from "./outbound-mail";
+import { AutomationBudgetError, mailFingerprint, NoSendingProviderError, queueOutbound, saveThread } from "./outbound-mail";
 
-export const MAIL_AUTOMATION_JOB = "mail.automation";
+import { buildMessageFacts, storedMessageFacts } from "./automation-engine";
+import { applyAutomation, automationPlan, enabledAutomations, parseStoredAutomation, MAIL_AUTOMATION_JOB } from "./automation-execution";
+
+export { MAIL_AUTOMATION_JOB };
 
 export type InboundMail = {
   organizationId: string;
@@ -28,33 +31,6 @@ export type InboundMail = {
 };
 
 type MailJob = typeof backgroundJobs.$inferSelect;
-type AutomationRule = typeof inboxAutomationRules.$inferSelect;
-
-function matchingAutomationRule(rule: AutomationRule, fromAddress: string, subject: string, recipients: readonly string[]) {
-  const parsed = inboxAutomationRuleSchema.safeParse({
-    name: rule.name, action: rule.action, conditions: rule.conditions, options: rule.options,
-  });
-  if (!parsed.success) return;
-  const { from, recipient, subjectContains } = parsed.data.conditions ?? {};
-  if (from && !matchesInboxAddress(from, fromAddress)) return;
-  if (recipient && !recipients.some((email) => matchesInboxAddress(recipient, email))) return;
-  if (subjectContains && !subject.toLowerCase().includes(subjectContains.toLowerCase())) return;
-  return parsed.data;
-}
-
-async function applyLabel(tx: MailTransaction, inboxId: string, messageId: string, labelId: string) {
-  const [label] = await tx.select({ id: labels.id }).from(labels)
-    .where(and(eq(labels.id, labelId), eq(labels.inboxId, inboxId))).for("key share");
-  if (label) await tx.insert(messageLabels).values({ inboxId, messageId, labelId }).onConflictDoNothing();
-}
-
-async function recordAutomationApplied(tx: MailTransaction, inbox: typeof inboxes.$inferSelect, messageId: string, ruleId: string) {
-  await tx.insert(outboxEvents).values({
-    organizationId: inbox.organizationId, inboxId: inbox.id, eventType: "automation.applied",
-    metadata: { messageId, ruleId },
-  });
-}
-
 async function getInboundInbox(
   db: Pick<MailTransaction, "select">, mail: InboundMail, lock = false,
 ) {
@@ -136,7 +112,7 @@ export async function ingestInbound(context: MailContext, mail: InboundMail) {
   const parts: Array<typeof attachments.$inferInsert> = [];
   const inline = new Map<string, string>();
   try {
-    await storage.upload(rawStorageKey, limitMimeSource(mail.raw), { contentType: "message/rfc822" });
+    const raw = await storage.upload(rawStorageKey, limitMimeSource(mail.raw), { contentType: "message/rfc822" });
     const parsed = await parseMime(await storage.download(rawStorageKey), async (part) => {
       const partId = crypto.randomUUID();
       const storageKey = storagePath(inbox.organizationId, inbox.id, `attachment/${partId}`);
@@ -179,13 +155,26 @@ export async function ingestInbound(context: MailContext, mail: InboundMail) {
         await tx.insert(inboundDedup).values({ inboxId: inbox.id, providerMessageKey: scopedKey });
         return { status: "blocked" as const, messageId: null };
       }
+      const enabled = await enabledAutomations(tx, current);
+      const plan = enabled.length ? automationPlan(enabled,
+        buildMessageFacts({ ...parsed, attachments: parts, size: raw.sizeBytes }, mail.route, current)) : [];
+      if (plan[0]?.actions[0]?.type === "drop") {
+        await tx.insert(inboundDedup).values({ inboxId: current.id, providerMessageKey: scopedKey });
+        // Platform jobs survive organization deletion and retry if the immediate cleanup fails.
+        await tx.insert(backgroundJobs).values(staged.map(key => ({
+          jobType: STORAGE_DELETE_JOB, idempotencyKey: key, payload: { key, organizationId: current.organizationId },
+          maxAttempts: 24,
+        })));
+        await applyAutomation(tx, current, null, plan[0]);
+        return { status: "dropped" as const, messageId: null };
+      }
       const date = parsed.date ?? new Date();
       const threadId = await saveThread(tx, current, await findThread(tx, current.id, parsed, date), parsed.subject,
         [senderAddress, ...recipients.flat().map(({ address }) => address)].filter(Boolean), date);
       await tx.insert(messages).values({
         id, organizationId: current.organizationId, inboxId: current.id, threadId, rawStorageKey,
         inboundProviderConnectionId: mail.providerConnectionId, rawIsOriginal: mail.originalRaw ?? true,
-        subaddress,
+        subaddress, envelopeRecipient: recipient ?? current.email, rawSize: raw.sizeBytes,
         messageId: parsed.messageId, inReplyTo: parsed.inReplyTo, references: parsed.references, headersJson: parsed.headers,
         fromAddress: senderAddress, fromName: sender?.name, replyTo: parsed.replyTo, subject: parsed.subject,
         textBody: parsed.text, htmlBody: parsed.html,
@@ -201,24 +190,11 @@ export async function ingestInbound(context: MailContext, mail: InboundMail) {
       await tx.insert(outboxEvents).values({
         organizationId: current.organizationId, inboxId: current.id, eventType: "message.received", metadata: { messageId: id, threadId },
       });
-      // Webhook matching can start as soon as the received event commits.
-      const labelRules = await tx.select().from(inboxAutomationRules).where(and(
-        eq(inboxAutomationRules.inboxId, current.id), eq(inboxAutomationRules.enabled, true), eq(inboxAutomationRules.action, "label"),
-      )).orderBy(inboxAutomationRules.createdAt, inboxAutomationRules.id);
-      const recipientAddresses = rows.map(({ email }) => email);
-      for (const rule of labelRules) {
-        const matched = matchingAutomationRule(rule, senderAddress, parsed.subject, recipientAddresses);
-        if (matched?.action !== "label") continue;
-        await applyLabel(tx, current.id, id, matched.options.labelId);
-        await recordAutomationApplied(tx, current, id, rule.id);
-      }
-      await tx.insert(backgroundJobs).values([
-        { organizationId: current.organizationId, jobType: MAIL_AUTOMATION_JOB, idempotencyKey: id, payload: { messageId: id, labelsApplied: true } },
-        ...parts.map((part) => ({
-          organizationId: current.organizationId, jobType: ATTACHMENT_EXTRACT_JOB, idempotencyKey: part.id,
-          payload: { attachmentId: part.id! },
-        })),
-      ]);
+      for (const match of plan) await applyAutomation(tx, current, id, match);
+      if (parts.length) await tx.insert(backgroundJobs).values(parts.map((part) => ({
+        organizationId: current.organizationId, jobType: ATTACHMENT_EXTRACT_JOB, idempotencyKey: part.id,
+        payload: { attachmentId: part.id! },
+      })));
       return { status: "received" as const, messageId: id };
     });
     if (result.status !== "received") await discardUnreferenced(context, staged);
@@ -245,79 +221,91 @@ export async function processAutomationJob(context: MailContext, job: MailJob): 
   if (job.jobType !== MAIL_AUTOMATION_JOB || !job.organizationId || typeof job.payload.messageId !== "string" || !job.lockToken) return;
   const { db } = context;
   const [source] = await db.select({ message: messages, inbox: inboxes }).from(messages)
-    .innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.active, true)))
+    .innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.organizationId, messages.organizationId)))
     .innerJoin(backgroundJobs, and(eq(backgroundJobs.id, job.id), eq(backgroundJobs.lockToken, job.lockToken),
       eq(backgroundJobs.status, "running"), sql`${backgroundJobs.leaseExpiresAt} > now()`))
     .where(and(eq(messages.id, job.payload.messageId), eq(messages.organizationId, job.organizationId), eq(messages.direction, "inbound")));
   if (!source) return;
   const { message, inbox } = source;
-  const [rules, recipients, aliases] = await Promise.all([
-    db.select().from(inboxAutomationRules).where(and(eq(inboxAutomationRules.inboxId, inbox.id), eq(inboxAutomationRules.enabled, true)))
-      .orderBy(inboxAutomationRules.createdAt, inboxAutomationRules.id),
-    db.select({ email: messageRecipients.email }).from(messageRecipients).where(eq(messageRecipients.messageId, message.id)),
-    db.select({ email: inboxAliases.email }).from(inboxAliases).where(and(eq(inboxAliases.inboxId, inbox.id), eq(inboxAliases.active, true))),
-  ]);
-  const mailboxAddresses = new Set([inbox.email, ...aliases.map(({ email }) => email)].map((email) => email.toLowerCase()));
-  const recipientAddresses = recipients.map(({ email }) => email);
-  let missingProvider = false;
-  for (const rule of rules) {
-    // Jobs queued before label assignment moved to ingestion still apply their label rules here.
-    if (rule.action === "label" && job.payload.labelsApplied === true) continue;
-    const parsedRule = matchingAutomationRule(rule, message.fromAddress, message.subject, recipientAddresses);
-    if (!parsedRule) continue;
-    if (parsedRule.action === "label" || parsedRule.action === "filter") {
-      await db.transaction(async (tx) => {
-        await tx.select({ id: messages.id }).from(messages).where(eq(messages.id, message.id)).for("update");
+  const { runId, actionId, legacy } = job.payload;
+  if (typeof runId !== "string") {
+    // Pre-0008 jobs have no run. Only consider unedited migrated rules.
+    await db.transaction(async tx => {
+      await tx.select({ id: organization.id }).from(organization).where(eq(organization.id, inbox.organizationId)).for("share");
+      await tx.select({ id: messages.id }).from(messages).where(eq(messages.id, message.id)).for("update");
+      const recipients = await tx.select().from(messageRecipients).where(eq(messageRecipients.messageId, message.id));
+      const parts = await tx.select({ filename: attachments.filename, mimeType: attachments.mimeType,
+        contentDisposition: attachments.contentDisposition }).from(attachments).where(eq(attachments.messageId, message.id));
+      const facts = storedMessageFacts(message, inbox.email, recipients, parts);
+      for (const rule of automationPlan(await enabledAutomations(tx, inbox, true), facts)) {
+        if (job.payload.labelsApplied && rule.actions[0]?.type === "addLabels") continue;
         const [applied] = await tx.select({ id: outboxEvents.id }).from(outboxEvents).where(and(
           eq(outboxEvents.inboxId, inbox.id), eq(outboxEvents.eventType, "automation.applied"),
           eq(sql`${outboxEvents.metadata}->>'messageId'`, message.id), eq(sql`${outboxEvents.metadata}->>'ruleId'`, rule.id),
         )).limit(1);
-        if (applied) return;
-        if (parsedRule.action === "label") {
-          await applyLabel(tx, inbox.id, message.id, parsedRule.options.labelId);
-        } else {
-          const { read, archive } = parsedRule.options;
-          const now = new Date();
-          await tx.update(messages).set({
-            readAt: read === undefined ? undefined : read ? now : null,
-            archivedAt: archive === undefined ? undefined : archive ? now : null, updatedAt: now,
-          }).where(eq(messages.id, message.id));
-        }
-        await recordAutomationApplied(tx, inbox, message.id, rule.id);
-      });
-      continue;
-    }
-    if (preventAutomationLoop(message, mailboxAddresses)) continue;
-    const fingerprint = mailFingerprint({ messageId: message.id, ruleId: rule.id });
-    const references = [...new Set([...message.references, ...(message.messageId ? [message.messageId] : [])])];
-    const returnPath = message.headersJson.find(({ name }) => /^return-path$/i.test(name))?.value?.trim().replace(/^<|>$/g, "");
-    const to = mailAddressSchema.safeParse({
-      address: parsedRule.action === "reply" ? returnPath || message.fromAddress : parsedRule.options.to,
-    });
-    if (!to.success || mailboxAddresses.has(to.data.address.toLowerCase())) continue;
-    try {
-      await queueOutbound(context, {
-        inboxId: inbox.id, idempotencyKey: `automation:${fingerprint}`, fingerprint, threadId: message.threadId,
-        to: [to.data], references, inReplyTo: message.messageId,
-        mode: parsedRule.action === "reply" ? "auto-reply" : "auto-forward",
-        subject: parsedRule.action === "reply" ? parsedRule.options.subject ?? `Re: ${message.subject}` : `Fwd: ${message.subject}`,
-        textBody: parsedRule.action === "reply" ? parsedRule.options.text : forwardedText(message),
-        htmlBody: parsedRule.action === "forward" ? forwardedHtml(message) : undefined,
-        sourceAttachments: parsedRule.action === "forward"
-          ? await db.select().from(attachments).where(eq(attachments.messageId, message.id)) : undefined,
-      }, undefined, inbox.organizationId);
-    } catch (error) {
-      if (error instanceof NoSendingProviderError) {
-        missingProvider = true;
-        console.warn(JSON.stringify({
-          event: "automation_send_failed", reason: "no_send_provider", inboxId: inbox.id, ruleId: rule.id,
-        }));
-      } else if (!(error instanceof ForbiddenError || error instanceof ConflictError)) {
-        throw error;
+        if (!applied) await applyAutomation(tx, inbox, message.id, rule, true);
       }
-    }
+    });
+    return;
   }
-  if (missingProvider) await failBackgroundJob(db, job.id, job.lockToken, { safeError: "no_send_provider" });
+  const scope = and(eq(automationRuns.id, runId), eq(automationRuns.organizationId, inbox.organizationId),
+    eq(automationRuns.inboxId, inbox.id), eq(automationRuns.messageId, message.id));
+  const [match] = await db.select({ rule: automations, run: automationRuns }).from(automationRuns)
+    .innerJoin(automations, eq(automations.id, automationRuns.automationId)).where(scope);
+  if (!match || !match.run.actionResults.some(r => r.actionId === actionId && r.status === "queued")) return;
+  const { rule, run } = match;
+  async function finish(status: "done" | "failed" | "skipped", error?: string) {
+    await db.transaction(async tx => {
+      const [current] = await tx.select().from(automationRuns).where(scope).for("update");
+      if (!current) return;
+      const results = current.actionResults;
+      const result = results.find(r => r.actionId === actionId);
+      if (!result || result.status !== "queued") return;
+      result.status = status;
+      if (error) result.error = error;
+      const failures = results.filter(r => r.status === "failed").length;
+      await tx.update(automationRuns).set({ actionResults: results,
+        status: !failures ? "applied" : failures === results.length ? "failed" : "partial" }).where(scope);
+    });
+    if (error) console.warn(JSON.stringify({ event: "automation_send_failed", reason: error, inboxId: inbox.id, automationId: rule.id, actionId }));
+  }
+  if (!inbox.active || !rule.enabled || rule.revision !== run.revision || (rule.inboxIds && !rule.inboxIds.includes(inbox.id))) {
+    return finish("skipped");
+  }
+  const action = (await parseStoredAutomation(db, rule))?.actions.find(a => a.id === actionId);
+  if (!action || (action.type !== "autoReply" && action.type !== "forward")) return finish("skipped");
+  const aliases = await db.select({ email: inboxAliases.email }).from(inboxAliases)
+    .where(and(eq(inboxAliases.inboxId, inbox.id), eq(inboxAliases.active, true)));
+  const mailbox = new Set([inbox.email, ...aliases.map(a => a.email)].map(email => email.toLowerCase()));
+  if (preventAutomationLoop(message, mailbox)) return finish("skipped");
+  const returnPath = message.headersJson.find(h => /^return-path$/i.test(h.name))?.value.trim().replace(/^<|>$/g, "");
+  const targets = action.type === "forward" ? action.to : [returnPath || message.fromAddress];
+  const to = mailAddressSchema.array().safeParse(targets.map(address => ({ address })));
+  if (!to.success || to.data.some(a => mailbox.has(a.address.toLowerCase()))) return finish("skipped");
+  const fingerprint = legacy ? mailFingerprint({ messageId: message.id, ruleId: rule.id }) : mailFingerprint({ runId, actionId });
+  try {
+    await queueOutbound(context, {
+      inboxId: inbox.id, fingerprint, idempotencyKey: legacy ? `automation:${fingerprint}` : job.idempotencyKey!,
+      automation: { id: rule.id, revision: run.revision }, threadId: message.threadId, to: to.data,
+      references: [...new Set([...message.references, ...(message.messageId ? [message.messageId] : [])])], inReplyTo: message.messageId,
+      mode: action.type === "autoReply" ? "auto-reply" : "auto-forward",
+      subject: action.type === "autoReply" ? action.subject ?? `Re: ${message.subject}` : `Fwd: ${message.subject}`,
+      textBody: action.type === "autoReply" ? action.text : forwardedText(message),
+      htmlBody: action.type === "forward" ? forwardedHtml(message) : undefined,
+      sourceAttachments: action.type === "forward"
+        ? await db.select().from(attachments).where(eq(attachments.messageId, message.id)) : undefined,
+    }, undefined, inbox.organizationId);
+  } catch (error) {
+    const reason = error instanceof NoSendingProviderError ? "no_send_provider"
+      : error instanceof AutomationBudgetError ? "rate limited"
+      : error instanceof ForbiddenError ? "forbidden"
+      : error instanceof ConflictError || error instanceof ValidationError ? "invalid send" : undefined;
+    if (!reason && job.attempts < job.maxAttempts) throw error;
+    await finish("failed", reason ?? "send failed");
+    await failBackgroundJob(db, job.id, job.lockToken, { safeError: reason ?? "send failed" });
+    return;
+  }
+  await finish("done");
 }
 
 export function forwardedText(message: typeof messages.$inferSelect, introduction?: string | null): string {

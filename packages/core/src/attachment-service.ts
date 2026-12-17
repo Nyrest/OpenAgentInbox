@@ -133,6 +133,8 @@ export class AttachmentService {
     const key = job.payload.key;
     if (!key.startsWith(`mail/${encodeURIComponent(organizationId)}/`)) return;
     const [referenced] = await this.db.select({ id: attachments.id }).from(attachments).where(eq(attachments.storageKey, key));
-    if (!referenced) await this.storage.delete(key);
+    if (referenced) return;
+    const [raw] = await this.db.select({ id: messages.id }).from(messages).where(eq(messages.rawStorageKey, key)).limit(1);
+    if (!raw) await this.storage.delete(key);
   }
 }

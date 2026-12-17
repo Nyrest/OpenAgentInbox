@@ -1,3 +1,4 @@
+import { AutomationService } from "../src/automation-service";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
 import {
@@ -396,13 +397,13 @@ test("inboxes enforce tenant membership, address uniqueness, rules and durable d
   expect(isInboxAddressAllowed(rules, "reply", "another@example.com")).toBe(true);
 
   await db.insert(labels).values({ id: "foreign-label", inboxId: second.id, name: "Foreign" });
-  await expect(inboxService.addAutomationRule(owner, inbox.id, {
-    action: "label", name: "Forbidden label", options: { labelId: "foreign-label" },
-  })).rejects.toBeInstanceOf(NotFoundError);
-  const rule = await inboxService.addAutomationRule(owner, inbox.id, { action: "filter", name: "Archive", options: { archive: true } });
-  expect((await inboxService.updateAutomationRule(owner, inbox.id, rule.id, {
-    action: "filter", name: "Read and archive", options: { archive: true, read: true },
-  })).options).toEqual({ archive: true, read: true });
+  const automation = new AutomationService(db, authz);
+  const rule = await automation.create(owner, "org-a", {
+    inboxIds: [inbox.id], name: "Archive", trigger: { match: "all" }, actions: [{ id: "a", type: "archive" }],
+  });
+  expect((await automation.update(owner, "org-a", rule.id, {
+    actions: [{ id: "a", type: "archive" }, { id: "b", type: "markRead" }],
+  })).revision).toBe(2);
 
   await db.insert(threads).values({ id: "purge-thread", organizationId: "org-a", inboxId: inbox.id });
   await db.insert(messages).values({

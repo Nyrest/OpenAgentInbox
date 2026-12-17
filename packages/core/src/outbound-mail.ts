@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  attachments, backgroundJobs, deliveryEvents, domains, drafts, inboxAccessRules, inboxes, messageRecipients, messages, outboundAttempts, outboundSendReceipts,
+  attachments, automations, backgroundJobs, deliveryEvents, domains, drafts, inboxAccessRules, inboxes, messageRecipients, messages, outboundAttempts, outboundSendReceipts,
   organization, outboxEvents, providerConnections, scheduledMessages, threads,
 } from "@openagentinbox/db";
 import { composeMime, limitMimeSource, normalizeMessageId, normalizeSubject, sanitizeEmailHtml, type MailAddress } from "@openagentinbox/mail-engine";
@@ -12,6 +12,7 @@ import { isInboxAddressAllowed } from "./inbox-service";
 import { discardUnreferenced, inlineAttachmentPath, readStoredObject, storagePath, type MailContext, type MailTransaction, type StoredAttachment } from "./mail-storage";
 
 export const MAIL_SEND_JOB = "mail.send";
+export class AutomationBudgetError extends ConflictError {}
 export class NoSendingProviderError extends ConflictError {
   constructor() { super("The inbox's domain has no sending provider"); }
 }
@@ -45,6 +46,7 @@ export type OutgoingMail = {
   threadId?: string | null;
   inReplyTo?: string | null;
   references?: string[];
+  automation?: { id: string; revision: number };
   mode?: "reply" | "forward" | "auto-reply" | "auto-forward";
   sourceAttachments?: StoredAttachment[];
   draft?: { id: string; revision?: number };
@@ -211,6 +213,19 @@ export async function queueOutbound(
         throw new ConflictError("The inbox's sending route changed");
       }
       await requireAllowedRecipients(tx, inbox.id, mail.mode, recipients);
+      if (mail.automation) {
+        const [rule] = await tx.select({ id: automations.id }).from(automations).where(and(
+          eq(automations.organizationId, organizationId), eq(automations.id, mail.automation.id),
+          eq(automations.revision, mail.automation.revision), eq(automations.enabled, true),
+          sql`(${automations.inboxIds} is null or ${inbox.id} = any(${automations.inboxIds}))`,
+        ));
+        if (!rule) throw new ForbiddenError();
+        // Serialized by the inbox row lock. Count persisted automated submissions, including completed jobs.
+        const used = await tx.$count(messages, and(eq(messages.inboxId, inbox.id), eq(messages.direction, "outbound"),
+          sql`${messages.createdAt} > now() - interval '1 hour'`,
+          sql`${messages.headersJson} @> '[{"name":"Auto-Submitted"}]'::jsonb`));
+        if (used >= 50) throw new AutomationBudgetError("rate limited");
+      }
       if (mail.draft) {
         const [draft] = await tx.select({ revision: drafts.revision }).from(drafts)
           .where(and(eq(drafts.id, mail.draft.id), eq(drafts.inboxId, inbox.id))).for("update");

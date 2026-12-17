@@ -35,6 +35,7 @@ const summaryFields = {
   messageId: messages.messageId, fromAddress: messages.fromAddress, fromName: messages.fromName, subject: messages.subject,
   subaddress: messages.subaddress,
   direction: messages.direction, status: messages.status, readAt: messages.readAt, archivedAt: messages.archivedAt,
+  trashedAt: messages.trashedAt, spamAt: messages.spamAt,
   starred: messages.starred, messageAt: messages.messageAt, createdAt: messages.createdAt, updatedAt: messages.updatedAt,
 };
 const detailFields = {
@@ -91,8 +92,8 @@ export class MessageService {
       .where(and(
         visibleInboxPredicate(actor, organizationId), data.inboxId ? eq(messages.inboxId, data.inboxId) : undefined,
         data.threadId ? eq(messages.threadId, data.threadId) : undefined,
-        browse ? inboxMessagePredicate(this.db, browse.folder, browse.criteria)
-          : data.archived === true ? isNotNull(messages.archivedAt) : isNull(messages.archivedAt),
+        inboxMessagePredicate(this.db, data.folder ?? "all", browse?.criteria),
+        data.folder ? undefined : data.archived === true ? isNotNull(messages.archivedAt) : isNull(messages.archivedAt),
         data.starred === undefined ? undefined : eq(messages.starred, data.starred),
         data.unread === undefined ? undefined : data.unread ? isNull(messages.readAt) : isNotNull(messages.readAt),
         data.labelId ? exists(this.db.select({ id: messageLabels.labelId }).from(messageLabels)
@@ -114,6 +115,9 @@ export class MessageService {
     const rows = await this.db.select({ thread: threads }).from(threads)
       .innerJoin(inboxes, and(eq(inboxes.id, threads.inboxId), eq(inboxes.organizationId, threads.organizationId)))
       .where(and(visibleInboxPredicate(actor), data.inboxId ? eq(threads.inboxId, data.inboxId) : undefined,
+        exists(this.db.select({ id: messages.id }).from(messages).where(and(
+          eq(messages.threadId, threads.id), isNull(messages.trashedAt), isNull(messages.spamAt),
+        ))),
         cursor ? or(lt(threads.lastMessageAt, cursor[0]), and(eq(threads.lastMessageAt, cursor[0]), lt(threads.id, cursor[1]))) : undefined,
       )).orderBy(desc(threads.lastMessageAt), desc(threads.id)).limit(data.limit + 1);
     return mailPage(rows.map(({ thread }) => thread), data.limit, (row) => row.lastMessageAt);
@@ -228,7 +232,8 @@ export class MessageService {
     await this.authz.requireInbox(actor, inboxId, "read", "messages:read");
     const [thread] = await this.db.select().from(threads).where(and(eq(threads.inboxId, inboxId), eq(threads.id, threadId)));
     if (!thread) throw new NotFoundError();
-    const rows = await this.db.select(summaryFields).from(messages).where(and(eq(messages.inboxId, inboxId), eq(messages.threadId, thread.id)))
+    const rows = await this.db.select(summaryFields).from(messages).where(and(eq(messages.inboxId, inboxId), eq(messages.threadId, thread.id),
+      isNull(messages.trashedAt), isNull(messages.spamAt)))
       .orderBy(desc(messages.messageAt), desc(messages.id)).limit(101);
     const page = mailPage(rows, 100, (row) => row.messageAt);
     return { thread, messages: page.items, nextCursor: page.nextCursor };
@@ -240,16 +245,23 @@ export class MessageService {
 
   async setMessageState(actor: ActorContext, input: z.input<typeof messageStateSchema>) {
     const data = parseMailInput(messageStateSchema, input);
-    if (data.read === undefined && data.archived === undefined && data.starred === undefined) {
+    if ([data.archived, data.trashed, data.spam].filter(Boolean).length > 1) throw new ValidationError("Select one folder");
+    if ([data.read, data.archived, data.starred, data.trashed, data.spam].every(value => value === undefined)) {
       throw new ValidationError("Select a message state change");
     }
     return this.db.transaction(async (tx) => {
       await this.authz.requireInbox(actor, data.inboxId, "send", "messages:send", tx);
-      const now = new Date();
+      const moving = data.archived || data.spam || data.trashed;
+      function timestamp(column: typeof messages["readAt" | "archivedAt" | "spamAt" | "trashedAt"], set: boolean | undefined) {
+        if (set === undefined) return undefined;
+        return set ? sql`coalesce(${column}, now())` : null;
+      }
       const [updated] = await tx.update(messages).set({
-        readAt: data.read === undefined ? undefined : data.read ? sql`coalesce(${messages.readAt}, ${now.toISOString()}::timestamptz)` : null,
-        archivedAt: data.archived === undefined ? undefined : data.archived ? sql`coalesce(${messages.archivedAt}, ${now.toISOString()}::timestamptz)` : null,
-        starred: data.starred, updatedAt: now,
+        readAt: timestamp(messages.readAt, data.read),
+        trashedAt: timestamp(messages.trashedAt, data.trashed ?? (moving ? false : undefined)),
+        spamAt: timestamp(messages.spamAt, data.spam ?? (moving ? false : undefined)),
+        archivedAt: timestamp(messages.archivedAt, data.archived ?? (moving ? false : undefined)),
+        starred: data.starred, updatedAt: new Date(),
       }).where(and(eq(messages.inboxId, data.inboxId), eq(messages.id, data.messageId))).returning(summaryFields);
       if (!updated) throw new NotFoundError();
       return updated;

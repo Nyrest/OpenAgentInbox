@@ -1,6 +1,7 @@
 import { useQuery, useSuspenseQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, Outlet, useHydrated, useRouter, useRouterState } from '@tanstack/react-router'
 import {
+  Workflow,
   BarChart3,
   Building2,
   ChevronsUpDown,
@@ -68,10 +69,11 @@ function AuthenticatedApp() {
 }
 
 type NavItem = {
-  to: '/' | '/inboxes' | '/providers' | '/domains' | '/metrics' | '/developer' | '/workspace' | '/admin'
+  to: '/' | '/inboxes' | '/providers' | '/domains' | '/metrics' | '/developer' | '/workspace' | '/admin' | '/automations'
   key:
     | 'nav.dashboard'
     | 'nav.inboxes'
+    | 'automations.title'
     | 'nav.providers'
     | 'nav.domains'
     | 'nav.metrics'
@@ -92,6 +94,7 @@ const NAV_GROUPS: readonly {
     items: [
       { to: '/', key: 'nav.dashboard', icon: LayoutDashboard, exact: true },
       { to: '/inboxes', key: 'nav.inboxes', icon: Inbox, exact: false, extraPrefixes: ['/inbox'] },
+      { to: '/automations', key: 'automations.title', icon: Workflow, exact: false },
     ],
   },
   {

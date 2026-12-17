@@ -66,6 +66,20 @@ export const updateMessageState = createServerFn({ method: 'POST' }).validator(m
   return messages.setMessageState(actor, data)
 })
 
+export const setMessageTrashed = createServerFn({ method: 'POST' })
+  .validator(messageLocatorSchema.extend({ trashed: z.boolean() }))
+  .handler(async ({ data }) => {
+    const { actor, messages } = await requireWebSession()
+    return messages.setMessageState(actor, data)
+  })
+
+export const setMessageSpam = createServerFn({ method: 'POST' })
+  .validator(messageLocatorSchema.extend({ spam: z.boolean() }))
+  .handler(async ({ data }) => {
+    const { actor, messages } = await requireWebSession()
+    return messages.setMessageState(actor, data)
+  })
+
 export const setMessageLabel = createServerFn({ method: 'POST' }).validator(messageLabelSchema).handler(async ({ data }) => {
   const { actor, messages } = await requireWebSession()
   await messages.setMessageLabel(actor, data)

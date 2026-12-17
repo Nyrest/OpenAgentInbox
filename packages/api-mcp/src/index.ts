@@ -1,3 +1,4 @@
+import { automationRoutes } from "./automation-routes";
 import { randomBytes } from "node:crypto";
 import { extendZodWithOpenApi, OpenAPIRegistry, OpenApiGeneratorV31 } from "@asteasolutions/zod-to-openapi";
 import { z } from "zod";
@@ -10,7 +11,7 @@ import type { TransportServices } from "./services";
 export type { RestOptions, TransportServices };
 export * from "./auth";
 
-const routes = [...adminRoutes, ...mailRoutes, ...dataRoutes];
+const routes = [...automationRoutes, ...adminRoutes, ...mailRoutes, ...dataRoutes];
 const scalarOrigin = "https://cdn.jsdelivr.net";
 const scalarModule = `${scalarOrigin}/npm/@scalar/api-reference@1.86.1/esm.js`;
 

@@ -94,7 +94,7 @@ export const mailRoutes = [
   }),
   defineRoute({
     method: "patch", path: "/inboxes/{inboxId}/messages/{messageId}/state", operationId: "setMessageState",
-    summary: "Update message read, archive or star state", tag: "Messages", body: messageState, response: schemas.summary,
+    summary: "Update message read, archive, trash, spam or star state", tag: "Messages", body: messageState, response: schemas.summary,
     idempotency: "memo", guard: sendGuard,
     handle: ({ services, actor, params, body }) => services.messages.setMessageState(actor, { ...body, ...params }),
   }),

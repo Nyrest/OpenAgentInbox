@@ -1,6 +1,6 @@
 import {
-  domains, inboxAccessRules, inboxAliases, inboxAutomationRules,
-  inboxMembers, inboxes, labels, member, organization, user, type Db,
+  automations, domains, inboxAccessRules, inboxAliases,
+  inboxMembers, inboxes, member, organization, user, type Db,
 } from "@openagentinbox/db";
 import {
   ConflictError, DomainNotAllowedError, ForbiddenError, inboxPermissionSchema, NotFoundError, ValidationError,
@@ -54,33 +54,6 @@ export const inboxAccessRuleSchema = z.strictObject({
   pattern: addressPattern,
 });
 
-const automationBase = {
-  name,
-  enabled: z.boolean().optional(),
-  conditions: z.strictObject({
-    from: addressPattern.optional(),
-    recipient: addressPattern.optional(),
-    subjectContains: z.string().trim().min(1).max(200).optional(),
-  }).optional(),
-};
-export const inboxAutomationRuleSchema = z.discriminatedUnion("action", [
-  z.strictObject({
-    ...automationBase, action: z.literal("forward"), options: z.strictObject({ to: email }),
-  }),
-  z.strictObject({
-    ...automationBase, action: z.literal("reply"),
-    options: z.strictObject({ subject: z.string().trim().min(1).max(998).optional(), text: z.string().min(1).max(65_536) }),
-  }),
-  z.strictObject({
-    ...automationBase, action: z.literal("label"), options: z.strictObject({ labelId: id }),
-  }),
-  z.strictObject({
-    ...automationBase, action: z.literal("filter"),
-    options: z.strictObject({ read: z.boolean().optional(), archive: z.boolean().optional() })
-      .refine(({ read, archive }) => read !== undefined || archive !== undefined),
-  }),
-]);
-
 export function matchesInboxAddress(pattern: string, address: string): boolean {
   const normalized = address.trim().toLowerCase();
   const rule = pattern.trim().toLowerCase().replace(/^\*@/, "@");
@@ -131,11 +104,6 @@ function parseInput<T>(schema: z.ZodType<T>, input: unknown): T {
   const result = schema.safeParse(input);
   if (!result.success) throw new ValidationError("Invalid inbox settings");
   return result.data;
-}
-
-function automationView(row: typeof inboxAutomationRules.$inferSelect) {
-  const { id, inboxId, createdAt, updatedAt, ...settings } = row;
-  return { id, inboxId, createdAt, updatedAt, ...inboxAutomationRuleSchema.parse(settings) };
 }
 
 export class InboxService {
@@ -224,6 +192,12 @@ export class InboxService {
     await this.withInbox(actor, inboxId, async (tx, inbox) => {
       await this.requireAliasAccess(tx, actor, inbox);
       await queueInboxStorageCleanup(tx, inbox.organizationId, inboxId);
+      const scoped = and(eq(automations.organizationId, inbox.organizationId), sql`${inboxId} = any(${automations.inboxIds})`);
+      await tx.delete(automations).where(and(scoped, sql`cardinality(${automations.inboxIds}) = 1`));
+      await tx.update(automations).set({
+        inboxIds: sql`array_remove(${automations.inboxIds}, ${inboxId})`, updatedAt: new Date(), revision: sql`${automations.revision} + 1`,
+      }).where(scoped);
+      await compactPositions(tx, inbox.organizationId);
       await tx.delete(inboxes).where(eq(inboxes.id, inboxId));
     });
   }
@@ -315,42 +289,6 @@ export class InboxService {
     });
   }
 
-  async listAutomationRules(actor: ActorContext, inboxId: string) {
-    await this.authz.requireInbox(actor, inboxId, "manage");
-    const rules = await this.db.select().from(inboxAutomationRules).where(eq(inboxAutomationRules.inboxId, inboxId))
-      .orderBy(inboxAutomationRules.createdAt, inboxAutomationRules.id);
-    return rules.map(automationView);
-  }
-
-  async addAutomationRule(actor: ActorContext, inboxId: string, input: z.input<typeof inboxAutomationRuleSchema>) {
-    const settings = parseInput(inboxAutomationRuleSchema, input);
-    return this.withInbox(actor, inboxId, async (tx) => {
-      await this.validateAutomationLabel(tx, inboxId, settings);
-      const [rule] = await tx.insert(inboxAutomationRules).values({ inboxId, ...settings }).returning();
-      if (!rule) throw new NotFoundError();
-      return automationView(rule);
-    });
-  }
-
-  async updateAutomationRule(actor: ActorContext, inboxId: string, ruleId: string, input: z.input<typeof inboxAutomationRuleSchema>) {
-    const settings = parseInput(inboxAutomationRuleSchema, input);
-    return this.withInbox(actor, inboxId, async (tx) => {
-      await this.validateAutomationLabel(tx, inboxId, settings);
-      const [rule] = await tx.update(inboxAutomationRules).set({ ...settings, conditions: settings.conditions ?? {}, updatedAt: new Date() })
-        .where(and(eq(inboxAutomationRules.inboxId, inboxId), eq(inboxAutomationRules.id, ruleId))).returning();
-      if (!rule) throw new NotFoundError();
-      return automationView(rule);
-    });
-  }
-
-  async removeAutomationRule(actor: ActorContext, inboxId: string, ruleId: string): Promise<void> {
-    await this.withInbox(actor, inboxId, async (tx) => {
-      const removed = await tx.delete(inboxAutomationRules)
-        .where(and(eq(inboxAutomationRules.inboxId, inboxId), eq(inboxAutomationRules.id, ruleId))).returning();
-      if (!removed.length) throw new NotFoundError();
-    });
-  }
-
   private async lockOrganization(tx: Transaction, organizationId: string) {
     const [existing] = await tx.select({ id: organization.id }).from(organization)
       .where(eq(organization.id, organizationId)).for("update");
@@ -414,11 +352,12 @@ export class InboxService {
     }
     await tx.update(inboxes).set({ isCatchAll: false, updatedAt: new Date() }).where(current);
   }
+}
 
-  private async validateAutomationLabel(tx: Transaction, inboxId: string, settings: z.output<typeof inboxAutomationRuleSchema>) {
-    if (settings.action !== "label") return;
-    const [label] = await tx.select({ id: labels.id }).from(labels)
-      .where(and(eq(labels.id, settings.options.labelId), eq(labels.inboxId, inboxId)));
-    if (!label) throw new NotFoundError();
+export async function compactPositions(tx: Transaction, org: string) {
+  const rows = await tx.select({ id: automations.id, position: automations.position }).from(automations)
+    .where(eq(automations.organizationId, org)).orderBy(automations.position);
+  for (const [position, row] of rows.entries()) {
+    if (position !== row.position) await tx.update(automations).set({ position }).where(and(eq(automations.organizationId, org), eq(automations.id, row.id)));
   }
 }

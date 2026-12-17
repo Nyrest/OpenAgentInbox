@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import {
-  AttachmentService, AuthzService, DomainService, DomainSetupService, DraftService, EventService, InboxService,
+  AttachmentService, AuthzService, AutomationService, DomainService, DomainSetupService, DraftService, EventService, InboxService,
   LabelService, MessageService, MetricsService, ProviderService, SearchService, WEBHOOK_DELIVERY_JOB,
   WebhookDeliveryService, type McpEventOptions,
 } from "@openagentinbox/core";
@@ -104,6 +104,7 @@ beforeAll(async () => {
   http = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: createMcpHandler({
     db, authz, providers, domains: domainService, messages: mail, events,
     domainSetup: new DomainSetupService(db, authz, providers, domainService, { confirmationSecret: "test" }),
+    automations: new AutomationService(db, authz),
     inboxes: new InboxService(db, authz), labels: new LabelService(db, authz), drafts: new DraftService(db, authz, mail),
     attachments: new AttachmentService(db, authz, storage), metrics: new MetricsService(db, authz),
     search: new SearchService(db, authz),

@@ -18,7 +18,7 @@ export const windowedPages = {
 type Browse = {
   organizationId?: string
   inboxId?: string
-  folder: 'all' | 'inbox' | 'sent' | 'unread' | 'starred' | 'archived'
+  folder: 'all' | 'inbox' | 'sent' | 'unread' | 'starred' | 'archived' | 'trash' | 'spam'
   criteria?: InboxFilterCriteria
 }
 

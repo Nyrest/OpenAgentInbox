@@ -1,5 +1,5 @@
 import {
-  createInboxSchema, inboxAccessRuleSchema, inboxAliasSchema, inboxAutomationRuleSchema,
+  createInboxSchema, inboxAccessRuleSchema, inboxAliasSchema,
   inboxMemberSchema, updateInboxSchema,
 } from '@openagentinbox/core'
 import { createServerFn } from '@tanstack/react-start'
@@ -92,30 +92,5 @@ export const addInboxAccessRule = createServerFn({ method: 'POST' })
 export const removeInboxAccessRule = createServerFn({ method: 'POST' }).validator(rule).handler(async ({ data }) => {
   const { actor, inboxes } = await requireWebSession()
   await inboxes.removeAccessRule(actor, data.inboxId, data.ruleId)
-  return { removed: true }
-})
-
-export const listInboxAutomationRules = createServerFn().validator(inbox).handler(async ({ data }) => {
-  const { actor, inboxes } = await requireWebSession()
-  return inboxes.listAutomationRules(actor, data.inboxId)
-})
-
-export const addInboxAutomationRule = createServerFn({ method: 'POST' })
-  .validator(inbox.extend({ rule: inboxAutomationRuleSchema }))
-  .handler(async ({ data }) => {
-    const { actor, inboxes } = await requireWebSession()
-    return inboxes.addAutomationRule(actor, data.inboxId, data.rule)
-  })
-
-export const updateInboxAutomationRule = createServerFn({ method: 'POST' })
-  .validator(rule.extend({ rule: inboxAutomationRuleSchema }))
-  .handler(async ({ data }) => {
-    const { actor, inboxes } = await requireWebSession()
-    return inboxes.updateAutomationRule(actor, data.inboxId, data.ruleId, data.rule)
-  })
-
-export const removeInboxAutomationRule = createServerFn({ method: 'POST' }).validator(rule).handler(async ({ data }) => {
-  const { actor, inboxes } = await requireWebSession()
-  await inboxes.removeAutomationRule(actor, data.inboxId, data.ruleId)
   return { removed: true }
 })

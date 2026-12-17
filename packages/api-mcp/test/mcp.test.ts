@@ -3,7 +3,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
-  AttachmentService, AuthzService, DomainService, DomainSetupService, DraftService, EventService, InboxService,
+  AttachmentService, AuthzService, AutomationService, DomainService, DomainSetupService, DraftService, EventService, InboxService,
   LabelService, MessageService, MetricsService, ProviderService, SearchService,
 } from "@openagentinbox/core";
 import {
@@ -125,6 +125,7 @@ beforeAll(async () => {
   resourceMetadataUrl = new URL("/.well-known/oauth-protected-resource/mcp", http.url).href;
   handle = createMcpHandler({
     db, authz,
+    automations: new AutomationService(db, authz),
     inboxes: new InboxService(db, authz),
     domains: domainService,
     domainSetup: new DomainSetupService(db, authz, providers, domainService, { dns, confirmationSecret: "mcp-fixture", fetch: vendorFetch }),
@@ -166,7 +167,8 @@ test("official MCP client discovers and calls all core tool families with a scop
   await withClient(keyHeaders, async (client) => {
     const names = (await client.listTools()).tools.map(({ name }) => name);
     expect(names).toEqual(expect.arrayContaining([
-      "domains_set_providers",
+      "automations_list", "automations_get", "automations_create", "automations_update",
+      "automations_delete", "automations_reorder", "automations_preview", "domains_set_providers",
       "inboxes_list", "inboxes_get", "inboxes_create", "inboxes_update", "threads_list", "threads_get",
       "messages_list", "messages_get", "messages_search", "messages_send", "messages_reply", "messages_forward",
       "drafts_list", "drafts_create", "drafts_update", "drafts_delete", "drafts_send",
@@ -174,7 +176,12 @@ test("official MCP client discovers and calls all core tool families with a scop
       "labels_list", "labels_apply", "access_rules_list", "access_rules_create", "access_rules_delete",
       "events_list", "events_subscribe", "events_unsubscribe", "metrics_overview", "metrics_breakdowns", "extension_actor",
     ]));
-    expect(names).toHaveLength(34);
+    expect(names).toHaveLength(41);
+    const preview = await client.callTool({ name: "automations_preview", arguments: {
+      organizationId: "mcp-org", automation: { name: "Archive", inboxIds: ["mcp-inbox"],
+        trigger: { match: "all" }, actions: [{ id: "a", type: "archive" }] },
+    } });
+    expect(preview.structuredContent).toMatchObject({ items: [{ matched: true, messageId: "mcp-message" }] });
     expect(names.every((name) => /^[A-Za-z0-9._-]+$/.test(name))).toBe(true);
     const manual = await client.callTool({
       name: "domains_set_providers", arguments: { domainId: "mcp-link-domain", providerId: cloudflareId, manual: true },
