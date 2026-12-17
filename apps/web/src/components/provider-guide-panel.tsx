@@ -92,14 +92,6 @@ export function ProviderGuidePanel({
               <ExternalLink className="size-3.5 opacity-70" />
             </a>
           </Button>
-          {links.workerDeploymentUrl && (
-            <Button variant="outline" size="sm" asChild>
-              <a href={links.workerDeploymentUrl} target="_blank" rel="noreferrer">
-                {t('providers.openWorker')}
-                <ExternalLink className="size-3.5 opacity-70" />
-              </a>
-            </Button>
-          )}
         </div>
       )}
       {guideKey === 'ses' && (

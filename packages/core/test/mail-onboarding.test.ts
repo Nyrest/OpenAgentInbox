@@ -72,7 +72,7 @@ async function fakeFetch(input: string | URL, init?: RequestInit): Promise<Respo
     if (path === "/user/tokens/verify") return cloudflare({ status: "active" });
     if (path === "/accounts/account-1/workers/scripts") return cloudflare([]);
     if (path === "/accounts/account-1/email/sending/limits") return problem === "cfSending" ? forbidden() : cloudflare({});
-    if (path === "/zones") return cloudflare([{ id: "zone-1", name: "example.com", account: { id: "account-1" } }]);
+    if (path === "/zones") return cloudflare([{ id: "zone-1", name: "example.com", status: "active", account: { id: "account-1" } }]);
     if (path === "/accounts") return cloudflare([{ id: "account-1", name: "Example Cloud" }, { id: "account-2", name: "Second" }]);
     if (path === "/zones/zone-1/email/routing") return cloudflare({ enabled: false });
     if (path === "/zones/zone-1/email/routing/dns") return cloudflare([
@@ -251,7 +251,7 @@ test("connects Cloudflare using a parent zone, reuses the account, and checks zo
   expect(await service.detect(actor, org, { domain: "other.example" })).toMatchObject({ connections: [{ canManageZone: false }] });
   const started = await service.start(actor, org, { domain: input.domain, providerId: first.connection.id });
   expect(started.records.filter((record) => record.type === "MX")).toMatchObject([{ name: input.domain, value: "route5.mx.cloudflare.net" }]);
-  expect(started.automation?.state).toBe("ready");
+  expect(started.automation).toBeNull();
   mx.set(input.domain, ["route5.mx.cloudflare.net"]);
   expect((await service.detect(actor, org, { domain: input.domain })).hasExistingMail).toBe(false);
   mx.set(input.domain, ["route7.mx.cloudflare.net"]);

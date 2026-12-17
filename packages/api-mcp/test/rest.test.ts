@@ -254,6 +254,7 @@ test("links one provider for all supported domain roles and rejects invalid loca
   expect((await request("/domains/domain-b/providers", json("PUT", { providerId: provider.id }))).status).toBe(404);
   expect((await request(path, json("PUT", { receiveProviderId: provider.id, sendProviderId: null }))).status).toBe(400);
   expect((await request(path, json("PUT", {}))).status).toBe(400);
+  expect((await request(path, json("PUT", { providerId: provider.id, manual: true }))).status).toBe(400);
   const linked = await request(path, json("PUT", { providerId: provider.id }));
   expect(linked.status).toBe(200);
   expect(await linked.json()).toMatchObject({ id: "domain-link", providerId: provider.id, receiveProviderId: provider.id, sendProviderId: provider.id });
@@ -278,7 +279,7 @@ test("links one provider for all supported domain roles and rejects invalid loca
   expect((await request("/inboxes/box-a/aliases", json("POST", invalid))).status).toBe(400);
 });
 
-test("REST applies pending ownership TXT with a scoped Cloudflare token and rejects a foreign verified claim", async () => {
+test("REST applies ownership TXT for an unlinked domain with a scoped DNS token and rejects a foreign verified claim", async () => {
   const owner = { credential: "session" as const, userId: "user-a", scopes: [] };
   const apiToken = "cloudflare-pending-dns-test-token";
   const provider = await providers.create(owner, "org-a", {
@@ -290,13 +291,13 @@ test("REST applies pending ownership TXT with a scoped Cloudflare token and reje
   const calls: string[] = [];
   const restDomains = new DomainService(db, authz, { dns, cloudflare: (domain) => setup.cloudflareDns(domain) });
   const setup: DomainSetupService = new DomainSetupService(db, authz, providers, restDomains, {
-    dns, confirmationSecret: "rest-pending-dns",
+    dns, confirmationSecret: "rest-pending-dns", encryptionKey: "ac".repeat(32),
     async fetch(input, init) {
       const path = new URL(input).pathname;
       calls.push(path);
       expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${apiToken}`);
       if (path.endsWith("/zones")) {
-        return Response.json({ success: true, result: [{ id: "pending-zone", name, account: { id: "fixture-account" } }] });
+        return Response.json({ success: true, result: [{ id: "pending-zone", name, status: "active", account: { id: "fixture-account" } }] });
       }
       if (path.endsWith("/dns_records/batch")) {
         expect(JSON.parse(String(init?.body)).posts).toEqual([
@@ -308,6 +309,7 @@ test("REST applies pending ownership TXT with a scoped Cloudflare token and reje
       return Response.json({ success: true, result: [] });
     },
   });
+  await setup.connectCloudflare(owner, "org-a", pending.id, { apiToken });
   const rest = createRestHandler({ ...services, domains: restDomains, domainSetup: setup }, { resourceUrl });
   function requestJson(path: string, method: string, body: unknown) {
     const options = json(method, body);

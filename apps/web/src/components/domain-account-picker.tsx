@@ -79,11 +79,13 @@ export function DomainAccountPicker({ view, role, onSaved, onClose }: {
   const queryClient = useQueryClient()
   const { organizationId, id: domainId, name, receiveProviderId, sendProviderId } = view.domain
   const [selection, setSelection] = useState<Selection>({ receive: receiveProviderId, send: sendProviderId })
-  const [manual, setManual] = useState(view.manual ?? false)
+  const [manualChoice, setManual] = useState(view.manual ?? false)
   const [connecting, setConnecting] = useState<Role>()
   const [driver, setDriver] = useState<Connection['driver']>()
   const [added, setAdded] = useState<Connection[]>([])
   const connections = [...added, ...view.connections.filter(c => !added.some(a => a.id === c.id))]
+  const cloudflare = connections.some(c => c.driver === 'cloudflare' && (c.id === selection.receive || c.id === selection.send))
+  const manual = !cloudflare && manualChoice
   const receiving = connections.find(c => c.id === selection.receive)
   const movesMail = receiving && view.mailHost && view.mailHost.id !== receiving.driver && selection.receive !== receiveProviderId
   const roles: Role[] = role === 'send' ? ['send', 'receive'] : ['receive', 'send']
@@ -110,7 +112,7 @@ export function DomainAccountPicker({ view, role, onSaved, onClose }: {
           <DialogTitle>{t(connecting ? 'domains.services.addProvider' : 'domains.services.changeServices')}</DialogTitle>
           <DialogDescription className="break-all">{name}</DialogDescription>
         </DialogHeader>
-        {connecting && driver && manual ? (
+        {connecting && driver && driver !== 'cloudflare' && manual ? (
           <ProviderCreateForm organizationId={organizationId} driver={driver} onCreated={connected} onCancel={() => setDriver(undefined)} />
         ) : connecting ? (
           <>
@@ -133,7 +135,7 @@ export function DomainAccountPicker({ view, role, onSaved, onClose }: {
                 <ServiceChoice key={r} role={r} connections={connections} selection={selection} disabled={save.isPending}
                   onSelect={id => setSelection(current => ({ ...current, [r]: id }))} onConnect={() => setConnecting(r)} />
               ))}
-              <SetupModeChoice manual={manual} onChange={setManual} disabled={save.isPending} />
+              <SetupModeChoice cloudflare={cloudflare} manual={manual} onChange={setManual} disabled={save.isPending} />
               {movesMail && view.mailHost && (
                 <Alert variant="warning">
                   <AlertTriangle />

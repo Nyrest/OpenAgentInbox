@@ -71,11 +71,15 @@ async function buildServer() {
 }
 
 function launchApplication(env: Record<string, string | undefined>, webhookPort: number, mailPort: number) {
+  let workerSecret: string | undefined
   let onReady: (() => void) | undefined
   const ready = new Promise<void>((resolve) => { onReady = resolve })
   const child = Bun.spawn([process.execPath, '--no-env-file', launch, String(webhookPort), String(mailPort)], {
     cwd: repo, env, stdout: 'pipe', stderr: 'pipe',
-    ipc(message) { if (message === 'web.ready') onReady?.() },
+    ipc(message) {
+      if (message === 'web.ready') onReady?.()
+      if (typeof message?.workerSecret === 'string') workerSecret = message.workerSecret
+    },
   })
   let stdout = ''
   const output = child.stdout.pipeThrough(new TextDecoderStream())
@@ -83,6 +87,7 @@ function launchApplication(env: Record<string, string | undefined>, webhookPort:
   const outputs = Promise.all([output, new Response(child.stderr).text()])
   return {
     outputs,
+    workerSecret: () => eventually('Worker deployment', () => workerSecret),
     setupLink: () => eventually('setup link', () => {
       const match = /"event":"setup\.admin_required","url":"([^"]+)"/.exec(stdout)
       return match && stdout.includes(`Open this link to create the administrator account: ${match[1]}`) ? match[1] : undefined
@@ -461,21 +466,20 @@ test('live production web sets up the administrator and delivers Cloudflare mail
     expect(await readSystemSettings()).toEqual({ ...changedSettings, enhancedAvatar: true })
     expect((await readAvatar(inboxAddress)).src).toBe(avatar.src)
 
-    const secret = randomBytes(32).toString('hex')
-    const provider = await action('providers', 'createProviderConnection', {
-      organizationId, connection: {
-        name: 'Live Cloudflare', driver: 'cloudflare',
-        fields: { webhookSecret: secret, accountId: 'live-account', apiToken: 'live-cloudflare-fixture-token' },
+    const { connection: provider, steps } = await action('onboarding', 'connectMailAccount', {
+      organizationId, input: {
+        driver: 'cloudflare', apiToken: 'live-cloudflare-fixture-token', roles: { receive: true, send: true },
       },
-    }, identified)
+    }, z.object({ ok: z.literal(true), connection: identified, steps: z.array(z.object({ id, status: id })) }))
+    expect(steps).toEqual([{ id: 'worker', status: 'failed' }])
     expect((await readSetup()).state.steps.mail.status).toBe('completed')
     const provision = () => action('providers', 'runCloudflareSetup', { organizationId, input: { connectionId: provider.id } },
       z.object({ connectionId: id, status: z.string() }))
-    expect(await provision()).toEqual({ connectionId: provider.id, status: 'partial' })
     expect(await provision()).toEqual({ connectionId: provider.id, status: 'completed' })
+    const secret = await app.workerSecret()
     expect(await action('providers', 'listProviderConnections', { organizationId },
       z.array(identified.extend({ name: z.string(), webhookUrl: z.string() })), 'GET')).toEqual([
-      { id: provider.id, name: 'Live Cloudflare', webhookUrl: `${publicOrigin}/webhooks/providers/${provider.id}` },
+      { id: provider.id, name: 'Cloudflare · Live Cloudflare', webhookUrl: `${publicOrigin}/webhooks/providers/${provider.id}` },
     ])
     expect(await action('domains', 'listDomains', { organizationId }, z.array(identified), 'GET')).toEqual([])
     const domainId = 'live-domain'

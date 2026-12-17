@@ -46,7 +46,8 @@ const cfSending = { name: "", enabled: false, forbidden: false, writes: 0, drop:
 let plusEnabled = false;
 let plusWrites = 0;
 let routingError: { code: number; message: string } | undefined;
-const routeZone = { id: "zone-mail", name: "example.com", account: { id: "acct-1", name: "Acme" } };
+const cloudflareWrites: string[] = [];
+const routeZone = { id: "zone-mail", name: "example.com", status: "active", account: { id: "acct-1", name: "Acme" } };
 const enabledRoutingNames: string[] = [];
 const addressRules: { enabled: boolean; matchers: { type: string; field: string; value: string }[]; actions: unknown[] }[] = [];
 let failingAddress: string | undefined;
@@ -97,9 +98,10 @@ async function fakeFetch(input: string | URL, init?: RequestInit): Promise<Respo
   if (url.hostname === "api.cloudflare.com") {
     if (auth !== `Bearer ${cloudflareToken}`) return json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, 403);
     const path = url.pathname.replace(/^\/client\/v4/, "");
+    if (method !== "GET" && !path.endsWith("/preview")) cloudflareWrites.push(method + " " + path);
     if (path === "/zones") {
       const name = url.searchParams.get("name");
-      const zones = [routeZone, { id: "zone-acme", name: "acme.com", account: { id: "acct-1", name: "Acme" } }];
+      const zones = [routeZone, { id: "zone-acme", name: "acme.com", status: "active", account: { id: "acct-1", name: "Acme" } }];
       return json({ success: true, result: name ? zones.filter((zone) => zone.name === name) : zones, result_info: { total_pages: 1 } });
     }
     if (path === "/accounts/acct-1/email/sending/limits") {
@@ -265,7 +267,7 @@ beforeAll(async () => {
     async verifySession() { return null; }, async verifyApiKey() { return null; }, async verifyOAuthToken() { return null; },
   });
   providers = new ProviderService(db, authz, { encryptionKey });
-  domainService = new DomainService(db, authz, { dns });
+  domainService = new DomainService(db, authz, { dns, zoneOwnership: (domain) => setup.zoneOwnership(domain) });
   setup = new DomainSetupService(db, authz, providers, domainService, {
     confirmationSecret: "domain-setup-test-secret", encryptionKey, dns, fetch: fakeFetch, createAwsClient: () => fakeAws,
   });
@@ -596,6 +598,106 @@ describe("DomainSetupService", () => {
 
   });
 
+  test("only Email Routing provisions a clean apex and conflicts block before any write", async () => {
+    const name = "clean.example";
+    const domain = await domainService.create(owner, "dom-a", { name });
+    const provider = await providers.create(owner, "dom-a", {
+      driver: "cloudflare", name: "Clean apex", fields: {
+        accountId: routeZone.account.id, apiToken: cloudflareToken, webhookSecret: "cf".repeat(32),
+      },
+    });
+    const service = new DomainSetupService(connection.db, authz, providers, domainService, {
+      confirmationSecret: "apex", encryptionKey, dns,
+      async fetch(input, init) {
+        if (new URL(input).pathname.endsWith("/zones")) return json({ success: true, result: [{ ...routeZone, name }] });
+        return fakeFetch(input, init);
+      },
+    });
+    expect((await service.connectCloudflare(owner, "dom-a", domain.id, { apiToken: cloudflareToken })).ok).toBe(true);
+    const before = cloudflareWrites.length;
+    const view = await service.link(owner, "dom-a", domain.id, { providerId: provider.id, sendProviderId: null });
+    expect(view.cloudflareRecords).toHaveLength(3);
+    expect(view.automation).toBeNull();
+    const [linked] = await connection.db.select().from(domains).where(eq(domains.id, domain.id));
+    expect(linked?.dnsCredentials).toBeTruthy();
+    expect(await service.cloudflareDns(linked!)).toBeNull();
+    await expect(service.connectCloudflare(owner, "dom-a", domain.id, { apiToken: cloudflareToken })).rejects.toBeInstanceOf(ValidationError);
+    for (const conflict of [
+      { type: "MX", content: "mail.other.net", priority: 5 },
+      { type: "TXT", content: "v=spf1 include:_spf.mx.cloudflare.net ~all" },
+      { type: "CNAME", content: "other.net" },
+    ] as const) {
+      cloudflareRecords.push({ ...conflict, id: "conflict", name, ttl: 1 });
+      const blocked = await service.autoConfigure(owner, "dom-a", domain.id, {});
+      expect(blocked.view.services.receiving).toMatchObject({ status: "action", requiresDashboard: true });
+      expect(blocked.view.cloudflareRecords).toEqual([]);
+      cloudflareRecords.pop();
+    }
+    expect(cloudflareWrites).toHaveLength(before);
+    expect((await service.autoConfigure(owner, "dom-a", domain.id, {})).status).toBe("applied");
+    expect(cloudflareWrites.slice(before)).toEqual(["POST /zones/zone-mail/email/routing/dns"]);
+    const mixed = await service.link(owner, "dom-a", domain.id, { providerId: provider.id, sendProviderId: resendId });
+    expect(mixed.automation).toBeNull();
+    expect(mixed.records.some(record => record.provider === "resend")).toBe(true);
+    await service.autoConfigure(owner, "dom-a", domain.id, {});
+    expect(cloudflareWrites.slice(before)).toEqual(["POST /zones/zone-mail/email/routing/dns"]);
+    routing.enabled = false;
+    routing.enableWrites = 0;
+    await service.link(owner, "dom-a", domain.id, { providerId: null });
+    await providers.remove(owner, "dom-a", provider.id);
+  });
+
+  test("foreign forward and Worker catch-alls block both lanes, even with stale routing choices", async () => {
+    const name = "protected.example";
+    const domain = await domainService.create(owner, "dom-a", { name });
+    const provider = await providers.create(owner, "dom-a", {
+      driver: "cloudflare", name: "Protected apex", fields: {
+        accountId: routeZone.account.id, apiToken: cloudflareToken, workerName: "my-worker", webhookSecret: "cf".repeat(32),
+      },
+    });
+    let action = { type: "forward", value: ["someone@example.net"] };
+    const service = new DomainSetupService(connection.db, authz, providers, domainService, {
+      confirmationSecret: "protected", encryptionKey, dns,
+      async fetch(input, init) {
+        const path = new URL(input).pathname;
+        if (path.endsWith("/zones")) return json({ success: true, result: [{ ...routeZone, name }] });
+        if (path.endsWith("/rules/catch_all") && (init?.method ?? "GET") === "GET") {
+          return json({ success: true, result: { enabled: true, actions: [action] } });
+        }
+        return fakeFetch(String(input).replace("/zone-mail/email/sending/", "/zone-acme/email/sending/"), init);
+      },
+    });
+    routing.enabled = true;
+    const before = cloudflareWrites.length;
+    await service.link(owner, "dom-a", domain.id, { providerId: provider.id, sendProviderId: provider.id });
+    await connection.db.update(domains).set({ setupDetails: { cloudflareAddressProvider: provider.id } }).where(eq(domains.id, domain.id));
+    for (action of [action, { type: "worker", value: ["other-worker"] }]) {
+      const view = await service.view(owner, "dom-a", domain.id);
+      expect(view.services.sending?.reason).toBe("cloudflareManagesSending");
+      expect(view.cloudflareRecords).toEqual([]);
+      for (const choice of [undefined, "all", "addresses"] as const) {
+        const checked = await service.check(owner, "dom-a", domain.id, choice);
+        expect(checked.services.receiving).toMatchObject({
+          status: "action", reason: "cloudflareCatchAllConflict", requiresDashboard: true,
+        });
+      }
+      expect((await service.autoConfigure(owner, "dom-a", domain.id, {})).status).toBe("changed");
+      cfSending.name = name;
+      await service.check(owner, "dom-a", domain.id);
+      cfSending.name = "";
+      expect(cloudflareWrites.slice(before)).toEqual([]);
+    }
+    action = { type: "drop", value: [] };
+    cloudflareRecords.push({ type: "CNAME", name: "cf-bounce." + name, content: "other.net", id: "clash", ttl: 1 });
+    const reverse = await service.check(owner, "dom-a", domain.id, "all");
+    expect(reverse.services.sending?.requiresDashboard).toBe(true);
+    expect(cloudflareWrites.slice(before)).toEqual([]);
+    cloudflareRecords.pop();
+    routing.enabled = false;
+    await domainService.remove(owner, "dom-a", domain.id);
+    await providers.remove(owner, "dom-a", provider.id);
+  });
+
   test("leaves existing MX and SPF untouched and verifies routing after Cloudflare resolves conflicts", async () => {
     const domain = await domainService.create(owner, "dom-a", { name: routeZone.name });
     const provider = await providers.create(owner, "dom-a", {
@@ -610,7 +712,7 @@ describe("DomainSetupService", () => {
       { type: "MX", name: domain.name, content: "route1.mx.cloudflare.net", id: "correct-mx", priority: 10, ttl: 1 },
       { type: "TXT", name: domain.name, content: existingSpf, id: "existing-spf", ttl: 1 },
     );
-    const view = await setup.link(owner, "dom-a", domain.id, { providerId: provider.id });
+    const view = await setup.link(owner, "dom-a", domain.id, { providerId: provider.id, sendProviderId: null });
     expect(view.services.receiving).toMatchObject({ reason: "cloudflareRoutingOff" });
     expect(view.records.filter(({ purpose }) => purpose === "receiving")).toHaveLength(2);
     expect(view.services.receiving?.requiresDashboard).toBe(true);
@@ -618,8 +720,9 @@ describe("DomainSetupService", () => {
     await setup.autoConfigure(owner, "dom-a", domain.id, {});
     expect(routing.enableWrites).toBe(0);
     expect(routing.ruleWrites).toBe(0);
-    expect(cloudflareBatches.slice(before).flatMap((batch) => batch.posts.map((post) => post.name)))
-      .toEqual(["_openagentinbox." + domain.name]);
+    expect(cloudflareBatches).toHaveLength(before);
+    expect(view.domain.status).toBe("verified");
+    expect(view.records.some(({ purpose }) => purpose === "ownership")).toBe(false);
     expect(cloudflareRecords.find((r) => r.id === "existing-spf")?.content).toBe(existingSpf);
     expect(cloudflareRecords.filter((r) => r.name === domain.name && r.type === "MX")).toHaveLength(1);
     // The administrator finished the conflict resolution in Cloudflare.
@@ -637,10 +740,10 @@ describe("DomainSetupService", () => {
     routing.worker = "existing-worker";
     expect((await setup.check(owner, "dom-a", domain.id)).services.receiving?.reason).toBe("cloudflareCatchAllConflict");
     expect(routing.worker).toBe("existing-worker");
+    routing.worker = "";
     expect((await setup.check(owner, "dom-a", domain.id, "addresses")).services.receiving).toMatchObject({
       status: "pending", reason: "cloudflareAwaitingAddresses",
     });
-    txt.set(`_openagentinbox.${domain.name}`, [[domain.dnsRecords.find((record) => record.name === `_openagentinbox.${domain.name}`)!.value]]);
     await domainService.verify(owner, "dom-a", domain.id);
     const inbox = await inboxes.create(owner, "dom-a", { domainId: domain.id, localPart: "apex" });
     expect(addressRules.some((rule) => rule.matchers[0]?.value === inbox.email)).toBe(true);
@@ -664,25 +767,27 @@ describe("DomainSetupService", () => {
     plusEnabled = false;
     const priorWrites = plusWrites;
     const catchAllWrites = routing.ruleWrites;
-    const view = await setup.link(owner, "dom-a", domain.id, { providerId: provider.id });
+    const view = await setup.link(owner, "dom-a", domain.id, { providerId: provider.id, sendProviderId: null });
     expect(view.services.receiving?.reason).toBe("cloudflareRoutingOff");
     const readOnly = await setup.view(owner, "dom-a", domain.id);
     expect(readOnly.native).toContainEqual(expect.objectContaining({ key: "routingMode", value: "addresses" }));
     expect(readOnly.native).toContainEqual(expect.objectContaining({ key: "subaddressing", state: "action", value: false, fix: "auto" }));
     expect(plusWrites).toBe(priorWrites);
     expect(view.records.filter((record) => record.type === "MX").map((record) => record.name)).toEqual([domain.name, domain.name]);
-    const review = await setup.autoConfigure(owner, "dom-a", domain.id, {});
-    if (review.status !== "needsConfirmation") throw new Error("expected DNS confirmation");
-    const applied = await setup.autoConfigure(owner, "dom-a", domain.id, {
-      confirmationToken: review.confirmationToken, expiresAt: review.expiresAt,
-    });
+    expect(view.cloudflareRecords).toHaveLength(3);
+    const before = cloudflareWrites.length;
+    const applied = await setup.autoConfigure(owner, "dom-a", domain.id, {});
+    expect(cloudflareWrites.slice(before)).toEqual(["POST /zones/zone-mail/email/routing/dns"]);
     expect(applied.status).toBe("applied");
-    expect(review.changes.filter((change) => change.vendorManaged)).toHaveLength(3);
-    expect(applied).toMatchObject({ applied: 4, providerAdjusted: false });
-    expect(cloudflareBatches.at(-1)?.posts.map((record) => record.name)).toEqual(["_openagentinbox." + domain.name]);
+    expect(applied).toMatchObject({ applied: 3, providerAdjusted: false });
+    expect(view.domain.status).toBe("verified");
+    expect(JSON.stringify(view.cloudflareRecords)).not.toContain("_openagentinbox.");
+    expect((await domainService.get(owner, "dom-a", domain.id)).dnsRecords.some(r => r.name.startsWith("_openagentinbox."))).toBe(false);
     expect(enabledRoutingNames.at(-1)).toBe(domain.name);
+    expect(plusWrites).toBe(priorWrites);
+    expect(applied.view.plusApproval).toEqual({ providerId: provider.id, zoneId: routeZone.id });
+    await setup.autoConfigure(owner, "dom-a", domain.id, { confirmPlus: applied.view.plusApproval });
     expect(plusWrites).toBe(priorWrites + 1);
-    expect(applied.view.native).toContainEqual(expect.objectContaining({ key: "subaddressing", state: "ok", value: true }));
     plusEnabled = false;
     const passive = await setup.check(owner, "dom-a", domain.id, undefined, false);
     expect(passive.native).toContainEqual(expect.objectContaining({ key: "subaddressing", state: "action", value: false }));
@@ -696,33 +801,26 @@ describe("DomainSetupService", () => {
     expect((await setup.check(owner, "dom-a", domain.id)).services.receiving).toMatchObject({
       status: "pending", reason: "cloudflareAwaitingAddresses",
     });
-    await setup.link(owner, "dom-a", domain.id, { providerId: provider.id });
+    await setup.link(owner, "dom-a", domain.id, { providerId: provider.id, sendProviderId: null });
     expect(plusWrites).toBe(priorWrites + 1);
-    const zoneReview = await setup.autoConfigure(owner, "dom-a", domain.id, {});
-    if (zoneReview.status !== "needsConfirmation") throw new Error("expected zone confirmation");
-    expect(zoneReview).toMatchObject({ changes: [], enableSubaddressing: true });
-    const approval = { confirmationToken: zoneReview.confirmationToken, expiresAt: zoneReview.expiresAt };
+    const zoneReview = await setup.view(owner, "dom-a", domain.id);
+    const approval = { confirmPlus: zoneReview.plusApproval };
     for (const credential of ["apiKey", "oauth"] as const) {
       const scoped: ActorContext = {
         credential, userId: credential === "oauth" ? owner.userId : null, organizationId: "dom-a",
         scopes: ["domains:manage"], domainIds: [domain.id],
       };
-      const unchanged = await setup.link(scoped, "dom-a", domain.id, { providerId: provider.id });
+      const unchanged = await setup.link(scoped, "dom-a", domain.id, { providerId: provider.id, sendProviderId: null });
       expect(unchanged.native).toContainEqual(expect.objectContaining({ key: "subaddressing", state: "action", fix: "dashboard" }));
       const restricted = await setup.autoConfigure(scoped, "dom-a", domain.id, approval);
       expect(restricted.status).toBe("changed");
       expect(restricted.view.native).toContainEqual(expect.objectContaining({ key: "subaddressing", state: "action", fix: "dashboard" }));
       expect(plusWrites).toBe(priorWrites + 1);
     }
-    for (const invalid of [{ ...approval, confirmationToken: "bad" }, { ...approval, expiresAt: new Date(0).toISOString() },
-      { confirmationToken: approval.confirmationToken }]) {
-      expect((await setup.autoConfigure(owner, "dom-a", domain.id, invalid)).status).toBe("changed");
+    for (const confirmPlus of [{ providerId: "other", zoneId: routeZone.id }, { providerId: provider.id, zoneId: "other" }]) {
+      expect((await setup.autoConfigure(owner, "dom-a", domain.id, { confirmPlus })).status).toBe("changed");
       expect(plusWrites).toBe(priorWrites + 1);
     }
-    const [proof] = cloudflareRecords.splice(cloudflareRecords.findIndex((row) => row.name === "_openagentinbox." + domain.name), 1);
-    expect((await setup.autoConfigure(owner, "dom-a", domain.id, approval)).status).toBe("changed");
-    expect(plusWrites).toBe(priorWrites + 1);
-    cloudflareRecords.push(proof!);
     expect((await setup.autoConfigure(owner, "dom-a", domain.id, approval)).status).toBe("applied");
     expect(plusWrites).toBe(priorWrites + 2);
     expect((await setup.check(owner, "dom-a", domain.id, "all")).services.receiving).toMatchObject({
@@ -809,19 +907,15 @@ describe("DomainSetupService", () => {
         },
       });
       await service.link(owner, "dom-a", domain.id, { providerId: provider.id, sendProviderId: null });
-      const review = await service.autoConfigure(owner, "dom-a", domain.id, {});
-      if (review.status !== "needsConfirmation") throw new Error("Expected routing preview");
       expect(writes).toBe(0);
-      const result = await service.autoConfigure(owner, "dom-a", domain.id, {
-        confirmationToken: review.confirmationToken, expiresAt: review.expiresAt,
-      });
+      const result = await service.autoConfigure(owner, "dom-a", domain.id, {});
       expect(writes).toBe(1);
       const adjusted = scenario === "changed MX priorities";
       expect(result.status).toBe(adjusted ? "applied" : "needsReview");
       if (result.status !== "applied" && result.status !== "needsReview") throw new Error("Expected readback");
       expect(result.providerAdjusted).toBe(true);
       expect(result.provisionedRecords).toHaveLength(adjusted ? 5 : 4);
-      expect(result.applied).toBe(result.provisionedRecords.length + 1);
+      expect(result.applied).toBe(result.provisionedRecords.length);
       expect(result.provisionedRecords.filter((row) => row.type === "MX").map((row) => row.priority))
         .toEqual(adjusted ? [17, 27, 37] : [10, 20, 30]);
       expect(result.provisionedRecords.some((row) => row.name === `cf2024-1._domainkey.${name}`)).toBe(scenario !== "missing DKIM");
@@ -839,7 +933,6 @@ describe("DomainSetupService", () => {
       },
     });
     await setup.link(owner, "dom-a", domain.id, { providerId: provider.id });
-    txt.set(`_openagentinbox.${domain.name}`, [[domain.dnsRecords.find((record) => record.name === `_openagentinbox.${domain.name}`)!.value]]);
     expect((await domainService.verify(owner, "dom-a", domain.id)).status).toBe("verified");
     await connection.db.update(domains).set({ createdAt: new Date(Date.now() - 30 * 24 * 60 * 60_000) }).where(eq(domains.id, domain.id));
 
@@ -942,26 +1035,32 @@ describe("DomainSetupService", () => {
     expect(calls.some(({ name }) => name === "CreateTopicCommand")).toBe(false);
   });
 
-  test("checks live MX for a manually deployed Cloudflare Worker without account credentials", async () => {
+  test("pending zones cannot prove ownership and legacy manual domains upgrade on refresh", async () => {
     const provider = await providers.create(owner, "dom-a", {
-      driver: "cloudflare", name: "Manual Worker", fields: { webhookSecret: "manual-secret".repeat(4) },
+      driver: "cloudflare", name: "Zone status", fields: {
+        accountId: routeZone.account.id, apiToken: cloudflareToken, webhookSecret: "cf".repeat(32),
+      },
     });
-    const domain = await domainService.create(owner, "dom-a", { name: "manual.example" });
-    const linked = await setup.link(owner, "dom-a", domain.id, { providerId: provider.id, manual: true });
-    await expect(setup.link(owner, "dom-a", domain.id, { providerId: provider.id, sendProviderId: provider.id })).rejects.toBeInstanceOf(ValidationError);
-    expect(linked.services.receiving?.reason).toBe("cloudflareRoutingOff");
-    expect(linked.automation).toBeNull();
-    const proof = linked.records.find((record) => record.purpose === "ownership")!;
-    txt.set(proof.name, [[proof.value]]);
-    await expect(setup.autoConfigure(owner, "dom-a", domain.id, {})).rejects.toBeInstanceOf(ValidationError);
-    mx.set(domain.name, [{ exchange: "route1.mx.cloudflare.net", priority: 10 }, { exchange: "other.example", priority: 5 }]);
-    expect((await setup.check(owner, "dom-a", domain.id)).services.receiving?.reason).toBe("cloudflareRoutingOff");
-    mx.set(domain.name, [{ exchange: "route1.mx.cloudflare.net", priority: 10 }]);
-    expect((await setup.check(owner, "dom-a", domain.id)).services.receiving?.reason).toBe("awaitingInboundTest");
-    await confirmInbound(owner, "dom-a", domain.id, provider.id);
-    expect((await setup.check(owner, "dom-a", domain.id)).ready).toBe(true);
-    await providers.update(owner, "dom-a", provider.id, { fields: { webhookSecret: "new-secret".repeat(4) } });
-    expect((await setup.check(owner, "dom-a", domain.id)).ready).toBe(false);
+    const domain = await domainService.create(owner, "dom-a", { name: "legacy.example.com" });
+    await connection.db.update(domains).set({ sendProviderId: provider.id, setupDetails: { manual: true } }).where(eq(domains.id, domain.id));
+    const active = await setup.view(owner, "dom-a", domain.id);
+    expect(active.domain.status).toBe("verified");
+    expect(active.manual).toBe(false);
+    expect(active.records.some(r => r.purpose === "ownership")).toBe(false);
+    expect((await domainService.get(owner, "dom-a", domain.id)).dnsRecords).toHaveLength(0);
+    routeZone.status = "pending";
+    try {
+      const pending = await setup.check(owner, "dom-a", domain.id);
+      expect(pending.domain.status).toBe("failed");
+      expect(pending.services.sending?.reason).toBe("cloudflareZoneInactive");
+      expect(pending.ready).toBe(false);
+    } finally {
+      routeZone.status = "active";
+    }
+    const manual = await setup.link(owner, "dom-a", domain.id, { providerId: sesId, manual: true });
+    expect(manual.records.some(r => r.purpose === "ownership")).toBe(true);
+    expect(manual.domain.status).not.toBe("verified");
+    await providers.remove(owner, "dom-a", provider.id);
   });
 
   test("manual Resend checks never write and reject partial or disabled capabilities", async () => {
@@ -1073,13 +1172,13 @@ describe("DomainSetupService", () => {
     expect((await domainService.get(otherOwner, "dom-b", second.id)).sendProviderId).toBe(provider.id);
   });
 
-  test("discovers a Cloudflare zone through any workspace provider and ignores archived providers", async () => {
+  test("never borrows mail credentials for DNS-only setup", async () => {
     const provider = await providers.create(owner, "dom-a", {
       driver: "cloudflare", name: "DNS access", fields: { accountId: "acct-1", apiToken: cloudflareToken },
     });
     const subdomain = await domainService.create(owner, "dom-a", { name: "new.acme.com" });
     ns.set(subdomain.name, ["ada.ns.cloudflare.com", "bob.ns.cloudflare.com"]);
-    expect((await setup.view(owner, "dom-a", subdomain.id)).automation?.state).toBe("ready");
+    expect((await setup.view(owner, "dom-a", subdomain.id)).automation?.state).toBe("needsToken");
     await providers.remove(owner, "dom-a", provider.id);
     expect((await setup.view(owner, "dom-a", subdomain.id)).automation?.state).toBe("needsToken");
     await expect(setup.link(owner, "dom-a", subdomain.id, { providerId: provider.id })).rejects.toBeInstanceOf(ValidationError);
@@ -1131,48 +1230,42 @@ describe("DomainSetupService", () => {
       status: "action", reason: "cloudflareSendingPreview", previewErrors: ["dkim.conflict"],
     });
     cfSending.previewErrors = [{ code: "dkim.missing" }];
-    const review = await setup.autoConfigure(owner, "dom-a", domain.id, {});
-    if (review.status !== "needsConfirmation") throw new Error("Expected Email Sending DNS preview");
+    const view = await setup.view(owner, "dom-a", domain.id);
     const bounce = `cf-bounce.${domain.name}`;
     const dmarc = `_dmarc.${domain.name}`;
-    expect(review.changes.filter((change) => change.vendorManaged).map((change) => change.action === "create" && change.after)).toEqual([
+    expect(view.cloudflareRecords).toEqual([
       { type: "MX", name: bounce, content: "route2.mx.cloudflare.net", priority: 37 },
       { type: "TXT", name: bounce, content: "v=spf1 include:_spf.mx.cloudflare.net ~all" },
       { type: "TXT", name: `custom._domainkey.${domain.name}`, content: "v=DKIM1; p=livePreviewKey" },
       { type: "TXT", name: dmarc, content: "v=DMARC1; p=reject;" },
     ]);
     expect(cfSending.writes).toBe(0);
-    const approval = { confirmationToken: review.confirmationToken, expiresAt: review.expiresAt };
-    expect(review.view.services.sending?.previewErrors).toEqual(["dkim.missing"]);
-    cfSending.key = "changed";
-    expect((await setup.autoConfigure(owner, "dom-a", domain.id, approval)).status).toBe("changed");
-    cfSending.key = "livePreviewKey";
-    expect((await setup.autoConfigure(owner, "dom-a", domain.id, { ...approval, confirmationToken: "invalid" })).status).toBe("changed");
+    expect(view.services.sending?.previewErrors).toEqual(["dkim.missing"]);
     cloudflareRecords.push({ id: "existing-dmarc", type: "TXT", name: dmarc, content: '"v=DMARC1; p=none;"', ttl: 1 });
-    expect((await setup.autoConfigure(owner, "dom-a", domain.id, approval)).status).toBe("changed");
-    const withPolicy = await setup.autoConfigure(owner, "dom-a", domain.id, {});
-    if (withPolicy.status !== "needsConfirmation") throw new Error("Expected preview preserving existing DMARC");
-    expect(withPolicy.changes).toEqual(review.changes.filter((change) => change.action !== "create" || change.after.name !== dmarc));
+    const withPolicy = await setup.view(owner, "dom-a", domain.id);
+    expect(withPolicy.cloudflareRecords).toEqual(view.cloudflareRecords?.filter(record => record.name !== dmarc));
     cloudflareRecords.pop();
-    expect((await setup.autoConfigure(owner, "dom-a", domain.id, {
-      confirmationToken: withPolicy.confirmationToken, expiresAt: withPolicy.expiresAt,
-    })).status).toBe("changed");
     cloudflareRecords.push({ id: "delegated-dmarc", type: "CNAME", name: dmarc, content: "policy.example.net", ttl: 1 });
-    expect((await setup.autoConfigure(owner, "dom-a", domain.id, approval)).status).toBe("changed");
+    expect((await setup.autoConfigure(owner, "dom-a", domain.id, {})).status).toBe("changed");
     cloudflareRecords.pop();
     expect(cfSending.writes).toBe(0);
     cloudflareRecords.push({ id: "foreign-bounce", type: "MX", name: `cf-bounce.${domain.name}`, content: "mx.example.net", priority: 5, ttl: 1 });
-    expect((await setup.autoConfigure(owner, "dom-a", domain.id, approval)).view.services.sending?.status).toBe("action");
+    expect((await setup.autoConfigure(owner, "dom-a", domain.id, {})).view.services.sending?.status).toBe("action");
     expect(cfSending.writes).toBe(0);
     cloudflareRecords.splice(cloudflareRecords.findIndex((record) => record.id === "foreign-bounce"), 1);
     cloudflareRecords.push({ id: "foreign-dkim", type: "TXT", name: `cf-bounce._domainkey.${domain.name}`, content: "p=prior", ttl: 1 });
-    expect((await setup.autoConfigure(owner, "dom-a", domain.id, approval)).status).toBe("changed");
+    expect((await setup.autoConfigure(owner, "dom-a", domain.id, {})).status).toBe("changed");
     expect(cfSending.writes).toBe(0);
     cloudflareRecords.pop();
-    const applied = await setup.autoConfigure(owner, "dom-a", domain.id, approval);
-    expect(review.changes).toHaveLength(5);
+    const before = cloudflareWrites.length;
+    const applied = await setup.autoConfigure(owner, "dom-a", domain.id, {});
+    expect(cloudflareWrites.slice(before)).toEqual([
+      "POST /zones/zone-acme/email/sending/subdomains",
+      "PATCH /zones/zone-acme/email/sending/subdomains/test-sending-id",
+    ]);
+    expect(view.cloudflareRecords).toHaveLength(4);
     expect(applied).toMatchObject({
-      status: "applied", providerAdjusted: true, applied: 6,
+      status: "applied", providerAdjusted: true, applied: 5,
       provisionedRecords: [
         { type: "MX", name: bounce, content: "route1.mx.cloudflare.net", priority: 30 },
         { type: "MX", name: bounce, content: "route2.mx.cloudflare.net", priority: 31, ttl: 300 },
@@ -1196,9 +1289,7 @@ describe("DomainSetupService", () => {
       { type: "TXT", group: "sending" },
     ]);
     expect(applied.view.records.filter((record) => record.purpose === "dmarc")).toHaveLength(0);
-    const proof = cloudflareRecords.find((record) => record.name === "_openagentinbox." + domain.name)!;
-    expect(proof.content).toStartWith("openagentinbox-verification=");
-    txt.set(proof.name, [[proof.content]]);
+    expect(JSON.stringify(view.cloudflareRecords)).not.toContain("_openagentinbox.");
     const batches = cloudflareBatches.length;
     expect((await setup.autoConfigure(owner, "dom-a", domain.id, {})).status).toBe("done");
     expect(cloudflareBatches).toHaveLength(batches);
@@ -1230,13 +1321,9 @@ describe("DomainSetupService", () => {
     });
     try {
       await service.link(owner, "dom-a", domain.id, { providerId: provider.id });
-      const review = await service.autoConfigure(owner, "dom-a", domain.id, {});
-      if (review.status !== "needsConfirmation") throw new Error("Expected sending confirmation");
-      expect(review.changes[0]).toMatchObject({ after: { ttl: 300 } });
-      const result = await service.autoConfigure(owner, "dom-a", domain.id, {
-        confirmationToken: review.confirmationToken, expiresAt: review.expiresAt,
-      });
-      expect(result).toMatchObject({ status: "applied", providerAdjusted: true, applied: 4 });
+      expect((await service.view(owner, "dom-a", domain.id)).cloudflareRecords?.[0]?.ttl).toBe(300);
+      const result = await service.autoConfigure(owner, "dom-a", domain.id, {});
+      expect(result).toMatchObject({ status: "applied", providerAdjusted: true, applied: 3 });
       if (result.status !== "applied") throw new Error("Expected sending readback");
       expect(result.provisionedRecords[0]).toMatchObject({ ...records[0], ttl: 600 });
     } finally {
@@ -1274,15 +1361,11 @@ describe("DomainSetupService", () => {
           },
         });
         await service.link(owner, "dom-a", domain.id, { providerId: provider.id });
-        const review = await service.autoConfigure(owner, "dom-a", domain.id, {});
-        if (review.status !== "needsConfirmation") throw new Error("Expected sending review");
-        const result = await service.autoConfigure(owner, "dom-a", domain.id, {
-          confirmationToken: review.confirmationToken, expiresAt: review.expiresAt,
-        });
+        const result = await service.autoConfigure(owner, "dom-a", domain.id, {});
         expect(result.status).toBe(scenario === "preserved" ? "applied" : "needsReview");
         if (result.status !== "applied" && result.status !== "needsReview") throw new Error("Expected readback");
         expect(result.provisionedRecords.map((record) => record.name)).not.toContain(policy.name);
-        expect(result.applied).toBe(scenario === "unavailable" ? 1 : 3);
+        expect(result.applied).toBe(scenario === "unavailable" ? 0 : 2);
         if (scenario === "patch-failed") {
           expect(result.view.native).toContainEqual(expect.objectContaining({ key: "dropSuppressedRecipients", state: "action" }));
         }

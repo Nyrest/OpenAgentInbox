@@ -28,6 +28,8 @@ let http: Bun.Server<undefined>;
 let endpoint: URL;
 let resourceMetadataUrl: string;
 
+let cloudflareId: string;
+
 beforeAll(async () => {
   connection = createDbClient({ pglite: new PGlite() });
   const { db } = connection;
@@ -106,6 +108,7 @@ beforeAll(async () => {
   const receiver = await providers.create({ credential: "session", userId: "mcp-user", scopes: [] }, "mcp-org", {
     driver: "cloudflare", name: "MCP receiving provider", fields: { webhookSecret: "mcp-cloudflare-webhook-fixture-secret" },
   });
+  cloudflareId = receiver.id;
   await db.insert(domains).values({
     id: "mcp-link-domain", organizationId: "mcp-org", name: "mcp-link.example", receiveProviderId: receiver.id,
   });
@@ -173,6 +176,10 @@ test("official MCP client discovers and calls all core tool families with a scop
     ]));
     expect(names).toHaveLength(34);
     expect(names.every((name) => /^[A-Za-z0-9._-]+$/.test(name))).toBe(true);
+    const manual = await client.callTool({
+      name: "domains_set_providers", arguments: { domainId: "mcp-link-domain", providerId: cloudflareId, manual: true },
+    });
+    expect(manual.isError).toBe(true);
     const sendOnly = await client.callTool({
       name: "domains_set_providers", arguments: { domainId: "mcp-link-domain", providerId: null, sendProviderId: "mcp-resend" },
     });

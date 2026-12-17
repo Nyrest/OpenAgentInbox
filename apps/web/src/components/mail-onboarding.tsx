@@ -70,7 +70,8 @@ export function MailOnboardingFlow({
   const [useSubdomain, setUseSubdomain] = useState(false)
   const [prefix, setPrefix] = useState('agents')
   const [service, setService] = useState<MailProviderDriver>('resend')
-  const [manual, setManual] = useState(false)
+  const [manualChoice, setManual] = useState(false)
+  const manual = service !== 'cloudflare' && manualChoice
   const [accountId, setAccountId] = useState<string>()
   const [connected, setConnected] = useState<Connection | null>(null)
   const [view, setView] = useState<DomainSetupView | null>(null)
@@ -147,7 +148,7 @@ export function MailOnboardingFlow({
 
   const accounts = detection?.connections.filter((connection) => connection.driver === service
     && (connection.capabilities.receive || connection.capabilities.send)
-    && (manual || service !== 'cloudflare' || connection.canManageZone)) ?? []
+    && (service !== 'cloudflare' || connection.canManageZone)) ?? []
   const reusable = accountId === undefined && accounts.length === 1 ? accounts[0] : accounts.find((account) => account.id === accountId)
   const addNew = accountId === ''
 
@@ -220,13 +221,13 @@ export function MailOnboardingFlow({
         <>
           <Body {...bodyProps}>
             <fieldset disabled={start.isPending} className="min-w-0 space-y-4">
-              <SetupModeChoice manual={manual} disabled={start.isPending} onChange={(next) => {
+              <SetupModeChoice cloudflare={service === 'cloudflare'} manual={manual} disabled={start.isPending} onChange={(next) => {
                 setManual(next)
                 setAccountId(undefined)
                 setConnected(null)
                 start.reset()
               }} />
-              <MailPlanStep manual={manual} detection={detection} useSubdomain={useSubdomain} onAddressChange={setUseSubdomain}
+              <MailPlanStep detection={detection} useSubdomain={useSubdomain} onAddressChange={setUseSubdomain}
                 prefix={prefix} onPrefixChange={setPrefix} service={service} onServiceChange={(driver) => {
                   setService(driver)
                   setAccountId(undefined)
@@ -252,7 +253,7 @@ export function MailOnboardingFlow({
           </Footer>
         </>
       )}
-      {step === 2 && manual && !connected && (
+      {step === 2 && service !== 'cloudflare' && manualChoice && !connected && (
         <Body {...bodyProps}>
           <details className="space-y-2">
             <summary className="cursor-pointer text-sm font-medium">{t('providers.setupGuideLink')}</summary>
@@ -308,12 +309,14 @@ function FlowError({ children }: { children: ReactNode }) {
   return <Alert variant="destructive"><XCircle /><AlertDescription>{children}</AlertDescription></Alert>
 }
 
-export function SetupModeChoice({ manual, onChange, disabled = false }: {
+export function SetupModeChoice({ cloudflare, manual, onChange, disabled = false }: {
+  cloudflare: boolean
   manual: boolean
   onChange: (manual: boolean) => void
   disabled?: boolean
 }) {
   const { t } = useTranslation()
+  if (cloudflare) return null
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap gap-2">
@@ -356,9 +359,8 @@ function ManualGuide({ organizationId, connection }: { organizationId: string; c
 }
 
 export function MailPlanStep({
-  manual = false, detection, useSubdomain, onAddressChange, prefix, onPrefixChange, service, onServiceChange, accounts = [], accountId, onAccountChange,
+  detection, useSubdomain, onAddressChange, prefix, onPrefixChange, service, onServiceChange, accounts = [], accountId, onAccountChange,
 }: {
-  manual?: boolean
   detection: MailDomainDetection
   useSubdomain: boolean
   onAddressChange: (useSubdomain: boolean) => void
@@ -374,7 +376,7 @@ export function MailPlanStep({
   const addressGroup = useId()
   const { domain, dnsHost, mailHost, hasExistingMail } = detection
   const sub = `${prefix}.${domain}`
-  const cfDisabled = !manual && dnsHost?.id !== 'cloudflare'
+  const cfDisabled = dnsHost?.id !== 'cloudflare'
 
   function selectOnEnter(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === 'Enter') {

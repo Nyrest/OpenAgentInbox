@@ -9,8 +9,9 @@ import { requireWebSession } from './session.server'
 const organization = z.strictObject({ organizationId: z.string().min(1).max(128) })
 
 async function requireOnboardingSession() {
-  const { actor, db, auth, authz, config, providers, providerSetup, domains, domainSetup, notifications, messages } = await requireWebSession()
+  const { actor, db, auth, authz, config, providers, providerSetup, domains, domainSetup, notifications, messages, cloudflareFetch } = await requireWebSession()
   const onboarding = new MailOnboardingService(db, authz, providers, providerSetup, domains, domainSetup, notifications, messages, {
+    fetch: cloudflareFetch,
     publicOrigin: () => config.publicOrigin(String(auth.options.baseURL)),
   })
   return { actor, onboarding }

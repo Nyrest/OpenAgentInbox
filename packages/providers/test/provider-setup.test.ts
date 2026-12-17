@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import {
-  AwsSetupClient, CloudflareSetupClient, cloudflareTokenTemplateUrl, cloudflareWorkerName, getProviderCapabilities, matchingCloudflareZone,
+  AwsSetupClient, CloudflareSetupClient, cloudflareDnsTokenTemplateUrl, cloudflareTokenTemplateUrl, cloudflareWorkerName, getProviderCapabilities, matchingCloudflareZone,
   RESEND_WEBHOOK_EVENTS, ResendDomainsClient, ResendWebhooksClient, sesMailFromRecords, sesSetupPolicy, type AwsSetupClients, type ProviderFetch,
 } from "../src";
 
@@ -42,7 +42,7 @@ test("provider discovery keeps Resend inbound MIME support and lists Cloudflare 
       const count = page === 11 ? 1 : 50;
       return ok(Array.from({ length: count }, (_, index) => {
         const id = String((page - 1) * 50 + index + 1).padStart(3, "0");
-        return { id, name: `zone-${id}.example.com`, account: { id: "account" } };
+        return { id, status: "active", name: `zone-${id}.example.com`, account: { id: "account" } };
       }), { result_info: { total_pages: 11 } });
     },
   });
@@ -53,11 +53,15 @@ test("provider discovery keeps Resend inbound MIME support and lists Cloudflare 
 });
 
 test("token template link pre-fills all Cloudflare permission keys", () => {
+  const dnsUrl = new URL(cloudflareDnsTokenTemplateUrl());
+  expect(JSON.parse(dnsUrl.searchParams.get("permissionGroupKeys")!)).toEqual([
+    { key: "zone", type: "read" }, { key: "dns", type: "edit" },
+  ]);
   const url = new URL(cloudflareTokenTemplateUrl());
   expect(url.origin + url.pathname).toBe("https://dash.cloudflare.com/profile/api-tokens");
   expect(JSON.parse(url.searchParams.get("permissionGroupKeys")!)).toEqual([
     { key: "workers_scripts", type: "edit" }, { key: "zone", type: "read" },
-    { key: "zone_settings", type: "edit" }, { key: "dns", type: "edit" },
+    { key: "zone_settings", type: "edit" }, { key: "dns", type: "read" },
     { key: "email_sending", type: "edit" }, { key: "email_routing_rule", type: "edit" },
   ]);
   expect(url.searchParams.get("accountId")).toBe("*");
@@ -86,7 +90,8 @@ test("Cloudflare plan flags MX that would be replaced, SPF changes, a foreign ca
   expect(plan.routingEnabled).toBe(false);
   expect(plan.requiredRecords.map((record) => record.type)).toEqual(["MX", "TXT"]);
   expect(plan.catchAllConflict).toBe(true);
-  expect(plan.requiresDnsConfirmation).toBe(true);
+  expect(await new CloudflareSetupClient(token, fetcher).routeCatchAll(zone.id, "worker")).toBe(false);
+  expect(plan.dnsConflict).toBe(true);
   await expect(new CloudflareSetupClient(token, fetcher).enableRouting(plan)).rejects.toThrow("Review");
 });
 
@@ -126,7 +131,7 @@ test("Cloudflare routes with a changed MX priority or duplicate SPF records requ
       "GET /zones/zone1/dns_records": () => ok(existing),
       "GET /zones/zone1/email/routing/rules/catch_all": () => ok({ enabled: false }),
     });
-    expect((await new CloudflareSetupClient(token, fetcher).plan(zone)).requiresDnsConfirmation).toBe(existing.length !== 2);
+    expect((await new CloudflareSetupClient(token, fetcher).plan(zone)).dnsConflict).toBe(true);
   }
 });
 
@@ -140,6 +145,7 @@ test("Cloudflare setup uploads the Worker with a secret binding, enables routing
       return ok({ id: workerName });
     },
     "POST /zones/zone1/email/routing/dns": () => ok({ enabled: true, status: "ready" }),
+    "GET /zones/zone1/email/routing/rules/catch_all": () => ok({ enabled: true, actions: [{ type: "drop" }] }),
     "PUT /zones/zone1/email/routing/rules/catch_all": () => ok({ enabled: true }),
   });
   const client = new CloudflareSetupClient(token, fetcher);
@@ -152,12 +158,13 @@ test("Cloudflare setup uploads the Worker with a secret binding, enables routing
   await client.enableRouting({
     zone, domain: zone.name, missingPermissions: [], routingEnabled: false, requiredRecords: [],
     supportSubaddress: false, addressRulesUsed: 0, addressRuleEmails: [],
-    catchAll: null, routesAddresses: false, catchAllConflict: false, requiresDnsConfirmation: false,
+    catchAll: null, routesAddresses: false, catchAllConflict: false, dnsConflict: false,
   });
-  await client.routeCatchAll("zone1", workerName);
+  expect(await client.routeCatchAll("zone1", workerName)).toBe(true);
   expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
     `PUT /accounts/acct1/workers/scripts/${workerName}`,
     "POST /zones/zone1/email/routing/dns",
+    "GET /zones/zone1/email/routing/rules/catch_all",
     "PUT /zones/zone1/email/routing/rules/catch_all",
   ]);
   expect(calls.at(-1)!.body).toEqual({
@@ -452,7 +459,7 @@ test("Resend capabilities PATCH preserves omitted roles and reads the resulting 
 
 const checkRoutes = {
   "GET /user/tokens/verify": () => ok({ status: "active" }),
-  "GET /zones": () => ok([{ ...zone, account: { id: zone.accountId } }]),
+  "GET /zones": () => ok([{ ...zone, status: "active", account: { id: zone.accountId } }]),
   "GET /zones/zone1/dns_records?per_page=1": () => ok([]),
   "GET /zones/zone1/email/routing": () => ok({}),
   "GET /zones/zone1/email/routing/rules/catch_all": () => ok({}),

@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import {
-  backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, deliveryEvents, domainDnsRecords, domains, inboxes, member,
+  backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, deliveryEvents, domains, inboxes, member,
   failBackgroundJob, messages, organization, outboundAttempts, providerConnections, runMigrations, user,
 } from "@openagentinbox/db";
 import { composeMimeBytes } from "@openagentinbox/mail-engine";
@@ -182,10 +182,7 @@ test("manual inbound proof must follow the current domain setup and match its ac
   await db.update(domains).set({ receiveProviderId: "test-connection" }).where(eq(domains.id, domainId));
   expect(await status()).toEqual(noProof);
   await db.update(domains).set({ receiveProviderId: providerId }).where(eq(domains.id, domainId));
-  await db.insert(domainDnsRecords).values({
-    domainId, type: "TXT", name: "_openagentinbox.manual.example.org", value: "proof",
-    details: { inboundTestSince: new Date().toISOString() },
-  });
+  await db.update(domains).set({ setupDetails: { inboundTestSince: new Date().toISOString() } }).where(eq(domains.id, domainId));
   expect(await status()).toEqual(noProof);
   await ingest("new");
   expect(await status()).toMatchObject({ received: true, sent: "unknown" });

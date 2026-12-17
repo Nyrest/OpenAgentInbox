@@ -6,16 +6,13 @@ import { parseObject, ProviderError, textField, type ProviderFetch } from "./com
 
 export type CloudflareDnsRecord = { type: "MX" | "TXT" | "CNAME"; name: string; content: string; ttl?: number; priority?: number };
 export type ExistingDnsRecord = CloudflareDnsRecord & { id: string; modifiedAt?: string };
-export type CloudflareDnsChange = { vendorManaged?: boolean } & (
+export type CloudflareDnsChange =
   | { action: "create"; after: CloudflareDnsRecord }
   | { action: "update"; before: ExistingDnsRecord; after: CloudflareDnsRecord }
-  | { action: "delete"; before: ExistingDnsRecord }
-);
+  | { action: "delete"; before: ExistingDnsRecord };
 
 export type CloudflareDnsPreview = {
   zoneId: string;
-  /** Bind a zone-wide routing change to this review, even when DNS needs no edits. */
-  enableSubaddressing?: { domainId: string; providerId: string };
   changes: CloudflareDnsChange[];
   desiredRecords: CloudflareDnsRecord[];
   requiresConfirmation: boolean;
@@ -111,13 +108,11 @@ function diff(existingRecords: ExistingDnsRecord[], wanted: CloudflareDnsRecord[
 
 export class CloudflareDnsService {
   constructor(private readonly options: {
-    apiToken: string; confirmationSecret: string; fetch?: ProviderFetch; zone?: { id: string; name: string };
+    apiToken: string; confirmationSecret: string; fetch?: ProviderFetch;
   }) {}
 
   async findZone(domain: string): Promise<{ id: string; name: string } | null> {
     const target = normalizedName(domain);
-    const scopedZone = this.options.zone;
-    if (scopedZone) return target === scopedZone.name || target.endsWith(`.${scopedZone.name}`) ? scopedZone : null;
     const parts = target.split(".");
     while (parts.length > 1) {
       const name = parts.join(".");
@@ -132,23 +127,22 @@ export class CloudflareDnsService {
     return null;
   }
 
-  async preview(zoneId: string, proposed: CloudflareDnsRecord[], enableSubaddressing?: CloudflareDnsPreview["enableSubaddressing"]): Promise<CloudflareDnsPreview> {
-    return this.compute(zoneId, proposed, new Date(Date.now() + 300_000).toISOString(), enableSubaddressing);
+  async preview(zoneId: string, proposed: CloudflareDnsRecord[]): Promise<CloudflareDnsPreview> {
+    return this.compute(zoneId, proposed, new Date(Date.now() + 300_000).toISOString());
   }
 
-  async apply(preview: CloudflareDnsPreview, confirmationToken?: string, managedByRouting?: (change: CloudflareDnsChange) => boolean): Promise<{ applied: number }> {
+  async apply(preview: CloudflareDnsPreview, confirmationToken?: string): Promise<{ applied: number }> {
     const expiration = Date.parse(preview.expiresAt);
     if (!Number.isFinite(expiration) || expiration < Date.now() || expiration > Date.now() + 300_000) {
       throw new ConflictError("Cloudflare DNS preview expired");
     }
-    const actual = await this.compute(preview.zoneId, preview.desiredRecords, preview.expiresAt, preview.enableSubaddressing);
+    const actual = await this.compute(preview.zoneId, preview.desiredRecords, preview.expiresAt);
     if (JSON.stringify(actual.changes) !== JSON.stringify(preview.changes)) throw new ConflictError("Cloudflare DNS records changed");
     if (actual.requiresConfirmation && (!actual.confirmationToken || typeof confirmationToken !== "string"
       || !safeEqual(actual.confirmationToken, confirmationToken))) {
       throw new ConflictError("Cloudflare MX or SPF changes require explicit confirmation");
     }
-    // Validate the full preview before deferring vendor-managed additions to Email Routing.
-    const changes = managedByRouting ? actual.changes.filter((change) => !managedByRouting(change)) : actual.changes;
+    const { changes } = actual;
     if (!changes.length) return { applied: 0 };
     const request = {
       deletes: changes.flatMap((entry) => entry.action === "delete" ? [{ id: entry.before.id }] : []),
@@ -159,8 +153,7 @@ export class CloudflareDnsService {
     return { applied: changes.length };
   }
 
-  private async compute(zoneId: string, proposed: CloudflareDnsRecord[], expiresAt: string,
-    enableSubaddressing?: CloudflareDnsPreview["enableSubaddressing"]): Promise<CloudflareDnsPreview> {
+  private async compute(zoneId: string, proposed: CloudflareDnsRecord[], expiresAt: string): Promise<CloudflareDnsPreview> {
     identifier(zoneId);
     if (!Array.isArray(proposed) || proposed.length > 100) throw new ValidationError("Invalid proposed DNS records");
     const desiredRecords = proposed.map(normalize).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -172,11 +165,11 @@ export class CloudflareDnsService {
     const names = [...new Set(desiredRecords.map((record) => record.name))];
     const current = (await Promise.all(names.map((name) => this.listAtName(zoneId, name)))).flat();
     const changes = diff(current, desiredRecords);
-    const requiresConfirmation = !!enableSubaddressing || changes.some((change) => {
+    const requiresConfirmation = changes.some((change) => {
       const record = change.action === "create" ? change.after : change.before;
       return record.type === "MX" || spf(record);
     });
-    const preview = { zoneId, changes, desiredRecords, requiresConfirmation, expiresAt, enableSubaddressing };
+    const preview = { zoneId, changes, desiredRecords, requiresConfirmation, expiresAt };
     return {
       ...preview,
       confirmationToken: requiresConfirmation ? createHmac("sha256", this.options.confirmationSecret)

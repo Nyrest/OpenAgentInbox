@@ -60,6 +60,7 @@ export const domain = z.object({
   cloudflareZoneId: id.nullable(), lastVerifiedAt: date.nullable(), createdAt: date, updatedAt: date,
 });
 export const setDomainProviders = domainLinkInputSchema.extend({
+  manual: domainLinkInputSchema.shape.manual.describe("Read-only setup for Resend or SES. Cloudflare requires automatic setup."),
   providerId: domainLinkInputSchema.shape.providerId.describe("Receiving provider, also used for sending when supported and sendProviderId is omitted. Pass null to unlink."),
   sendProviderId: domainLinkInputSchema.shape.sendProviderId.describe("Explicit sending provider. Pass null to disable sending."),
 });

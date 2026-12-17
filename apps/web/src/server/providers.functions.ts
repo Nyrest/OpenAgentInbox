@@ -20,7 +20,7 @@ export const listProviderConnections = createServerFn().validator(organization).
 })
 
 export const createProviderConnection = createServerFn({ method: 'POST' })
-  .validator(organization.extend({ connection: createProviderConnectionSchema }))
+  .validator(organization.extend({ connection: createProviderConnectionSchema.refine(input => input.driver !== 'cloudflare') }))
   .handler(async ({ data }) => {
     const { actor, providers } = await requireWebSession()
     return providers.create(actor, data.organizationId, data.connection)

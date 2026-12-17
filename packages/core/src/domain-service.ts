@@ -69,10 +69,10 @@ export const updateDomainSchema = z.strictObject({
 });
 
 type Domain = typeof domains.$inferSelect;
-export type PublicDomain = Omit<Domain, "dnsCredentials" | "setupCheckedAt"> & { dnsConnected: boolean; providerId: string | null };
+export type PublicDomain = Omit<Domain, "dnsCredentials" | "setupCheckedAt" | "setupDetails"> & { dnsConnected: boolean; providerId: string | null };
 
 /** Domain fields that are safe to return. Stored DNS credentials never leave the server. */
-export function publicDomain({ dnsCredentials, setupCheckedAt: _setupCheckedAt, ...domain }: Domain): PublicDomain {
+export function publicDomain({ dnsCredentials, setupDetails: _setupDetails, setupCheckedAt: _setupCheckedAt, ...domain }: Domain): PublicDomain {
   const { receiveProviderId, sendProviderId } = domain;
   const split = receiveProviderId && sendProviderId && receiveProviderId !== sendProviderId;
   return { ...domain, providerId: split ? null : receiveProviderId ?? sendProviderId, dnsConnected: Boolean(dnsCredentials) };
@@ -82,6 +82,7 @@ type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 export type DomainDnsResolver = Pick<Resolver, "resolveTxt" | "resolveMx"> & Partial<Pick<Resolver, "resolveCname">>;
 export type DomainServiceOptions = {
   dns?: DomainDnsResolver;
+  zoneOwnership?: (domain: Domain) => Promise<boolean | undefined>;
   cloudflare?: (domain: Domain) => Promise<Pick<CloudflareDnsService, "findZone" | "preview" | "apply"> | null>;
 };
 
@@ -164,7 +165,7 @@ export class DomainService {
     return { ...publicDomain(await this.load(organizationId, domainId)), dnsRecords: await this.records(this.db, domainId) };
   }
 
-  async create(actor: ActorContext, organizationId: string, input: z.input<typeof createDomainSchema>) {
+  async create(actor: ActorContext, organizationId: string, input: z.input<typeof createDomainSchema>, cloudflare = false) {
     await this.authz.requireDomainManagement(actor, organizationId, undefined);
     const settings = parseInput(createDomainSchema, input);
     const scopedCustom = settings.dnsRecords ? this.validateManagedRecords(settings.name, settings.dnsRecords) : [];
@@ -173,16 +174,20 @@ export class DomainService {
       await this.lockDomainName(tx, settings.name);
       const [domain] = await tx.insert(domains).values({ organizationId, name: settings.name }).onConflictDoNothing().returning();
       if (!domain) throw new ConflictError(domainRegistered);
-      await tx.insert(domainDnsRecords).values({
-        domainId: domain.id, type: "TXT", name: ownerRecordName(domain.name),
-        value: `openagentinbox-verification=${randomBytes(24).toString("base64url")}`,
-      });
+      if (!cloudflare) await this.createOwnershipRecord(tx, domain);
       if (scopedCustom.length > 0) {
         await this.saveManagedRecords(tx, domain, scopedCustom);
       } else {
         await this.saveMxRecords(tx, domain, settings.mxRecords ?? []);
       }
       return { ...publicDomain(domain), dnsRecords: await this.records(tx, domain.id) };
+    });
+  }
+
+  async createOwnershipRecord(tx: Transaction, domain: Domain) {
+    await tx.insert(domainDnsRecords).values({
+      domainId: domain.id, type: "TXT", name: ownerRecordName(domain.name),
+      value: `openagentinbox-verification=${randomBytes(24).toString("base64url")}`,
     });
   }
 
@@ -232,32 +237,30 @@ export class DomainService {
 
   async verify(actor: ActorContext, organizationId: string, domainId: string) {
     await this.authz.requireDomainManagement(actor, organizationId, domainId);
-    return this.verifyDomain(organizationId, domainId, actor);
+    const domain = await this.load(organizationId, domainId);
+    await this.assertNameAvailable(domain.name, domain.id);
+    return this.verifyDomain(domain, actor, await this.options.zoneOwnership?.(domain));
   }
 
-  /** Trusted verification entry point for guided setup and its background checks. */
+  /** The zone result belongs to this exact pair of linked providers. Check again under the domain lock. */
   async verifyForSetup(
-    organizationId: string, domainId: string, actor: ActorContext | undefined,
-    finish: (tx: Transaction, domain: Domain) => Promise<void>,
+    domain: Domain, actor: ActorContext | undefined, zoneOwnership: boolean | undefined,
+    finish?: (tx: Transaction, domain: Domain) => Promise<void>,
   ) {
-    if (actor) requireAllowedDomain(actor, domainId);
-    return this.verifyDomain(organizationId, domainId, actor, finish);
+    if (actor) requireAllowedDomain(actor, domain.id);
+    return this.verifyDomain(domain, actor, zoneOwnership, finish, !finish && zoneOwnership !== undefined);
   }
 
   private async verifyDomain(
-    organizationId: string, domainId: string, actor: ActorContext | undefined,
-    finish?: (tx: Transaction, domain: Domain) => Promise<void>,
+    domain: Domain, actor: ActorContext | undefined, zoneOwnership: boolean | undefined,
+    finish?: (tx: Transaction, domain: Domain) => Promise<void>, zoneOnly = false,
   ) {
-    const domain = await this.load(organizationId, domainId);
-    await this.assertNameAvailable(domain.name, domain.id);
-    const existing = await this.records(this.db, domainId);
-
-    const txtNames = [...new Set([
-      ownerRecordName(domain.name),
-      ...existing.filter((r) => r.type === "TXT").map((r) => r.name),
-    ])];
+    const { organizationId, id: domainId } = domain;
+    const existing = zoneOnly ? [] : await this.records(this.db, domainId);
+    const txtNames = [...new Set(existing.filter((r) => r.type === "TXT"
+      && (zoneOwnership === undefined || r.name !== ownerRecordName(domain.name))).map((r) => r.name))];
     const mxNames = [...new Set([
-      domain.name,
+      ...(zoneOnly ? [] : [domain.name]),
       ...existing.filter((r) => r.type === "MX").map((r) => r.name),
     ])];
     const cnameNames = [...new Set(existing.filter((r) => r.type === "CNAME").map((r) => r.name))];
@@ -288,10 +291,17 @@ export class DomainService {
     return this.db.transaction(async (tx) => {
       if (actor) await this.authz.requireDomainManagement(actor, organizationId, domainId, tx);
       await this.lockDomainName(tx, domain.name, domain.id);
-      await this.lock(tx, organizationId, domainId);
-      const expected = await this.records(tx, domainId);
+      const current = await this.lock(tx, organizationId, domainId);
+      if (current.receiveProviderId !== domain.receiveProviderId || current.sendProviderId !== domain.sendProviderId) {
+        throw new ConflictError("Domain providers changed during verification");
+      }
+      if (zoneOwnership !== undefined) {
+        await tx.delete(domainDnsRecords).where(and(eq(domainDnsRecords.domainId, domainId),
+          eq(domainDnsRecords.type, "TXT"), eq(domainDnsRecords.name, ownerRecordName(domain.name))));
+      }
+      const expected = zoneOnly ? [] : await this.records(tx, domainId);
       const now = new Date();
-      let ownershipVerified = false;
+      let ownershipVerified = zoneOwnership === true;
       for (const record of expected) {
         const verified = this.recordMatches(record, domain.name, txtByName, mxByName, cnameByName);
         if (record.type === "TXT" && record.name === ownerRecordName(domain.name) && verified) ownershipVerified = true;
@@ -299,6 +309,7 @@ export class DomainService {
           .where(and(eq(domainDnsRecords.domainId, domainId), eq(domainDnsRecords.id, record.id)));
       }
       const [updated] = await tx.update(domains).set({
+        setupDetails: zoneOwnership !== undefined ? sql`${domains.setupDetails} - 'manual'` : undefined,
         status: ownershipVerified ? "verified" : "failed", lastVerifiedAt: now, updatedAt: now,
       }).where(this.scope(organizationId, domainId)).returning();
       if (!updated) throw new NotFoundError();
@@ -343,6 +354,10 @@ export class DomainService {
     }
     await this.authz.requireDomainManagement(actor, organizationId, domainId);
     await this.assertNameAvailable(domain.name, domain.id);
+    const current = await this.load(organizationId, domainId);
+    if (current.receiveProviderId !== domain.receiveProviderId || current.sendProviderId !== domain.sendProviderId) {
+      throw new ConflictError("Domain providers changed during setup");
+    }
     // The provider verifies the signed expiry and the exact changes against live DNS again before applying.
     return service.apply({ ...preview, expiresAt: previewExpiresAt ?? preview.expiresAt }, confirmationToken);
   }

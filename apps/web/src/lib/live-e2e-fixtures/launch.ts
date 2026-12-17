@@ -34,6 +34,14 @@ try {
       env, eventResolver, infrastructure,
       async cloudflareFetch(url, init) {
         const script = String(url)
+        const path = new URL(url).pathname.replace('/client/v4', '')
+        if (!init?.method || init.method === 'GET') {
+          const account = { id: 'live-account', name: 'Live Cloudflare' }
+          const result = path === '/user/tokens/verify' ? { status: 'active' }
+            : path === '/zones' ? [{ id: 'live-zone', name: 'example.com', account, status: 'active' }]
+            : path === '/accounts' ? [account] : []
+          return Response.json({ success: true, result })
+        }
         if (init?.method !== 'PUT' || !script.startsWith('https://api.cloudflare.com/client/v4/accounts/live-account/workers/scripts/')) {
           throw new Error('Unexpected Cloudflare setup request')
         }
@@ -42,6 +50,9 @@ try {
           return Response.json({ success: false }, { status: 503 })
         }
         if (script !== workerScript) throw new Error('Repair must update the same Worker')
+        const metadata = (init.body as FormData).get('metadata') as Blob
+        const { bindings } = JSON.parse(await metadata.text())
+        process.send?.({ workerSecret: bindings.find((item: { name: string }) => item.name === 'OAI_WEBHOOK_SECRET').text })
         return Response.json({ success: true })
       },
     },

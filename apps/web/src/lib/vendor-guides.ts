@@ -27,13 +27,11 @@ export const VERIFIED_VENDOR_LINKS: Record<MailProviderDriver, {
   sendingDashboardUrl?: string
   receivingDocsUrl: string
   sendingDocsUrl: string
-  workerDeploymentUrl?: string
 }> = {
   cloudflare: {
     dashboardUrl: 'https://dash.cloudflare.com/',
     receivingDocsUrl: 'https://developers.cloudflare.com/email-service/get-started/route-emails/',
     sendingDocsUrl: 'https://developers.cloudflare.com/email-service/get-started/send-emails/',
-    workerDeploymentUrl: 'https://deploy.workers.cloudflare.com/?url=https%3A%2F%2Fgithub.com%2FNyrest%2FOpenAgentInbox%2Ftree%2Fmaster%2Fintegrations%2Fcloudflare-email-worker',
   },
   resend: {
     dashboardUrl: 'https://resend.com/emails',

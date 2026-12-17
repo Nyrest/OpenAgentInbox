@@ -55,9 +55,9 @@ Run `docker compose logs app` and open the latest setup link ending in `/welcome
 
 Use the setup guide or **Providers** to connect and test mail services. In **Domains**, choose one mail service per domain, verify ownership, and create an inbox. Use the webhook URL shown for each provider when configuring that service. [Provider capabilities and setup links](provider-capabilities.md)
 
-Choose automatic setup to let the application configure the service with its API credentials. For Cloudflare, supply a scoped API token. Email Routing and Email Sending manage their mail records. Resolve existing MX or SPF conflicts in Cloudflare. The workspace ownership TXT record is separate.
+Cloudflare uses automatic setup only. Connect a scoped API token. An active zone visible to the linked account verifies the domain and its subdomains without an ownership TXT record. Review the proposed records and select **Set up with Cloudflare**. Email Routing and Email Sending create their records. DNS Read is sufficient for inspection. Resolve MX, SPF or CNAME conflicts in Cloudflare and confirm zone-wide plus addressing separately.
 
-Choose manual setup to manage the domain at Cloudflare, Resend or Amazon SES yourself. Domain checks then read the configuration without changing vendor settings. For a manually deployed Cloudflare Worker, configure the matching signing secret and webhook URL, then route the test address to that Worker. Resend and SES still require credentials to read domain status. Check each required DNS record and complete any pending verification in the provider dashboard.
+Domains using only Resend or Amazon SES use an ownership TXT record. If Cloudflare hosts their DNS, you can connect a separate Zone Read + DNS Edit token to apply reviewed changes. Choose manual setup to check the domain without changing vendor settings. Resend and SES still require credentials to read domain status. Check each required DNS record and complete any pending verification in the provider dashboard.
 
 For an inbound domain, run the inbox test after DNS verification. A receive-only inbox shows a unique subject to copy into an email from another mailbox. A domain with both capabilities can send a test to itself. Only a matching inbound message through the linked service confirms reception. Changing credentials or switching services requires another test.
 

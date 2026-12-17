@@ -30,7 +30,10 @@ async function startWebRuntime({ env = loadServerEnv(), eventResolver, cloudflar
     const services = createServices({ db, storage, authz, encryptionKey })
     const { config, messages, providers } = services
     await config.initialize()
-    const domains = new DomainService(db, authz, { cloudflare: (domain) => domainSetup.cloudflareDns(domain) })
+    const domains = new DomainService(db, authz, {
+      cloudflare: (domain) => domainSetup.cloudflareDns(domain),
+      zoneOwnership: (domain) => domainSetup.zoneOwnership(domain),
+    })
     const domainSetup: DomainSetupService = new DomainSetupService(db, authz, providers, domains, {
       confirmationSecret: env.BETTER_AUTH_SECRET,
       encryptionKey,
@@ -46,6 +49,7 @@ async function startWebRuntime({ env = loadServerEnv(), eventResolver, cloudflar
       ...services,
       auth,
       authz,
+      cloudflareFetch,
       notifications: new NotificationService(db, authz),
       organizations: new OrganizationService(db, authz),
       preferences: new UserPreferenceService(db),

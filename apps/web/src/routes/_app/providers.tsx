@@ -86,7 +86,7 @@ function GuidedProviderCreate({ organizationId, driver, onManual, onConnected, o
             if (connection) onConnected()
           }}
         />
-        {!connected && (
+        {driver !== 'cloudflare' && !connected && (
           <Button size="sm" variant="link" className="h-auto px-0" onClick={onManual}>
             {t('providers.enterSettingsManually')}
           </Button>
@@ -582,7 +582,7 @@ function ProvidersPage() {
                 <DialogTitle>{t('providers.addProvider')}</DialogTitle>
                 <DialogDescription>{t(`providers.drivers.${create}`)}</DialogDescription>
               </DialogHeader>
-              {manualCreate ? (
+              {create !== 'cloudflare' && manualCreate ? (
                 <ProviderCreateForm
                   key={create}
                   organizationId={organizationId}

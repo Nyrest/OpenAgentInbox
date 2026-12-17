@@ -189,10 +189,12 @@ export class MailOnboardingService {
     if (!connection.enabled || (!connection.capabilities.receive && (sendProviderId !== undefined || !connection.capabilities.send))) {
       throw new ValidationError("This mail service is unavailable");
     }
-    if (sendProviderId) await this.providers.getRuntimeConnection(organizationId, sendProviderId, "send");
+    const sending = sendProviderId ? await this.providers.getRuntimeConnection(organizationId, sendProviderId, "send") : null;
+    const cloudflare = connection.driver === "cloudflare" || sending?.driver === "cloudflare";
+    if (manual && cloudflare) throw new ValidationError("Cloudflare domains are set up automatically");
     if (!existing) {
       try {
-        existing = await this.domains.create(actor, organizationId, { name: domain });
+        existing = await this.domains.create(actor, organizationId, { name: domain }, cloudflare);
       } catch (error) {
         if (!(error instanceof ConflictError)) throw error;
         existing = await this.findDomain(actor, organizationId, domain);

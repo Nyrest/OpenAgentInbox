@@ -18,11 +18,10 @@ test('mail onboarding plan recommends a subdomain for existing mail and disables
     connections: [],
     recommendation: 'resend',
   }
-  const render = (hasExistingMail: boolean, manual = false) => renderToStaticMarkup(
+  const render = (hasExistingMail: boolean) => renderToStaticMarkup(
     <I18nextProvider i18n={i18n}>
       <TooltipProvider>
         <MailPlanStep
-          manual={manual}
           detection={{ ...detection, hasExistingMail }}
           useSubdomain={hasExistingMail}
           onAddressChange={() => {}}
@@ -47,7 +46,6 @@ test('mail onboarding plan recommends a subdomain for existing mail and disables
   expect(markup.match(/<button[^>]* disabled=""[^>]*>/g)).toHaveLength(1)
   expect(markup).toContain(i18n.t('onboarding.plan.cloudflareDns').replace("'", '&#x27;'))
   expect(render(false)).not.toContain('role="radio"')
-  expect(render(false, true)).not.toContain(' disabled=""')
 })
 
 test('ConnectAccountCard feedback renders the missing Cloudflare permissions by name', () => {
@@ -65,12 +63,20 @@ test('ConnectAccountCard feedback renders the missing Cloudflare permissions by 
   expect(markup).not.toContain(i18n.t('onboarding.connect.permissions.zoneSettings'))
 })
 
+test('Cloudflare has no manual setup choice', () => {
+  expect(renderToStaticMarkup(
+    <I18nextProvider i18n={createI18n('en')}>
+      <SetupModeChoice cloudflare manual onChange={() => {}} />
+    </I18nextProvider>,
+  )).toBe('')
+})
+
 test('offers both setup modes and explains the selected mode', () => {
   const i18n = createI18n('en')
   for (const manual of [false, true]) {
     const markup = renderToStaticMarkup(
       <I18nextProvider i18n={i18n}>
-        <SetupModeChoice manual={manual} onChange={() => {}} />
+        <SetupModeChoice cloudflare={false} manual={manual} onChange={() => {}} />
       </I18nextProvider>,
     )
     expect(markup).toContain(i18n.t('providers.enterSettingsManually'))
@@ -97,7 +103,7 @@ test('Cloudflare checklist distinguishes missing access, unavailable sending and
     </I18nextProvider>,
   )
   const markup = render('incomplete')
-  expect(markup).toContain('Add Zone · DNS: Edit to this token')
+  expect(markup).toContain('Add Zone · DNS: Read to this token')
   expect(markup).toContain('available on this Cloudflare account yet')
   expect(markup).toContain('https://dash.cloudflare.com/profile/api-tokens')
   expect(markup).toContain('Check again')

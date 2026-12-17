@@ -55,7 +55,7 @@ test('the sending picker keeps the receiver and includes an explicit sending ove
   expect(markup).not.toContain(i18n.t('domains.services.turnedOff'))
   expect(render(false)).toContain(i18n.t('domains.services.turnedOff'))
   expect(serviceLinkInput(selection, false)).toEqual({ providerId: 'cf', sendProviderId: 'smtp', manual: false })
-  expect(serviceLinkInput({ ...selection, send: null }, true)).toEqual({ providerId: 'cf', sendProviderId: null, manual: true })
+  expect(serviceLinkInput({ ...selection, send: null }, false)).toEqual({ providerId: 'cf', sendProviderId: null, manual: false })
   expect(serviceLinkInput({ ...selection, receive: null }, true)).toEqual({ providerId: null, sendProviderId: 'smtp', manual: true })
 })
 
@@ -140,6 +140,7 @@ test('two lanes group native rows, fixes and workspace address usage by role', (
   })
   view.services.sending = { ...view.services.receiving!, role: 'send', name: 'Outgoing', reason: undefined }
   const dashboardUrl = 'https://dash.cloudflare.com/?to=/:account/:zone/dns/records'
+  view.plusApproval = { providerId: 'cloudflare', zoneId: 'zone' }
   view.native = [
     { role: 'receive', provider: 'cloudflare', key: 'addressRules', value: 7, state: 'ok' },
     { role: 'receive', provider: 'cloudflare', key: 'subaddressing', state: 'action', fix: 'auto' },
@@ -184,32 +185,15 @@ test('plus guidance follows the switch and a restricted Cloudflare setting only 
   expect(render()).not.toContain(hint)
 })
 
-test('DNS review separates new records, existing changes and zone-only consent', () => {
+test('DNS-only review distinguishes additions from changes to existing records', () => {
   const { view } = setupFixture()
-  view.services.sending = { ...view.services.receiving!, role: 'send', reason: 'cloudflareManagesSending' }
-  const after = { type: 'MX', name: view.domain.name, content: 'route.example.com', priority: 20, ttl: 60 } as const
-  const add = { action: 'create', vendorManaged: true, after } as const
-  const added = renderUi(<DnsChangeReview changes={[add]} view={view} enableSubaddressing={false} />)
-  expect(added).toContain(i18n.t('domains.review.addTitle'))
-  expect(added).toContain(i18n.t('domains.review.addDescription', { domain: view.domain.name }))
-  expect(added).toContain(i18n.t('domains.review.managedSending'))
-  expect(added).not.toContain(i18n.t('domains.review.title'))
-  expect(added).toContain('TTL 60')
-  expect(added).toContain('Priority 20')
-  view.services.sending = null
-  const before = { ...after, id: 'one', content: 'old.example.com', ttl: 300 }
-  for (const action of ['delete', 'update'] as const) {
-    const mixed = renderUi(<DnsChangeReview changes={[add, { action, before, after }]} view={view} enableSubaddressing />)
-    expect(mixed).toContain(i18n.t('domains.review.title'))
-    expect(mixed).toContain(i18n.t('domains.services.zoneConfirm'))
-    expect(mixed).toContain('TTL 300')
-    expect(mixed).toContain('old.example.com')
-    expect(mixed).not.toContain(i18n.t('domains.review.managedSending'))
-  }
-  const zone = renderUi(<DnsChangeReview changes={[]} view={view} enableSubaddressing />)
-  expect(zone).toContain(i18n.t('domains.services.zoneConfirm'))
-  expect(zone).not.toContain(i18n.t('domains.review.addTitle'))
-  expect(zone).not.toContain(i18n.t('domains.review.title'))
+  const after = { type: 'TXT', name: 'example.com', content: 'v=spf1 -all' } as const
+  const before = { ...after, id: 'old', content: 'v=spf1 ~all' }
+  expect(renderUi(<DnsChangeReview view={view} changes={[{ action: 'create', after }]} />)).toContain(i18n.t('domains.review.addTitle'))
+  const mixed = renderUi(<DnsChangeReview view={view} changes={[{ action: 'update', before, after }]} />)
+  expect(mixed).toContain(i18n.t('domains.review.title'))
+  expect(mixed).toContain(before.content)
+  expect(mixed).toContain(after.content)
 })
 
 test('adjusted and review outcomes show provisioned values even after the DNS step is ready', () => {
@@ -226,7 +210,7 @@ test('adjusted and review outcomes show provisioned values even after the DNS st
   expect(unknown).not.toContain(i18n.t('domains.review.adjusted'))
 })
 
-test('managed routing exposes both address choices and requires an explicit replacement for an existing catch-all', () => {
+test('managed routing exposes both address choices only when the catch-all is available', () => {
   const { view, render } = setupFixture()
   view.native = ['routingMode', 'catchAllTarget'].map(key => ({
     key, provider: 'cloudflare', role: 'receive', state: 'action', fix: 'auto',
@@ -235,10 +219,11 @@ test('managed routing exposes both address choices and requires an explicit repl
   expect(render()).toContain(i18n.t('providerSetup.cloudflare.routingAddresses'))
   expect(render()).toContain(i18n.t('providerSetup.cloudflare.routingAll'))
   view.services.receiving!.reason = 'cloudflareCatchAllConflict'
-  view.services.receiving!.message = 'existing@example.org'
+  view.services.receiving!.requiresDashboard = true
   const conflict = render()
-  expect(conflict).toContain('existing@example.org')
-  expect(conflict).toContain(i18n.t('providerSetup.cloudflare.confirmReplace'))
+  expect(conflict).toContain('https://dash.cloudflare.com/')
+  expect(conflict).toContain(i18n.t('providerSetup.cloudflare.catchAllTitle'))
+  expect(conflict).not.toContain(i18n.t('providerSetup.cloudflare.routingAddresses'))
   expect(conflict).not.toContain(i18n.t('providerSetup.cloudflare.routingAll'))
 })
 
@@ -270,16 +255,14 @@ test('lets onboarding proceed once DNS is ready and Cloudflare only needs an add
   expect(waiting).not.toContain('route1.mx.cloudflare.net')
   expect(waiting).not.toContain(i18n.t('domains.automatic.button'))
   view.services.receiving!.reason = 'cloudflareRoutingOff'
+  view.automation = null
+  view.cloudflareRecords = [{ type: 'MX', name: view.domain.name, content: 'route1.mx.cloudflare.net', priority: 10 }]
   const automatic = render()
-  expect(automatic).toContain(i18n.t('providers.automaticSetup'))
+  expect(automatic).toContain('route1.mx.cloudflare.net')
+  expect(automatic).not.toContain(i18n.t('domains.review.confirm'))
+  view.cloudflareRecords = []
+  expect(automatic).toContain(i18n.t('domains.review.cloudflareSetup'))
   expect(automatic).not.toContain('https://dash.cloudflare.com/')
-  view.manual = true
-  view.services.receiving!.reason = 'cloudflareRoutingChoice'
-  const manual = render()
-  expect(manual).toContain('route1.mx.cloudflare.net')
-  expect(manual).toContain(renderToStaticMarkup(i18n.t('domains.service.manualRoutingCheck')))
-  expect(manual).not.toContain(i18n.t('providerSetup.cloudflare.routingAddresses'))
-  expect(manual).not.toContain(i18n.t('providers.automaticSetup'))
   view.services.receiving!.reason = 'awaitingInboundTest'
   view.records[0]!.state = 'ok'
   for (const driver of ['resend', 'ses', 'cloudflare'] as const) {
@@ -291,13 +274,12 @@ test('lets onboarding proceed once DNS is ready and Cloudflare only needs an add
   }
   view.records[0]!.state = 'missing'
   expect(render().match(continueButton)?.[0]).toContain(' disabled=""')
-  view.manual = false
   view.services.receiving!.reason = 'cloudflareRoutingOff'
   view.services.receiving!.requiresDashboard = true
   expect(render()).toContain('https://dash.cloudflare.com/')
-  expect(render()).not.toContain(i18n.t('providers.automaticSetup'))
+  expect(render()).not.toContain(i18n.t('domains.review.cloudflareSetup'))
   view.services.sending = { ...view.services.receiving!, role: 'send', reason: 'cloudflareManagesSending' }
   view.services.receiving = null
   expect(render()).toContain('https://dash.cloudflare.com/')
-  expect(render()).not.toContain(i18n.t('providers.automaticSetup'))
+  expect(render()).not.toContain(i18n.t('domains.review.cloudflareSetup'))
 })

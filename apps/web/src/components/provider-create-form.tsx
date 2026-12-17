@@ -48,7 +48,7 @@ export function ProviderCreateForm({
   organizationId, driver, onCreated, onCancel, guide,
 }: {
   organizationId: string
-  driver: MailProviderDriver
+  driver: Exclude<MailProviderDriver, 'cloudflare'>
   onCreated: (provider: Awaited<ReturnType<typeof createProviderConnection>>) => void | Promise<void>
   onCancel: () => void
   guide?: ReactNode

@@ -77,7 +77,7 @@ export const zhTW: TranslationCatalog = {
         workersScripts: "Account · Workers Scripts: Edit",
         zone: "Zone · Zone: Read",
         zoneSettings: "Zone · Zone Settings: Edit",
-        dns: "Zone · DNS: Edit",
+        dns: "Zone · DNS: Read",
         emailRoutingRules: "Zone · Email Routing Rules: Edit",
         emailSending: "Email Sending: Edit"
       }
@@ -741,7 +741,7 @@ export const zhTW: TranslationCatalog = {
       needsReview: "請在 Cloudflare 中檢查寄信記錄，再回到這裡重新檢查，然後繼續。",
       adjusted: "Cloudflare 設定的部分 DNS 值與預覽不同。",
       ttl: "TTL {{value}}",
-      managedSending: "Cloudflare 會為 Email Sending 建立並管理 DNS 記錄。",
+      cloudflareSetup: "使用 Cloudflare 設定",
       addDescription: "確認後，這些記錄會新增到 {{domain}}。",
       addTitle: "確認新增的 DNS 記錄",
       title: "確認對現有記錄的修改",
@@ -751,7 +751,6 @@ export const zhTW: TranslationCatalog = {
       delete: "刪除",
       movesMail: "收到的郵件將不再寄往 {{host}}，而是改到這裡。",
       confirm: "我已了解，套用這些修改。",
-      vendorManaged: "由 Cloudflare 新增",
       apply: "套用修改",
     },
     service: {
@@ -769,7 +768,7 @@ export const zhTW: TranslationCatalog = {
       cloudflareSendingPermission: "請為 Cloudflare API 權杖新增 Email Sending 權限，然後重新檢查。",
       cloudflareAwaitingAddresses: "在這個網域下建立收件匣後，Cloudflare 會自動把該地址的郵件轉到這裡。",
       awaitingInboundTest: "寄一封測試郵件到此網域下的收件匣以驗證收信。如果尚未建立，請先建立一個收件匣。",
-      manualRoutingCheck: "如果郵件沒有送達，請檢查 Cloudflare 電子郵件路由的 MX 記錄、確認路由指向正確的 Worker，並核對 Webhook 網址與簽章密鑰。",
+      cloudflareZoneInactive: "請確認 {{domain}} 已在 Cloudflare 中生效，且你的已連接帳號可以存取該網域。",
       receiving: "收信",
       sending: "寄信",
       ready: "已就緒",
@@ -823,7 +822,6 @@ export const zhTW: TranslationCatalog = {
     overviewTab: "概覽",
     editTab: "編輯",
     enabledLabel: "啟用此連線",
-    openWorker: "設定 Worker",
     generateSecret: "隨機產生",
     setupGuideLink: "檢視逐步設定指南",
     drivers: {
@@ -924,8 +922,6 @@ export const zhTW: TranslationCatalog = {
       reviewWorker: "部署一個小型 Worker，把收到的郵件轉給本伺服器",
       reviewRule: "選擇 Cloudflare 應將 {{domain}} 上的哪些地址路由到你的收件匣。",
       catchAllTitle: "未知地址的郵件目前會被轉寄",
-      catchAllBody: "目前，沒有個別規則的地址收到的郵件會轉寄到 {{target}}，之後會改為送到 OpenAgentInbox。",
-      confirmReplace: "我已了解，繼續修改",
       start: "開始設定 Cloudflare",
     },
     ses: {
@@ -1248,20 +1244,15 @@ export const zhTW: TranslationCatalog = {
       cloudFormation: "AWS CloudFormation",
       cloudflare: {
         summary: "透過 Cloudflare Email Routing 收信，用 Cloudflare Email Service 發信。",
-        prereq: "一個已在 Cloudflare 上生效的網域。收信需要啟用 Email Routing，發信需要將網域加入 Email Sending。",
+        prereq: "$t(onboarding.plan.cloudflareDns)",
         steps: [
-          "如需發信，請建立一個具有 Email Sending: Edit 權限的 Cloudflare API Token，然後填入 Cloudflare 帳戶 ID 與 API Token。",
-          "開啟 Cloudflare 控制台，進入該網域的 Compute → Email Service → Email Routing。",
-          "啟用 Email Routing，並在套用任何變更前先檢查所需的 MX 記錄。",
-          "在 Cloudflare Workers 中部署 Open Agent Inbox Email Worker。",
-          "從「已連接帳號」複製 Webhook URL 並填入 OAI_WEBHOOK_URL，再於 Worker 中將 OAI_WEBHOOK_SECRET 設為你的 Webhook 簽章密鑰。",
-          "新增一條指向 Email Worker 的 Email Routing 規則，可以比對所有地址，也可以只比對指定地址。",
-          "開啟 Cloudflare 控制台，進入 Compute → Email Service → Email Sending。",
-          "加入你的發信網域，並在 Cloudflare 中檢查 SPF、DKIM 與 DMARC 記錄。",
-          "等 Cloudflare 顯示發信網域已驗證後，再測試連線。"
+          "$t(providerSetup.cloudflare.createTokenButton)",
+          "$t(onboarding.connect.cloudflareInstructions)",
+          "$t(onboarding.connect.pasteToken)",
+          "$t(providers.automaticSetup)"
         ],
         automated: "自動驗證收到的請求、保留原始郵件、將郵件分送到收件匣與別名，並寄出含附件與內嵌圖片的郵件。",
-        verify: "儲存前先測試發信憑證。要檢查收信，請部署 Worker 後，寄一封測試郵件到該網域下的某個收件匣。",
+        verify: "$t(onboarding.test.send)",
         troubleshoot: "收信失敗時，請檢查 Worker 密鑰與 Email Routing 規則。發信失敗時，請檢查權杖是否具有 Email Sending 權限，並確認發信網域已在 Cloudflare 中驗證。"
       },
       resend: {

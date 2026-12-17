@@ -77,7 +77,7 @@ export const ja: TranslationCatalog = {
         workersScripts: "Account · Workers Scripts: Edit",
         zone: "Zone · Zone: Read",
         zoneSettings: "Zone · Zone Settings: Edit",
-        dns: "Zone · DNS: Edit",
+        dns: "Zone · DNS: Read",
         emailRoutingRules: "Zone · Email Routing Rules: Edit",
         emailSending: "Email Sending: Edit"
       }
@@ -741,7 +741,7 @@ export const ja: TranslationCatalog = {
       needsReview: "Cloudflare で送信レコードを確認し、ここでもう一度チェックしてから続行してください。",
       adjusted: "Cloudflare により、一部の DNS の値がプレビューとは異なる内容で設定されました。",
       ttl: "TTL {{value}}",
-      managedSending: "Email Sending の DNS レコードは Cloudflare が作成・管理します。",
+      cloudflareSetup: "Cloudflare で設定",
       addDescription: "確認すると、これらのレコードが {{domain}} に追加されます。",
       addTitle: "新しい DNS レコードを確認",
       title: "既存レコードの変更を確認",
@@ -751,7 +751,6 @@ export const ja: TranslationCatalog = {
       delete: "削除",
       movesMail: "受信メールは {{host}} ではなく、ここに届くようになります。",
       confirm: "内容を理解しました。変更を適用します。",
-      vendorManaged: "Cloudflare が追加",
       apply: "変更を適用",
     },
     service: {
@@ -769,7 +768,7 @@ export const ja: TranslationCatalog = {
       cloudflareSendingPermission: "Cloudflare の API トークンに Email Sending 権限を追加してから、もう一度確認してください。",
       cloudflareAwaitingAddresses: "このドメインで受信トレイを作成すると、Cloudflare がそのアドレス宛てのメールを自動でここに届けます。",
       awaitingInboundTest: "受信を確認するため、このドメインの受信箱宛てにテストメールを送ってください。まだない場合は先に受信箱を作成してください。",
-      manualRoutingCheck: "メールが届かない場合は、Cloudflare Email Routing の MX レコード、正しい Worker へのルーティング設定、Webhook URL と署名シークレットを確認してください。",
+      cloudflareZoneInactive: "{{domain}} が Cloudflare で有効になっており、接続済みアカウントからアクセスできることを確認してください。",
       receiving: "受信",
       sending: "送信",
       ready: "準備完了",
@@ -823,7 +822,6 @@ export const ja: TranslationCatalog = {
     overviewTab: "概要",
     editTab: "編集",
     enabledLabel: "接続を有効にする",
-    openWorker: "Worker 設定",
     generateSecret: "自動生成",
     setupGuideLink: "手順ガイドを開く",
     drivers: {
@@ -924,8 +922,6 @@ export const ja: TranslationCatalog = {
       reviewWorker: "受信メールをこのサーバーに渡す小さな Worker をデプロイ",
       reviewRule: "{{domain}} のどのアドレスを Cloudflare から受信箱へルーティングするか選択してください。",
       catchAllTitle: "未登録アドレス宛てのメールは現在転送されています",
-      catchAllBody: "現在、個別ルールのないアドレス宛てのメールは {{target}} に転送されています。今後は OpenAgentInbox に届くようになります。",
-      confirmReplace: "内容を理解したうえで変更する",
       start: "Cloudflare を設定",
     },
     ses: {
@@ -1248,20 +1244,15 @@ export const ja: TranslationCatalog = {
       cloudFormation: "AWS CloudFormation",
       cloudflare: {
         summary: "Cloudflare Email Routing で受信し、Cloudflare Email Service で送信します。",
-        prereq: "Cloudflare で有効になっているドメイン。受信には Email Routing を有効にし、送信にはドメインを Email Sending に追加します。",
+        prereq: "$t(onboarding.plan.cloudflareDns)",
         steps: [
-          "送信する場合は、Email Sending: Edit 権限を持つ Cloudflare API トークンを作成し、Cloudflare のアカウント ID と API トークンを入力します。",
-          "Cloudflare ダッシュボードを開き、対象ドメインの Compute → Email Service → Email Routing に移動します。",
-          "Email Routing を有効にし、変更を適用する前に必要な MX レコードを確認します。",
-          "Cloudflare Workers に Open Agent Inbox Email Worker をデプロイします。",
-          "「接続済みアカウント」から Webhook URL をコピーして OAI_WEBHOOK_URL に設定します。Worker の OAI_WEBHOOK_SECRET には、Webhook 署名シークレットと同じ値を設定します。",
-          "Email Worker を宛先とする Email Routing ルールを追加します。キャッチオールでも、特定のアドレスだけでもかまいません。",
-          "Cloudflare ダッシュボードを開き、Compute → Email Service → Email Sending に移動します。",
-          "送信用ドメインを追加し、Cloudflare で SPF・DKIM・DMARC レコードを確認します。",
-          "Cloudflare で送信用ドメインが認証済みになったら、接続をテストします。"
+          "$t(providerSetup.cloudflare.createTokenButton)",
+          "$t(onboarding.connect.cloudflareInstructions)",
+          "$t(onboarding.connect.pasteToken)",
+          "$t(providers.automaticSetup)"
         ],
         automated: "受信リクエストの検証、元のメッセージの保存、受信箱やエイリアスへの振り分け、添付ファイルやインライン画像を含むメールの送信を自動で行います。",
-        verify: "保存する前に送信用の認証情報をテストします。受信を確認するには、Worker をデプロイしてから、ドメインの受信箱にテストメールを送ります。",
+        verify: "$t(onboarding.test.send)",
         troubleshoot: "受信できない場合は、Worker のシークレットと Email Routing ルールを確認してください。送信できない場合は、トークンに Email Sending 権限があるか、送信用ドメインが Cloudflare で認証済みかを確認してください。"
       },
       resend: {

@@ -51,7 +51,7 @@ function DashboardLink({ url }: { url: string }) {
 function NativeRow({ row, onAuto, onPick, busy, actionLabel }: {
   actionLabel?: string
   row: Setting
-  onAuto: () => void
+  onAuto?: () => void
   onPick: () => void
   busy: boolean
 }) {
@@ -78,7 +78,7 @@ function NativeRow({ row, onAuto, onPick, busy, actionLabel }: {
           <Badge variant={row.state === 'ok' ? 'success' : row.state === 'action' ? 'warning' : 'outline'}>
             {t(`domains.native.${row.state}`)}
           </Badge>
-          {row.fix === 'auto' && (
+          {row.fix === 'auto' && onAuto && (
             <Button size="sm" className="h-auto min-h-6 whitespace-normal px-2" variant="outline" disabled={busy} onClick={onAuto}>
               {actionLabel ?? t('domains.native.fix')}<span className="sr-only">{label}</span>
             </Button>
@@ -111,24 +111,22 @@ function ServiceGuidance({ service, view, onSuggestSubdomain, onRoute, busy, man
   const { manual, domain: { name: domain } } = view
   const { reason } = service
   const provider = t(`providers.drivers.${service.driver}`)
-  const routingChoice = reason === 'cloudflareCatchAllConflict' || reason === 'cloudflareRoutingChoice'
-  const manualRouting = manual && service.driver === 'cloudflare' && service.role === 'receive'
+  const routingChoice = reason === 'cloudflareRoutingChoice'
   const message = reason === 'vendorError'
     ? t('domains.service.vendorError', { provider, message: service.message ?? '' })
-    : manualRouting && (routingChoice || reason === 'cloudflareAwaitingAddresses') ? t('domains.service.manualRoutingCheck')
     : manual && (reason === 'resendNotAdded' || reason === 'sesNotAdded') ? t('onboarding.connect.manualHint')
     : reason === 'cloudflareCatchAllConflict' ? t('providerSetup.cloudflare.catchAllTitle')
     : reason === 'cloudflareRoutingChoice' ? t('providerSetup.cloudflare.routingTitle')
     : managed && reason === 'cloudflareManagesSending' ? t('domains.services.managedByCloudflare')
     : reason ? t(`domains.service.${reason}`, { domain })
     : service.status === 'pending' ? t('domains.service.pending', { provider }) : null
-  const showLink = !managed && ((manualRouting && service.status !== 'ready') || service.requiresDashboard
-    || reason === 'cloudflareManagesSending' || reason === 'cloudflareSendingPermission' || reason === 'cloudflareRoutingOff')
+  const showLink = service.requiresDashboard || (!managed && (
+    reason === 'cloudflareManagesSending' || reason === 'cloudflareSendingPermission' || reason === 'cloudflareRoutingOff'
+  ))
   if (!message && !showLink && !service.previewErrors?.length) return null
   return (
     <div className="space-y-2 rounded-lg bg-muted/50 p-3 text-xs leading-relaxed [overflow-wrap:anywhere]">
       {message && <p>{message}</p>}
-      {manualRouting && reason === 'awaitingInboundTest' && <p>{t('domains.service.manualRoutingCheck')}</p>}
       {reason === 'cloudflareNonCloudflareMx' && onSuggestSubdomain && (
         <Button size="sm" variant="outline" disabled={busy} onClick={onSuggestSubdomain}>{t('domains.service.useSubdomain')}</Button>
       )}
@@ -138,18 +136,16 @@ function ServiceGuidance({ service, view, onSuggestSubdomain, onRoute, busy, man
           <TechnicalDetails codes={service.previewErrors} />
         </>
       )}
-      {!manual && (routingChoice || reason === 'cloudflareSubdomainLiteralOnly') && (
+      {(routingChoice || reason === 'cloudflareSubdomainLiteralOnly') && (
         <>
-          {routingChoice && <p>{reason === 'cloudflareCatchAllConflict' && service.message
-            ? t('providerSetup.cloudflare.catchAllBody', { target: service.message })
-            : t('providerSetup.cloudflare.reviewRule', { domain })}</p>}
+          {routingChoice && <p>{t('providerSetup.cloudflare.reviewRule', { domain })}</p>}
           {!view.native.some(row => row.key === 'routingMode' && row.fix === 'auto') && (
             <div className="flex flex-wrap gap-2">
               <Button size="sm" className="h-auto min-h-8 whitespace-normal" variant="outline" disabled={busy} onClick={() => onRoute('addresses')}>
                 {t('providerSetup.cloudflare.routingAddresses')}
               </Button>
               {routingChoice && <Button size="sm" className="h-auto min-h-8 whitespace-normal" disabled={busy} onClick={() => onRoute('all')}>
-                {t(reason === 'cloudflareCatchAllConflict' ? 'providerSetup.cloudflare.confirmReplace' : 'providerSetup.cloudflare.routingAll')}
+                {t('providerSetup.cloudflare.routingAll')}
               </Button>}
             </div>
           )}
@@ -160,7 +156,7 @@ function ServiceGuidance({ service, view, onSuggestSubdomain, onRoute, busy, man
   )
 }
 
-export function DomainLanes({ view, busy, onEditing, onView, onPlusChanged, onRoute, onAuto, onSuggestSubdomain, managed }: LaneProps & { managed: ServiceLink | null }) {
+export function DomainLanes({ view, busy, onEditing, onView, onPlusChanged, onRoute, onAuto, onSuggestSubdomain, managed }: LaneProps & { managed: boolean }) {
   const { t } = useTranslation()
   const plusId = useId()
   const { organizationId, id: domainId, name: domain } = view.domain
@@ -193,7 +189,7 @@ export function DomainLanes({ view, busy, onEditing, onView, onPlusChanged, onRo
           const inbound = role === 'receive'
           const service = inbound ? view.services.receiving : view.services.sending
           const rows = view.native.filter(row => row.role === role)
-          const routingChoice = service?.reason === 'cloudflareCatchAllConflict' || service?.reason === 'cloudflareRoutingChoice'
+          const routingChoice = service?.reason === 'cloudflareRoutingChoice'
           const Icon = inbound ? Inbox : Send
           const Status = service?.status === 'ready' ? CheckCircle2 : service?.status === 'error' ? XCircle
             : service?.status === 'action' ? AlertTriangle : CircleDashed
@@ -225,7 +221,7 @@ export function DomainLanes({ view, busy, onEditing, onView, onPlusChanged, onRo
                         service.status === 'error' && 'text-destructive', service.status === 'action' && 'text-warning')}
                         aria-label={service.status === 'ready' ? t('domains.service.ready') : undefined} />
                     </h4>
-                    <ServiceGuidance service={service} view={view} managed={managed === service}
+                    <ServiceGuidance service={service} view={view} managed={managed && service.driver === 'cloudflare'}
                       dashboard={rows.find(row => row.key !== 'dmarc')?.dashboardUrl}
                       onRoute={onRoute} onSuggestSubdomain={onSuggestSubdomain} busy={busy} />
                   </>
@@ -237,12 +233,14 @@ export function DomainLanes({ view, busy, onEditing, onView, onPlusChanged, onRo
                       const route = !routingChoice ? null : row.key === 'routingMode' ? 'addresses'
                         : row.key === 'catchAllTarget' ? 'all' : null
                       const actionLabel = route === 'addresses' ? t('providerSetup.cloudflare.routingAddresses')
-                        : route === 'all' ? t(service?.reason === 'cloudflareCatchAllConflict'
-                            ? 'providerSetup.cloudflare.confirmReplace' : 'providerSetup.cloudflare.routingAll')
+                        : route === 'all' ? t('providerSetup.cloudflare.routingAll')
                         : undefined
+                      const action = route ? () => onRoute(route)
+                        : row.key === 'dropSuppressedRecipients' || (row.key === 'subaddressing' && view.plusApproval)
+                          ? () => onAuto(row.key) : undefined
                       return (
                         <NativeRow key={row.key} row={row} busy={busy} onPick={() => choose(role)}
-                          actionLabel={actionLabel} onAuto={() => route ? onRoute(route) : onAuto(row.key)} />
+                          actionLabel={actionLabel} onAuto={action} />
                       )
                     })}
                   </ul>

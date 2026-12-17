@@ -77,7 +77,7 @@ export const es: TranslationCatalog = {
         workersScripts: "Account · Workers Scripts: Edit",
         zone: "Zone · Zone: Read",
         zoneSettings: "Zone · Zone Settings: Edit",
-        dns: "Zone · DNS: Edit",
+        dns: "Zone · DNS: Read",
         emailRoutingRules: "Zone · Email Routing Rules: Edit",
         emailSending: "Email Sending: Edit"
       }
@@ -741,7 +741,7 @@ export const es: TranslationCatalog = {
       needsReview: "Revisa los registros de envío en Cloudflare y luego vuelve a comprobar aquí antes de continuar.",
       adjusted: "Cloudflare configuró algunos valores DNS distintos a los de la vista previa.",
       ttl: "TTL {{value}}",
-      managedSending: "Cloudflare crea y gestiona los registros DNS para Email Sending.",
+      cloudflareSetup: "Configurar con Cloudflare",
       addDescription: "Estos registros se añadirán a {{domain}} cuando lo confirmes.",
       addTitle: "Revisa los nuevos registros DNS",
       title: "Revisa los cambios en registros existentes",
@@ -751,7 +751,6 @@ export const es: TranslationCatalog = {
       delete: "Eliminar",
       movesMail: "El correo entrante dejará de llegar a {{host}} y llegará aquí.",
       confirm: "Entendido. Aplica estos cambios.",
-      vendorManaged: "Añadido por Cloudflare",
       apply: "Aplicar cambios",
     },
     service: {
@@ -769,7 +768,7 @@ export const es: TranslationCatalog = {
       cloudflareSendingPermission: "Añade el permiso Email Sending a tu token API de Cloudflare y vuelve a comprobar.",
       cloudflareAwaitingAddresses: "Crea un buzón en este dominio y Cloudflare enviará su dirección aquí automáticamente.",
       awaitingInboundTest: "Envía un correo de prueba a una bandeja de este dominio para verificar la recepción. Si aún no tienes una, crea una bandeja primero.",
-      manualRoutingCheck: "Si el correo no llega, revisa los registros MX de Cloudflare Email Routing, confirma que la ruta apunte al Worker correcto y comprueba la URL del webhook y el secreto de firma.",
+      cloudflareZoneInactive: "Asegúrate de que {{domain}} esté activo en Cloudflare y de que tu cuenta conectada tenga acceso.",
       receiving: "Recepción",
       sending: "Envío",
       ready: "Listo",
@@ -823,7 +822,6 @@ export const es: TranslationCatalog = {
     overviewTab: "Resumen",
     editTab: "Editar",
     enabledLabel: "Conexión activa",
-    openWorker: "Configurar Worker",
     generateSecret: "Generar",
     setupGuideLink: "Guía paso a paso",
     drivers: {
@@ -924,8 +922,6 @@ export const es: TranslationCatalog = {
       reviewWorker: "Desplegar un pequeño Worker que pasa el correo entrante a este servidor",
       reviewRule: "Elige qué direcciones de {{domain}} debe enrutar Cloudflare hacia tus bandejas.",
       catchAllTitle: "Las direcciones desconocidas se reenvían ahora",
-      catchAllBody: "Ahora, el correo a direcciones sin regla propia va a {{target}}. A partir de ahora irá a OpenAgentInbox.",
-      confirmReplace: "Entendido, hacer el cambio",
       start: "Configurar Cloudflare",
     },
     ses: {
@@ -1248,20 +1244,15 @@ export const es: TranslationCatalog = {
       cloudFormation: "AWS CloudFormation",
       cloudflare: {
         summary: "Recibe correo con Cloudflare Email Routing y envíalo con Cloudflare Email Service.",
-        prereq: "Un dominio activo en Cloudflare. Activa Email Routing para recibir correo o añade el dominio a Email Sending para enviarlo.",
+        prereq: "$t(onboarding.plan.cloudflareDns)",
         steps: [
-          "Para enviar, crea un API Token de Cloudflare con el permiso Email Sending: Edit. Luego introduce tu Account ID de Cloudflare y el API Token.",
-          "Abre el panel de Cloudflare y ve a Compute → Email Service → Email Routing de tu dominio.",
-          "Activa Email Routing y revisa los registros MX necesarios antes de aplicar cualquier cambio.",
-          "Despliega el Email Worker de Open Agent Inbox en Cloudflare Workers.",
-          "Copia la URL del webhook desde Cuentas conectadas en OAI_WEBHOOK_URL. Configura OAI_WEBHOOK_SECRET en el Worker para que coincida con tu secreto de firma del webhook.",
-          "Añade una regla de Email Routing que envíe el correo a tu Email Worker, ya sea catch-all o para una dirección concreta.",
-          "Abre el panel de Cloudflare y ve a Compute → Email Service → Email Sending.",
-          "Añade tu dominio de envío y revisa los registros SPF, DKIM y DMARC en Cloudflare.",
-          "Cuando Cloudflare muestre tu dominio de envío como verificado, prueba la conexión."
+          "$t(providerSetup.cloudflare.createTokenButton)",
+          "$t(onboarding.connect.cloudflareInstructions)",
+          "$t(onboarding.connect.pasteToken)",
+          "$t(providers.automaticSetup)"
         ],
         automated: "Verifica las solicitudes entrantes, conserva los mensajes originales, reparte el correo entre bandejas y alias, y envía correo con adjuntos e imágenes insertadas.",
-        verify: "Prueba tus credenciales de envío antes de guardar. Para comprobar la recepción, despliega el Worker y envía un mensaje de prueba a una bandeja de tu dominio.",
+        verify: "$t(onboarding.test.send)",
         troubleshoot: "Si falla la recepción, revisa el secreto del Worker y la regla de Email Routing. Si falla el envío, comprueba que el token tenga el permiso Email Sending y que el dominio de envío esté verificado en Cloudflare."
       },
       resend: {

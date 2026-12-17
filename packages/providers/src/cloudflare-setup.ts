@@ -10,7 +10,7 @@ export const cloudflareSetupPermissions = [
   { id: "workersScripts", templateKey: "workers_scripts", type: "edit" },
   { id: "zone", templateKey: "zone", type: "read" },
   { id: "zoneSettings", templateKey: "zone_settings", type: "edit" },
-  { id: "dns", templateKey: "dns", type: "edit" },
+  { id: "dns", templateKey: "dns", type: "read" },
   { id: "emailSending", templateKey: "email_sending", type: "edit" },
   { id: "emailRoutingRules", templateKey: "email_routing_rule", type: "edit" },
 ] as const;
@@ -18,7 +18,14 @@ export type CloudflarePermissionId = (typeof cloudflareSetupPermissions)[number]
 
 /** Prefilled Cloudflare "Create API token" page (documented token template URL format). */
 export function cloudflareTokenTemplateUrl(name = "OpenAgentInbox"): string {
-  const keys = cloudflareSetupPermissions.map(({ templateKey, type }) => ({ key: templateKey, type }));
+  return tokenTemplate(name, cloudflareSetupPermissions.map(({ templateKey, type }) => ({ key: templateKey, type })));
+}
+
+export function cloudflareDnsTokenTemplateUrl() {
+  return tokenTemplate("OpenAgentInbox DNS", [{ key: "zone", type: "read" }, { key: "dns", type: "edit" }]);
+}
+
+function tokenTemplate(name: string, keys: { key: string; type: string }[]) {
   const url = new URL("https://dash.cloudflare.com/profile/api-tokens");
   url.searchParams.set("permissionGroupKeys", JSON.stringify(keys));
   url.searchParams.set("accountId", "*");
@@ -63,7 +70,7 @@ export type CloudflareInboundPlan = {
   routesAddresses: boolean;
   /** The catch-all rule currently sends mail somewhere else. */
   catchAllConflict: boolean;
-  requiresDnsConfirmation: boolean;
+  dnsConflict: boolean;
 };
 
 export class CloudflareApiError extends ProviderError {
@@ -222,7 +229,7 @@ export class CloudflareSetupClient {
         const id = textField(zone.id);
         const name = textField(zone.name);
         const accountId = textField(account.id);
-        if ((!zone.status || zone.status === "active") && id && name && accountId) zones.push({ id, name: name.toLowerCase().replace(/\.$/, ""), accountId });
+        if (zone.status === "active" && id && name && accountId) zones.push({ id, name: name.toLowerCase().replace(/\.$/, ""), accountId });
       }
       const info = payload.result_info ? parseObject(payload.result_info) : {};
       if (!list.length || (typeof info.total_pages === "number" ? page >= info.total_pages : list.length < perPage)) break;
@@ -375,9 +382,18 @@ export class CloudflareSetupClient {
     const changesSpf = spf.length > 1 || spf.some((r) => !r.content.replace(/^"|"$/g, "").toLowerCase().split(/\s+/).includes(cloudflareSpfInclude));
     const routingEnabled = settingsResult?.enabled === true
       && (apex || (currentMx.length > 0 && !changesMx && spf.length === 1 && !changesSpf));
-    const requiresDnsConfirmation = !routingEnabled && (changesMx || changesSpf);
+    // Enabling Email Routing creates a complete set. Never ask it to modify a partial set.
+    let dnsConflict = !routingEnabled && (!wantedMx.length || !requiredRecords.some((r) => r.type === "TXT" && /^"?v=spf1\b/i.test(r.content))
+      || currentMx.length > 0 || spf.length > 0 || !!existing?.some((row) => row.type === "CNAME"));
+    if (!routingEnabled && !dnsConflict) {
+      for (const host of new Set(requiredRecords.map((record) => record.name))) {
+        if (host === domain) continue;
+        const records = await probe("dns", () => this.listRecords(zone.id, host));
+        if (records?.some((record) => record.type === "CNAME" || record.type === "TXT")) dnsConflict = true;
+      }
+    }
     const catchAllConflict = Boolean(catchAll?.enabled && catchAll.action !== "drop"
-      && !(catchAll.action === "worker" && workerName && catchAll.targets.includes(workerName)));
+      && !(catchAll.action === "worker" && workerName && catchAll.targets.length === 1 && catchAll.targets[0] === workerName));
     return {
       zone, domain,
       missingPermissions: cloudflareSetupPermissions.map(({ id }) => id).filter((id) => missing.has(id)),
@@ -388,7 +404,7 @@ export class CloudflareSetupClient {
       routesAddresses,
       catchAll,
       catchAllConflict,
-      requiresDnsConfirmation,
+      dnsConflict,
     };
   }
 
@@ -406,7 +422,7 @@ export class CloudflareSetupClient {
 
   /** Conflicting DNS records must first be reviewed and applied via the domain DNS preview. */
   async enableRouting(plan: CloudflareInboundPlan): Promise<void> {
-    if (plan.requiresDnsConfirmation || plan.missingPermissions.length) throw new ValidationError("Review the Cloudflare DNS configuration before enabling Email Routing");
+    if (plan.catchAllConflict || plan.dnsConflict || plan.missingPermissions.length) throw new ValidationError("Review the Cloudflare DNS configuration before enabling Email Routing");
     await this.call(`/zones/${identifier(plan.zone.id)}/email/routing/dns`, { method: "POST", body: JSON.stringify({ name: plan.domain }) });
   }
 
@@ -428,7 +444,11 @@ export class CloudflareSetupClient {
     return { records: [...mx, ...spf, ...dkim], needsReview };
   }
 
-  async routeCatchAll(zoneId: string, workerName: string): Promise<void> {
+  async routeCatchAll(zoneId: string, workerName: string): Promise<boolean> {
+    const current = await this.getCatchAll(identifier(zoneId));
+    if (current.enabled && current.action !== "drop") {
+      return current.action === "worker" && current.targets.length === 1 && current.targets[0] === workerName;
+    }
     await this.call(`/zones/${identifier(zoneId)}/email/routing/rules/catch_all`, {
       method: "PUT",
       body: JSON.stringify({
@@ -437,6 +457,7 @@ export class CloudflareSetupClient {
         actions: [{ type: "worker", value: [workerName] }],
       }),
     });
+    return true;
   }
 
   async routeAddresses(zoneId: string, workerName: string, addresses: string[]) {
@@ -478,7 +499,7 @@ export class CloudflareSetupClient {
 
   private async getCatchAll(zoneId: string): Promise<CloudflareCatchAll> {
     const rule = parseObject((await this.call(`/zones/${zoneId}/email/routing/rules/catch_all`)).result ?? {});
-    const action = Array.isArray(rule.actions) && rule.actions[0] ? parseObject(rule.actions[0]) : {};
+    const action = Array.isArray(rule.actions) && rule.actions.length === 1 && rule.actions[0] ? parseObject(rule.actions[0]) : {};
     const type = action.type === "drop" || action.type === "forward" || action.type === "worker" ? action.type : null;
     const targets = Array.isArray(action.value) ? action.value.filter((value): value is string => typeof value === "string") : [];
     return { enabled: rule.enabled === true, action: type, targets };

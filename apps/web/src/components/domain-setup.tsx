@@ -187,17 +187,13 @@ export function RecordsStep({
   const domain = view.domain.name
   const manual = view.records.filter((record) => record.provider !== 'cloudflare')
   const pending = manual.some((record) => !record.optional && record.state !== 'ok')
-  const managed = managedEmailService(view)
-  const managedRecords = view.manual ? view.records.filter((record) => record.provider === 'cloudflare') : []
+  const managed = Boolean(view.cloudflareRecords?.length)
   const required = view.records.filter((record) => !record.optional)
   const requiredDone = required.filter((record) => record.state === 'ok').length
   const [lastCheck, setLastCheck] = useState(checkedAt ?? null)
   const automationReady = !view.manual && view.automation?.state === 'ready'
   const sending = view.services.sending
-  const needsManagedDns = view.native.some(row => row.fix === 'auto'
-    && ['routingEnabled', 'sendingDomain', 'subaddressing'].includes(row.key))
-  const canAutomate = !view.manual && Boolean(view.automation)
-    && (pending || managed || (needsManagedDns && view.automation?.state === 'needsToken'))
+  const canAutomate = managed || (!view.manual && !!view.automation && pending)
   const updateView = (next: DomainSetupView) => {
     setLastCheck(new Date())
     onView(next)
@@ -247,20 +243,15 @@ export function RecordsStep({
     return () => clearInterval(timer)
   }, [check, busy, needsReview, view.ready, view.services.sending?.previewErrors])
 
-  function applySettings(action: 'dns' | 'native') {
+  function onAuto(key: string) {
     if (busy) return
-    if (action === 'dns' && view.automation?.state === 'needsToken') {
-      autoTarget.current?.scrollIntoView({ block: 'nearest' })
+    if (key === 'subaddressing') {
+      if (view.plusApproval && window.confirm(t('domains.services.zoneConfirm'))) {
+        automation.run.mutate({ confirmPlus: view.plusApproval })
+      }
       return
     }
-    if (action === 'dns') automation.run.mutate({})
-    else check({ prepareNative: true })
-  }
-  function onAuto(key: string) {
-    const needsRouting = view.services.receiving?.reason === 'cloudflareRoutingOff'
-      && ['routingMode', 'catchAllTarget'].includes(key)
-    // Zone-wide plus addressing requires the signed review returned by autoConfigureDomain.
-    applySettings(needsRouting || ['routingEnabled', 'sendingDomain', 'subaddressing'].includes(key) ? 'dns' : 'native')
+    check({ prepareNative: true })
   }
   useEffect(() => {
     if (automation.review || automation.run.isError || provisioned) autoTarget.current?.scrollIntoView({ block: 'nearest' })
@@ -317,7 +308,7 @@ export function RecordsStep({
           )}
           {(canAutomate || automation.review || automation.run.isError) && (
             <Automation organizationId={organizationId} view={view} onView={updateView}
-              automation={automation} busy={busy} onStart={() => applySettings('dns')} />
+              automation={automation} busy={busy} onStart={() => automation.run.mutate({})} />
           )}
         </div>
 
@@ -356,13 +347,6 @@ export function RecordsStep({
                 <AlertDescription>{t('dnsTable.zoneFile.manualBody', { count: manualCount })}</AlertDescription>
               </Alert>
             )}
-          </details>
-        )}
-
-        {managedRecords.length > 0 && (
-          <details className="space-y-3" open={managedRecords.some((record) => record.state !== 'ok')}>
-            <summary className="cursor-pointer text-sm font-medium">{t('domains.services.managedByCloudflare')}</summary>
-            <DnsRecordsTable records={managedRecords} domain={domain} services={view.services} />
           </details>
         )}
 
@@ -405,15 +389,6 @@ export function RecordsStep({
   )
 }
 
-function managedEmailService(view: DomainSetupView) {
-  if (view.manual || view.automation?.state !== 'ready') return null
-  const { sending, receiving } = view.services
-  if (sending?.status === 'pending' && !sending.requiresDashboard && sending.reason === 'cloudflareManagesSending') return sending
-  if (receiving?.reason === 'cloudflareRoutingOff' && !receiving.requiresDashboard
-    && view.records.some((record) => record.provider === 'cloudflare' && record.group === 'receiving')) return receiving
-  return null
-}
-
 function useAutomation(organizationId: string, view: DomainSetupView, onView: (view: DomainSetupView) => void) {
   const { t } = useTranslation()
   const domain = view.domain.name
@@ -422,7 +397,7 @@ function useAutomation(organizationId: string, view: DomainSetupView, onView: (v
   const [confirmed, setConfirmed] = useState(false)
 
   const run = useMutation({
-    mutationFn: (input: { confirmationToken?: string; expiresAt?: string }) =>
+    mutationFn: (input: { confirmationToken?: string; expiresAt?: string; confirmPlus?: DomainSetupView['plusApproval'] }) =>
       autoConfigureDomain({ data: { organizationId, domainId: view.domain.id, input } }),
     onSuccess: (result) => {
       setReview(null)
@@ -504,30 +479,24 @@ export function SendingRecordsNotice({ records, needsReview, adjusted }: {
   )
 }
 
-export function DnsChangeReview({ view, changes, enableSubaddressing }: {
+export function DnsChangeReview({ view, changes }: {
   view: DomainSetupView
   changes: DnsChange[]
-  enableSubaddressing: boolean
 }) {
   const { t } = useTranslation()
   const existing = changes.some(change => change.action !== 'create')
-  const sending = view.services.sending?.reason === 'cloudflareManagesSending'
   return (
     <>
       <div className="space-y-1">
         <p className="text-sm font-semibold">
-          {t(!changes.length ? 'domains.services.plus' : existing ? 'domains.review.title' : 'domains.review.addTitle')}
+          {t(existing ? 'domains.review.title' : 'domains.review.addTitle')}
         </p>
         {changes.length > 0 && (
           <p className="text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
             {t(existing ? 'domains.review.description' : 'domains.review.addDescription', { domain: view.domain.name })}
           </p>
         )}
-        {sending && <p className="text-xs leading-relaxed">{t('domains.review.managedSending')}</p>}
       </div>
-      {enableSubaddressing && (
-        <Alert variant="warning"><AlertTriangle /><AlertDescription>{t('domains.services.zoneConfirm')}</AlertDescription></Alert>
-      )}
       {existing && view.replacesMailHost && view.mailHost && (
         <Alert variant="warning">
           <AlertTriangle />
@@ -542,7 +511,6 @@ export function DnsChangeReview({ view, changes, enableSubaddressing }: {
                 <Badge variant={change.action === 'delete' ? 'destructive' : change.action === 'update' ? 'warning' : 'success'}>
                   {t(`domains.review.${change.action}`)}
                 </Badge>
-                {change.vendorManaged && <Badge variant="outline">{t('domains.review.vendorManaged')}</Badge>}
               </div>
               {change.action === 'update' && <del className="block text-muted-foreground"><DnsRecordValue record={change.before} /></del>}
               <DnsRecordValue record={change.action === 'delete' ? change.before : change.after} />
@@ -565,14 +533,13 @@ function Automation({ organizationId, view, onView, automation, busy, onStart }:
   const { t } = useTranslation()
   const domain = view.domain.name
   const { run, review, setReview, confirmed, setConfirmed, notice, disconnect } = automation
-  if (!view.automation && !review && !run.isError) return null
   if (view.automation?.state === 'needsToken') return <ConnectCloudflare organizationId={organizationId} view={view} onView={onView} />
 
-  const managed = managedEmailService(view)
+  const managed = Boolean(view.cloudflareRecords?.length)
   if (review) {
     return (
       <section className="space-y-3 rounded-xl border border-warning-border bg-warning-soft/40 p-4">
-        <DnsChangeReview view={view} changes={review.changes} enableSubaddressing={review.enableSubaddressing} />
+        <DnsChangeReview view={view} changes={review.changes} />
         <label className="flex items-start gap-2 text-sm">
           <Checkbox checked={confirmed} onCheckedChange={(value) => setConfirmed(value === true)} className="mt-0.5" />
           <span>{t('domains.review.confirm')}</span>
@@ -597,19 +564,24 @@ function Automation({ organizationId, view, onView, automation, busy, onStart }:
       <div className="flex items-start gap-3">
         <ProviderBrandIcon driver="cloudflare" size="md" />
         <div className="min-w-0 flex-1 space-y-1">
-          <p className="text-sm font-semibold">{managed ? managed.name : t('domains.automatic.title')}</p>
-          <p className="text-xs text-muted-foreground leading-relaxed">{managed ? t(managed.role === 'receive' ? 'domains.service.receiving' : 'domains.service.sending') : t('domains.automatic.description', { domain })}</p>
+          <p className="text-sm font-semibold">{managed ? t('providers.drivers.cloudflare') : t('domains.automatic.title')}</p>
+          <p className="text-xs text-muted-foreground leading-relaxed">{t(managed ? 'domains.review.addDescription' : 'domains.automatic.description', { domain })}</p>
         </div>
       </div>
-      <Button className="w-full" onClick={onStart} disabled={busy}>
+      {managed && <ul className="space-y-1.5">
+        {view.cloudflareRecords?.map((record, index) => (
+          <li className="rounded-lg bg-card px-3 py-2 text-xs ring-1 ring-border/70" key={index}><DnsRecordValue record={record} /></li>
+        ))}
+      </ul>}
+      {(managed || view.automation) && <Button className="w-full" onClick={onStart} disabled={busy}>
         {run.isPending ? <Loader2 className="size-4 animate-spin" /> : <Wand2 className="size-4" />}
-        <span>{run.isPending ? t('domains.automatic.working') : managed ? t('providers.automaticSetup') : t('domains.automatic.button')}</span>
-      </Button>
+        <span>{run.isPending ? t('domains.automatic.working') : managed ? t('domains.review.cloudflareSetup') : t('domains.automatic.button')}</span>
+      </Button>}
       {notice && (
         <p className={cn('text-xs', notice.tone === 'success' ? 'text-success' : 'text-warning-soft-foreground')}>{notice.text}</p>
       )}
       {run.isError && <p className="text-xs text-destructive">{errorText(run.error, t('common.unexpectedError'))}</p>}
-      {view.domain.dnsConnected && (
+      {!managed && view.domain.dnsConnected && (
         <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
           <span className="flex items-center gap-1"><CheckCircle2 className="size-3 text-success" />{t('domains.automatic.connected')}</span>
           <button type="button" className="underline-offset-2 hover:underline cursor-pointer" onClick={() => disconnect.mutate()} disabled={busy}>

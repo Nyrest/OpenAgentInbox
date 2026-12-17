@@ -75,7 +75,7 @@ export const en = {
         workersScripts: "Account · Workers Scripts: Edit",
         zone: "Zone · Zone: Read",
         zoneSettings: "Zone · Zone Settings: Edit",
-        dns: "Zone · DNS: Edit",
+        dns: "Zone · DNS: Read",
         emailRoutingRules: "Zone · Email Routing Rules: Edit",
         emailSending: "Email Sending: Edit"
       }
@@ -739,7 +739,7 @@ export const en = {
       needsReview: "Review the sending records in Cloudflare, then check again here before continuing.",
       adjusted: "Cloudflare set some DNS values differently from the preview.",
       ttl: "TTL {{value}}",
-      managedSending: "Cloudflare creates and manages the DNS records for Email Sending.",
+      cloudflareSetup: "Set up with Cloudflare",
       addDescription: "These records will be added to {{domain}} once you confirm.",
       addTitle: "Review new DNS records",
       title: "Review changes to existing records",
@@ -749,7 +749,6 @@ export const en = {
       delete: "Remove",
       movesMail: "Incoming mail will stop going to {{host}} and arrive here instead.",
       confirm: "I understand. Apply these changes.",
-      vendorManaged: "Added by Cloudflare",
       apply: "Apply changes",
     },
     service: {
@@ -767,7 +766,7 @@ export const en = {
       cloudflareSendingPermission: "Add Email Sending permission to your Cloudflare API token, then check again.",
       cloudflareAwaitingAddresses: "Create an inbox on this domain and Cloudflare will route its address here automatically.",
       awaitingInboundTest: "Send a test email to an inbox on this domain to verify receiving. Create an inbox first if you need one.",
-      manualRoutingCheck: "If mail doesn't arrive, check Cloudflare Email Routing MX records, confirm the route points to the right Worker, and verify your webhook URL and signing secret.",
+      cloudflareZoneInactive: "Make sure {{domain}} is active in Cloudflare and your connected account can access it.",
       receiving: "Receiving",
       sending: "Sending",
       ready: "Ready",
@@ -821,7 +820,6 @@ export const en = {
     overviewTab: "Overview",
     editTab: "Edit",
     enabledLabel: "Connection enabled",
-    openWorker: "Deploy Worker",
     generateSecret: "Generate",
     setupGuideLink: "Step-by-step setup guide",
     drivers: {
@@ -922,8 +920,6 @@ export const en = {
       reviewWorker: "Deploy a small Worker that passes incoming mail to this server",
       reviewRule: "Choose which addresses on {{domain}} Cloudflare should route to your inboxes.",
       catchAllTitle: "Unknown addresses are currently forwarded",
-      catchAllBody: "Right now, mail to addresses without their own rule goes to {{target}}. It will go to OpenAgentInbox instead.",
-      confirmReplace: "I understand, make the change",
       start: "Set up Cloudflare",
     },
     ses: {
@@ -1246,20 +1242,15 @@ export const en = {
       cloudFormation: "AWS CloudFormation",
       cloudflare: {
         summary: "Receive mail with Cloudflare Email Routing and send with Cloudflare Email Service.",
-        prereq: "A domain active on Cloudflare. Enable Email Routing to receive mail or onboard your domain to Email Sending to send mail.",
+        prereq: "$t(onboarding.plan.cloudflareDns)",
         steps: [
-          "For sending, create a Cloudflare API Token with the Email Sending: Edit permission. Enter your Cloudflare Account ID and API Token.",
-          "Open the Cloudflare dashboard and navigate to Compute → Email Service → Email Routing for your domain.",
-          "Enable Email Routing and review the required MX records before applying any changes.",
-          "Deploy the Open Agent Inbox Email Worker in Cloudflare Workers.",
-          "Copy the webhook URL from Connected accounts into OAI_WEBHOOK_URL. Set OAI_WEBHOOK_SECRET on the Worker to match your webhook signing secret.",
-          "Add a catch-all or address-specific Email Routing rule targeting your Email Worker.",
-          "Open the Cloudflare dashboard and go to Compute → Email Service → Email Sending.",
-          "Onboard your sending domain and review the SPF, DKIM, and DMARC records in Cloudflare.",
-          "Wait until Cloudflare shows your sending domain as verified, then test the connection."
+          "$t(providerSetup.cloudflare.createTokenButton)",
+          "$t(onboarding.connect.cloudflareInstructions)",
+          "$t(onboarding.connect.pasteToken)",
+          "$t(providers.automaticSetup)"
         ],
         automated: "Verifies incoming requests, preserves original messages, routes mail to inboxes and aliases, and submits outgoing mail with attachments and inline images.",
-        verify: "Test your sending credentials before saving. To check receiving, deploy the Worker and send a test message to an inbox on your domain.",
+        verify: "$t(onboarding.test.send)",
         troubleshoot: "If receiving fails, check the Worker secret and the Email Routing rule. If sending fails, check the token’s Email Sending permission and verify the sending domain in Cloudflare."
       },
       resend: {
