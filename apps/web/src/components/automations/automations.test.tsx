@@ -14,7 +14,7 @@ import { Actions, unavailable } from './actions'
 import { Conditions } from './conditions'
 import { AutomationEditor } from './editor'
 import { Automations } from './list'
-import { action, changeField, draft, group, summary } from './model'
+import { action, changeField, conditionLabel, draft, group, operatorOptions, summary } from './model'
 
 const i18n = createI18n('en')
 const t = i18n.t
@@ -41,7 +41,12 @@ test('viewer can inspect and test rules without mounting edit controls', () => {
       </WorkspaceContext.Provider>
     </QueryClientProvider>
   </RouterContextProvider>)
+  client.setQueryData(['automations', 'org', 'runs', 'rule'], {
+    pages: [{ items: [{ id: 'run', createdAt: new Date(), status: 'failed', actionResults: [{ type: 'decision', error: 'decision_unavailable' }] }], nextCursor: null }],
+    pageParams: [undefined],
+  })
   const html = view(<AutomationEditor id="rule" />)
+  expect(html).toContain(t('automations.runs.decisionUnavailable'))
   expect(html).toContain('one@example.test')
   expect(html).toContain('Subject contains invoice')
   expect(html).toContain('Add label Invoices')
@@ -51,6 +56,10 @@ test('viewer can inspect and test rules without mounting edit controls', () => {
   const list = view(<Automations />)
   expect(list).toContain('Invoices')
   expect(list).not.toMatch(/role="switch"|More options|Reorder |New automation/)
+  const rootGroup = group()
+  rootGroup.children = [{ type: 'condition', field: 'email', operator: 'ai', value: 'Is this a newsletter?' }]
+  client.setQueryData(['automations', 'org', 'list', undefined], [{ ...row, trigger: { match: 'conditions', root: rootGroup } }])
+  expect(view(<Automations />)).toContain('<span class="truncate">AI: “Is this a newsletter?”</span>')
   client.clear()
 })
 
@@ -108,4 +117,30 @@ test('summaries use localized lists and preserve trigger scope, units, and legac
   const root = group()
   root.children = [{ type: 'condition', field: 'size', operator: 'gt', value: 1048576 }]
   expect(summary({ ...invoices, trigger: { match: 'conditions', root }, actions: [{ id: 'a', type: 'archive', value: false }] }, t, 'en')).toBe('Size greater than 1 MB → Unarchive')
+})
+
+test('AI decides is last on eligible fields and disabled without a decision model', () => {
+  for (const field of ['from', 'to', 'cc', 'replyTo', 'deliveredTo', 'subject', 'body', 'header', 'attachmentName'] as const) {
+    expect(operatorOptions(field, true).at(-1)).toEqual({ operator: 'ai', disabled: false })
+    expect(operatorOptions(field, false).at(-1)).toEqual({ operator: 'ai', disabled: true })
+  }
+  for (const field of ['size', 'attachmentCount', 'hasAttachments', 'anyRecipient', 'plusTag', 'attachmentType'] as const) {
+    expect(operatorOptions(field, true).some(item => item.operator === 'ai')).toBe(false)
+  }
+  expect(operatorOptions('email', false)).toEqual([{ operator: 'ai', disabled: true }])
+  expect(operatorOptions('email', true)).toEqual([{ operator: 'ai', disabled: false }])
+})
+
+test('Entire email uses an AI prompt and scoped chips preserve the field and truncate long prompts', () => {
+  const email = changeField({ type: 'condition', field: 'from', operator: 'contains', value: 'Alice' }, 'email')
+  expect(email).toEqual({ type: 'condition', field: 'email', operator: 'ai' })
+  email.value = 'Is this a newsletter?'
+  expect(conditionLabel(email, t, 'en')).toBe('AI: “Is this a newsletter?”')
+  const subject = changeField(email, 'subject')
+  expect(conditionLabel(subject, t, 'en')).toBe('Subject · AI: “Is this a newsletter?”')
+  expect(conditionLabel({ ...subject, value: 'a'.repeat(41) }, t, 'en')).toBe('Subject · AI: “' + 'a'.repeat(40) + '…”')
+  expect(changeField(email, 'attachmentType').operator).not.toBe('ai')
+  const html = render(<Conditions decisionAvailable node={{ ...group(), children: [email] }} change={() => {}} />)
+  expect(html).toContain('rows="3"')
+  expect(html).toContain(t('automations.ai.example'))
 })

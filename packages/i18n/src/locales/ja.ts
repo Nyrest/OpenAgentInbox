@@ -2,6 +2,27 @@ import type { TranslationCatalog } from "./en";
 
 export const ja: TranslationCatalog = {
   automations: {
+    ai: {
+      prompt: "AI への質問",
+      example: "これは営業や宣伝のメールですか？",
+      counter: "{{length}} / {{limit}}",
+      missing: "AI 条件を使うには判定モデルの設定が必要です。",
+      configure: "AI 設定を開く",
+      notice: "この自動化で判定されるメールは数秒遅れて届きます。メールの内容は設定された判定モデルに送信されます。",
+      limit: "1つの自動化につき AI 条件は5個まで設定できます。",
+      summary: "AI：「{{prompt}}」",
+      fieldSummary: "{{field}} · AI：「{{prompt}}」",
+      probability: "確信度 {{probability}}",
+      notChecked: "未判定"
+    },
+    runs: {
+      title: "実行履歴",
+      empty: "実行履歴はまだありません。",
+      applied: "適用済み",
+      dropped: "破棄済み",
+      partial: "一部適用",
+      decisionUnavailable: "AI 判定を利用できません"
+    },
     noMatches: "一致履歴はまだありません",
     emptyInbox: "この受信箱に適用される自動化はありません",
     title: "自動化",
@@ -56,6 +77,7 @@ export const ja: TranslationCatalog = {
     mb: "MB",
     size: "{{value}} {{unit}}",
     groups: {
+      ai: "AI",
       sender: "差出人",
       recipients: "宛先",
       content: "内容",
@@ -63,6 +85,7 @@ export const ja: TranslationCatalog = {
       message: "メール"
     },
     fields: {
+      email: "メール全体",
       from: "差出人",
       replyTo: "返信先",
       to: "宛先",
@@ -80,6 +103,7 @@ export const ja: TranslationCatalog = {
       size: "サイズ"
     },
     operators: {
+      ai: "AI が判定",
       equals: "次と一致",
       notEquals: "次と一致しない",
       contains: "次を含む",
@@ -1288,6 +1312,21 @@ export const ja: TranslationCatalog = {
     aiSearchSubtitle: "埋め込みモデルと任意のリランカーを設定してセマンティック検索を有効化します。",
     aiOptionalNote: "AI モデルを設定しなくてもキーワード検索はそのまま使えます。",
     embeddingTitle: "埋め込みモデル（Embedding）",
+    decisionTitle: "判定モデル",
+    decisionProtocol: "プロトコル",
+    decisionBaseUrl: "ベース URL",
+    decisionBaseHint: "空欄にすると公式 API を使用します。",
+    decisionNeedsKey: "利用可能なモデルを読み込むには API キーを入力してください。",
+    decisionRefresh: "モデル一覧を更新",
+    decisionRemove: "判定モデルを削除しますか？AI 条件を使う自動化はスキップされます。",
+    decisionWorking: "正常に接続 · 確信度 {{probability}} · {{latency}} ms",
+    decisionErrors: {
+      auth: "API キーが拒否されました。キーと権限を確認してください。",
+      model_not_found: "モデルが見つかりません。モデル名とアクセス権限を確認してください。",
+      rate_limited: "リクエストが多すぎます。しばらくしてからもう一度お試しください。",
+      unreachable: "サービスに接続できませんでした。ベース URL を確認してもう一度お試しください。",
+      invalid_response: "モデルから予期しない応答が返されました。"
+    },
     rerankerTitle: "リランカーモデル（任意）",
     aiDriver: "API 形式",
     aiEndpoint: "エンドポイント URL",

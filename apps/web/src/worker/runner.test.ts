@@ -1,16 +1,55 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
-import { SEARCH_BACKFILL_JOB, SEARCH_INDEX_JOB, WEBHOOK_DELIVERY_JOB } from "@openagentinbox/core";
+import { createAttachmentStorage } from "@openagentinbox/storage";
+import { MAIL_DECIDE_JOB, SEARCH_BACKFILL_JOB, SEARCH_INDEX_JOB, WEBHOOK_DELIVERY_JOB } from "@openagentinbox/core";
 import {
   backgroundJobs, claimBackgroundJob, createDbClient, failBackgroundJob, runMigrations,
 } from "@openagentinbox/db";
 import { eq, inArray } from "drizzle-orm";
 import { handleClaim, retryBackoff, runJobs } from "./runner";
-import { DOMAINS_RECHECK_JOB, ensureMetricsJob, ensurePlatformJobs, METRICS_RECONCILE_JOB, WEBHOOK_DISPATCH_JOB } from "./platform-jobs";
+import { createMaintenanceHandlers, DOMAINS_RECHECK_JOB, ensureMetricsJob, ensurePlatformJobs, METRICS_RECONCILE_JOB, WEBHOOK_DISPATCH_JOB } from "./platform-jobs";
 
 const { db, close } = createDbClient({ pglite: new PGlite() });
 beforeAll(() => runMigrations(db));
 afterAll(close);
+
+test("staging sweep deletes aged unowned or completed decision objects only", async () => {
+  const stage = () => `mail/org/box/automation-staging/${crypto.randomUUID()}.eml`;
+  const pending = stage(), running = stage(), failed = stage(), completed = stage(), orphan = stage(), recent = stage();
+  const keep = [pending, running, failed, recent, "mail/org/box/raw/" + crypto.randomUUID() + ".eml", "mail/org/box/automation-staging/bad.eml"];
+  await db.insert(backgroundJobs).values([
+    { jobType: MAIL_DECIDE_JOB, payload: { stageKey: pending } },
+    { jobType: MAIL_DECIDE_JOB, payload: { stageKey: running }, status: "running", lockedAt: new Date(),
+      lockedBy: "runner", lockToken: crypto.randomUUID(), leaseExpiresAt: new Date(Date.now() + 60000) },
+    { jobType: MAIL_DECIDE_JOB, payload: { stageKey: failed }, status: "failed" },
+    { jobType: MAIL_DECIDE_JOB, payload: { stageKey: completed }, status: "completed" },
+  ]);
+  let deleted = "";
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (request.method === "POST") {
+      deleted = await request.text();
+      return new Response("<DeleteResult/>");
+    }
+    const contents = [...keep, orphan, completed].map(key =>
+      `<Contents><Key>${key}</Key><LastModified>${(key === recent ? new Date() : new Date(0)).toISOString()}</LastModified></Contents>`);
+    return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${contents.join("")}</ListBucketResult>`);
+  } });
+  try {
+    const storage = createAttachmentStorage({ S3_ENDPOINT: server.url.origin, S3_REGION: "us-east-1", S3_BUCKET: "attachments",
+      S3_ACCESS_KEY_ID: "test-access", S3_SECRET_ACCESS_KEY: "test-secret", S3_FORCE_PATH_STYLE: true });
+    const type = "storage.inbound-staging.sweep";
+    await ensurePlatformJobs(db);
+    await db.update(backgroundJobs).set({ priority: 5 }).where(eq(backgroundJobs.idempotencyKey, "automation-staging"));
+    const job = await claimBackgroundJob(db, { jobTypes: [type], workerId: "sweep", leaseMs: 60000 });
+    if (!job?.lockToken) throw new Error("Missing sweep claim");
+    await createMaintenanceHandlers(db, storage)[type]!({ ...job, lockToken: job.lockToken }, new AbortController().signal);
+    expect(deleted).toContain(orphan);
+    expect(deleted).toContain(completed);
+    for (const key of keep) expect(deleted).not.toContain(key);
+  } finally {
+    await server.stop(true);
+  }
+});
 
 test("drains an in-flight job without claiming the next job after shutdown", async () => {
   const jobType = "fixture.drain";

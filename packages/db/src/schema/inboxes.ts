@@ -94,7 +94,7 @@ export const automations = pgTable("automations", {
   unique("automation_org_id").on(table.organizationId, table.id),
 ]);
 
-export type ActionResult = {
+export type ActionResult = { type: "decision"; error: "decision_unavailable"; actionId?: never; status?: never } | {
   actionId: string; type: string; status: "done" | "queued" | "skipped" | "failed"; error?: string;
 };
 

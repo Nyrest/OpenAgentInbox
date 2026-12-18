@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const errorCodeSchema = z.enum([
-  "unauthorized", "forbidden", "not_found", "conflict", "validation_error",
+  "unauthorized", "forbidden", "not_found", "conflict", "validation_error", "decision_model_missing",
   "ssrf_blocked", "internal_error", "rate_limited", "domain_not_allowed",
 ]);
 export const errorEnvelopeSchema = z.object({
@@ -51,8 +51,8 @@ export class ConflictError extends AppError {
 }
 
 export class ValidationError extends AppError {
-  constructor(message = "Invalid input", details?: Record<string, unknown>) {
-    super("validation_error", message, 400, details);
+  constructor(message = "Invalid input", details?: Record<string, unknown>, code: "validation_error" | "decision_model_missing" = "validation_error") {
+    super(code, message, code === "decision_model_missing" ? 422 : 400, details);
   }
 }
 

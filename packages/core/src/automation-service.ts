@@ -1,16 +1,17 @@
 import { isDeepStrictEqual } from "node:util";
 import {
-  attachments, automationRuns, automations, inboxes, messageRecipients, messages, organization, type Db,
+  aiProviderConfigs, attachments, automationRuns, automations, inboxAccessRules, inboxes, messageRecipients, messages, organization, type Db,
 } from "@openagentinbox/db";
-import { ForbiddenError, NotFoundError, paginationSchema, type ActorContext, type Pagination } from "@openagentinbox/shared";
+import { ValidationError, ForbiddenError, NotFoundError, paginationSchema, type ActorContext, type Pagination } from "@openagentinbox/shared";
 import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { AuthzService } from "./authz";
-import { storedMessageFacts, explain } from "./automation-engine";
+import { AIProviderSettings, type SearchServiceOptions } from "./ai-search-provider";
+import { decisionInput, type Decisions, storedMessageFacts, explain } from "./automation-engine";
 import { parseStoredAutomation } from "./automation-execution";
-import { automationSchema, previewAutomationSchema,
+import { automationSchema, decisionConditions, previewAutomationSchema, type Trigger,
   reorderAutomationsSchema, updateAutomationSchema } from "./automation-input";
-import { compactPositions, visibleInboxPredicate } from "./inbox-service";
+import { compactPositions, isInboxAddressAllowed, visibleInboxPredicate } from "./inbox-service";
 import { decodeMailCursor, mailPage, parseMailInput } from "./mail-input";
 import type { MailTransaction } from "./mail-storage";
 
@@ -32,8 +33,28 @@ async function lock(tx: MailTransaction, org: string) {
   if (!found) throw new ForbiddenError();
 }
 
+async function decisionEnabled(db: Reader) {
+  const [row] = await db.select({ id: aiProviderConfigs.id }).from(aiProviderConfigs)
+    .where(and(eq(aiProviderConfigs.kind, "decision"), eq(aiProviderConfigs.enabled, true))).limit(1);
+  return !!row;
+}
+
+async function validateDecision(db: Reader, enabled: boolean, trigger: Trigger) {
+  if (enabled && decisionConditions(trigger).length && !await decisionEnabled(db)) {
+    throw new ValidationError("decision_model_missing", undefined, "decision_model_missing");
+  }
+}
+
 export class AutomationService {
-  constructor(private db: Db, private authz: AuthzService) {}
+  private readonly ai: AIProviderSettings;
+  constructor(private db: Db, private authz: AuthzService, options: SearchServiceOptions = {}) {
+    this.ai = new AIProviderSettings(db, authz, options);
+  }
+
+  async hasDecisionModel(actor: ActorContext, org: string) {
+    await this.authz.requireOrganization(actor, org, undefined, "automations:read");
+    return decisionEnabled(this.db);
+  }
 
   private async access(actor: ActorContext, org: string, manage: boolean, db: Reader) {
     this.authz.requireScope(actor, manage ? "automations:manage" : "automations:read");
@@ -68,6 +89,7 @@ export class AutomationService {
       id: automationRuns.automationId, matchedCount: sql<number>`count(*)::int`,
       lastMatchedAt: sql<Date>`max(${automationRuns.createdAt})`.mapWith(automationRuns.createdAt),
     }).from(automationRuns).where(and(eq(automationRuns.organizationId, org),
+      sql`${automationRuns.actionResults}->0->>'type' is distinct from 'decision'`,
       inArray(automationRuns.automationId, visible.map(row => row.id)), inArray(automationRuns.inboxId, access.ids)))
       .groupBy(automationRuns.automationId);
     const counts = new Map(stats.map(row => [row.id, row]));
@@ -93,6 +115,7 @@ export class AutomationService {
     return this.db.transaction(async tx => {
       await lock(tx, org);
       (await this.access(actor, org, true, tx)).requireScope(data.inboxIds);
+      await validateDecision(tx, data.enabled ?? true, data.trigger);
       const position = await tx.$count(automations, eq(automations.organizationId, org));
       const [row] = await tx.insert(automations).values({ ...data, organizationId: org, position, createdBy: actor.userId }).returning();
       return view(tx, row!);
@@ -107,6 +130,7 @@ export class AutomationService {
       const current = await this.find(tx, org, id);
       access.requireScope(current.inboxIds);
       if (data.inboxIds !== undefined) access.requireScope(data.inboxIds);
+      await validateDecision(tx, data.enabled ?? current.enabled, data.trigger ?? parseMailInput(automationSchema.shape.trigger, current.trigger));
       const bump = (["trigger", "actions", "inboxIds", "stopProcessing", "enabled"] as const)
         .some(key => data[key] !== undefined && !isDeepStrictEqual(data[key], current[key]));
       const [row] = await tx.update(automations).set({ ...data, updatedAt: new Date(),
@@ -165,6 +189,7 @@ export class AutomationService {
     if (inboxId && !ids.includes(inboxId)) throw new ForbiddenError();
     const rows = await this.db.select({
       id: messages.id, inboxId: messages.inboxId, email: inboxes.email, envelopeRecipient: messages.envelopeRecipient,
+      envelopeSender: messages.envelopeSender,
       fromAddress: messages.fromAddress, fromName: messages.fromName, subject: messages.subject,
       headersJson: messages.headersJson, replyTo: messages.replyTo, rawSize: messages.rawSize, createdAt: messages.createdAt,
       textBody: sql<string | null>`left(${messages.textBody}, 262144)`,
@@ -178,10 +203,39 @@ export class AutomationService {
     const parts = await this.db.select({ messageId: attachments.messageId, mimeType: attachments.mimeType,
       filename: attachments.filename, contentDisposition: attachments.contentDisposition }).from(attachments)
       .where(inArray(attachments.messageId, messageIds));
-    return rows.map(m => {
-      const facts = storedMessageFacts(m, m.email, recipients.filter(r => r.messageId === m.id), parts.filter(p => p.messageId === m.id));
+    const facts = rows.map(m => storedMessageFacts(m, m.email, recipients.filter(r => r.messageId === m.id),
+      parts.filter(p => p.messageId === m.id)));
+    const leaves = decisionConditions(automation.trigger);
+    const answers: Decisions[] = [];
+    if (leaves.length) {
+      const manage = await this.access(actor, org, true, this.db).catch(error => {
+        if (!(error instanceof ForbiddenError)) throw error;
+        return null;
+      });
+      if (manage) {
+        const policies = await this.db.select().from(inboxAccessRules).where(and(
+          inArray(inboxAccessRules.inboxId, rows.slice(0, 10).map(row => row.inboxId)), eq(inboxAccessRules.operation, "receive"),
+        ));
+        let next = 0;
+        const worker = async () => {
+          while (next < Math.min(10, rows.length)) {
+            const index = next++;
+            const row = rows[index]!;
+            if (!manage.can([row.inboxId])) continue;
+            const rules = policies.filter(rule => rule.inboxId === row.inboxId);
+            if (!isInboxAddressAllowed(rules, "receive", row.fromAddress) ||
+              (row.envelopeSender && !isInboxAddressAllowed(rules, "receive", row.envelopeSender))) continue;
+            const request = decisionInput(facts[index]!, leaves);
+            try { answers[index] = await this.ai.decide(request); }
+            catch { answers[index] = new Map(request.questions.map(q => [q.key, "error" as const])); }
+          }
+        };
+        await Promise.all([worker(), worker(), worker()]);
+      }
+    }
+    return rows.map((m, index) => {
       return { messageId: m.id, inboxId: m.inboxId, subject: m.subject, fromAddress: m.fromAddress,
-        fromName: m.fromName, createdAt: m.createdAt, ...explain(automation.trigger, facts) };
+        fromName: m.fromName, createdAt: m.createdAt, ...explain(automation.trigger, facts[index]!, answers[index]) };
     });
   }
 }

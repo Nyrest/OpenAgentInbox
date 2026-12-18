@@ -2,6 +2,27 @@ import type { TranslationCatalog } from "./en";
 
 export const es: TranslationCatalog = {
   automations: {
+    ai: {
+      prompt: "Pregunta para la IA",
+      example: "¿Es un correo comercial o promocional?",
+      counter: "{{length}} / {{limit}}",
+      missing: "Se necesita un modelo de decisión para usar condiciones de IA.",
+      configure: "Configurar en ajustes de IA",
+      notice: "Los correos revisados por esta automatización llegan unos segundos más tarde. El contenido del correo se envía al modelo de decisión configurado.",
+      limit: "Usa como máximo 5 condiciones de IA por automatización.",
+      summary: "IA: “{{prompt}}”",
+      fieldSummary: "{{field}} · IA: “{{prompt}}”",
+      probability: "{{probability}} de confianza",
+      notChecked: "Sin comprobar"
+    },
+    runs: {
+      title: "Historial de ejecuciones",
+      empty: "Aún no hay ejecuciones.",
+      applied: "Aplicado",
+      dropped: "Descartado",
+      partial: "Aplicado parcialmente",
+      decisionUnavailable: "Comprobación de IA no disponible"
+    },
     noMatches: "Sin coincidencias todavía",
     emptyInbox: "No hay automatizaciones para esta bandeja",
     title: "Automatizaciones",
@@ -56,6 +77,7 @@ export const es: TranslationCatalog = {
     mb: "MB",
     size: "{{value}} {{unit}}",
     groups: {
+      ai: "IA",
       sender: "Remitente",
       recipients: "Destinatarios",
       content: "Contenido",
@@ -63,6 +85,7 @@ export const es: TranslationCatalog = {
       message: "Mensaje"
     },
     fields: {
+      email: "Correo completo",
       from: "De",
       replyTo: "Responder a",
       to: "Para",
@@ -80,6 +103,7 @@ export const es: TranslationCatalog = {
       size: "Tamaño"
     },
     operators: {
+      ai: "la IA decide",
       equals: "es",
       notEquals: "no es",
       contains: "contiene",
@@ -1288,6 +1312,21 @@ export const es: TranslationCatalog = {
     aiSearchSubtitle: "Configura un modelo de embeddings y un reranker opcional para búsqueda semántica.",
     aiOptionalNote: "La búsqueda por palabras clave funciona sin configurar modelos de IA.",
     embeddingTitle: "Modelo de embeddings",
+    decisionTitle: "Modelo de decisión",
+    decisionProtocol: "Protocolo",
+    decisionBaseUrl: "URL base",
+    decisionBaseHint: "Déjalo en blanco para usar la API oficial.",
+    decisionNeedsKey: "Introduce una clave API para cargar los modelos disponibles.",
+    decisionRefresh: "Actualizar lista de modelos",
+    decisionRemove: "¿Eliminar el modelo de decisión? Se omitirán las automatizaciones con condiciones de IA.",
+    decisionWorking: "Conectado · {{probability}} de confianza · {{latency}} ms",
+    decisionErrors: {
+      auth: "Se rechazó la clave API. Comprueba la clave y sus permisos.",
+      model_not_found: "No se encontró el modelo. Comprueba el nombre y tu acceso.",
+      rate_limited: "Demasiadas solicitudes. Inténtalo de nuevo en un momento.",
+      unreachable: "No se pudo conectar con el servicio. Comprueba la URL base e inténtalo de nuevo.",
+      invalid_response: "El modelo devolvió una respuesta inesperada."
+    },
     rerankerTitle: "Modelo reranker (opcional)",
     aiDriver: "Formato de API",
     aiEndpoint: "URL del endpoint",

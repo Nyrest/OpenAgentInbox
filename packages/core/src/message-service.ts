@@ -12,7 +12,8 @@ import type { AuthzService } from "./authz";
 import { inboxMessageListSchema } from "./inbox-filter-input";
 import { inboxMessagePredicate, outboundRecipientPreview, withRecipientPreview } from "./inbox-message-scope";
 import { visibleInboxPredicate } from "./inbox-service";
-import { forwardedHtml, forwardedText, ingestInbound, processAutomationJob, type InboundMail } from "./inbound-mail";
+import type { SearchServiceOptions } from "./ai-search-provider";
+import { processDecisionJob, forwardedHtml, forwardedText, ingestInbound, processAutomationJob, type InboundMail } from "./inbound-mail";
 import {
   decodeMailCursor, forwardMessageSchema, mailAddressSchema, mailPage, messageLabelSchema, messageListSchema, messageLocatorSchema,
   messageStateSchema, parseMailInput, replyMessageSchema, sendMessageSchema, threadListSchema, threadLocatorSchema,
@@ -60,7 +61,8 @@ function validAddress(value: MailAddress): MailAddress[] {
 export class MessageService {
   private readonly context: MailContext;
 
-  constructor(private readonly db: Db, private readonly authz: AuthzService, storage: AttachmentStorage) {
+  constructor(private readonly db: Db, private readonly authz: AuthzService, storage: AttachmentStorage,
+    private readonly aiOptions: SearchServiceOptions = {}) {
     this.context = { db, authz, storage };
   }
 
@@ -337,6 +339,10 @@ export class MessageService {
 
   processSend(job: MailJob, resolveProvider: OutboundProviderResolver, signal?: AbortSignal) {
     return processOutboundJob(this.context, job, resolveProvider, signal);
+  }
+
+  processDecision(job: MailJob, signal?: AbortSignal) {
+    return processDecisionJob(this.context, job, this.aiOptions, signal);
   }
 
   processAutomation(job: MailJob) {

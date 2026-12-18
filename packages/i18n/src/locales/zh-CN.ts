@@ -2,6 +2,27 @@ import type { TranslationCatalog } from "./en";
 
 export const zhCN: TranslationCatalog = {
   automations: {
+    ai: {
+      prompt: "向 AI 提问",
+      example: "这是一封推销或广告邮件吗？",
+      counter: "{{length}} / {{limit}}",
+      missing: "使用 AI 条件前需要先配置决策模型。",
+      configure: "前往 AI 设置",
+      notice: "受此自动化规则检查的邮件会稍晚几秒送达。邮件内容将发送至已配置的决策模型。",
+      limit: "每条自动化规则最多添加 5 个 AI 条件。",
+      summary: "AI：“{{prompt}}”",
+      fieldSummary: "{{field}} · AI：“{{prompt}}”",
+      probability: "确信度 {{probability}}",
+      notChecked: "未检查"
+    },
+    runs: {
+      title: "运行记录",
+      empty: "暂无运行记录。",
+      applied: "已应用",
+      dropped: "已丢弃",
+      partial: "部分应用",
+      decisionUnavailable: "AI 检查不可用"
+    },
     noMatches: "暂无匹配记录",
     emptyInbox: "暂无适用于此收件箱的自动化规则",
     title: "自动化规则",
@@ -56,6 +77,7 @@ export const zhCN: TranslationCatalog = {
     mb: "MB",
     size: "{{value}} {{unit}}",
     groups: {
+      ai: "AI",
       sender: "发件人",
       recipients: "收件人",
       content: "内容",
@@ -63,6 +85,7 @@ export const zhCN: TranslationCatalog = {
       message: "邮件"
     },
     fields: {
+      email: "整封邮件",
       from: "发件人",
       replyTo: "回复地址",
       to: "收件人",
@@ -80,6 +103,7 @@ export const zhCN: TranslationCatalog = {
       size: "大小"
     },
     operators: {
+      ai: "由 AI 判断",
       equals: "等于",
       notEquals: "不等于",
       contains: "包含",
@@ -1288,6 +1312,21 @@ export const zhCN: TranslationCatalog = {
     aiSearchSubtitle: "配置向量模型与可选重排模型，开启语义搜索。",
     aiOptionalNote: "不配置 AI 模型时，关键词搜索依然开箱即用。",
     embeddingTitle: "向量模型（Embedding）",
+    decisionTitle: "决策模型",
+    decisionProtocol: "协议",
+    decisionBaseUrl: "基础 URL",
+    decisionBaseHint: "留空则使用官方 API。",
+    decisionNeedsKey: "输入 API 密钥以加载可用模型。",
+    decisionRefresh: "刷新模型列表",
+    decisionRemove: "确定要移除决策模型吗？包含 AI 条件的自动化规则将被跳过。",
+    decisionWorking: "连接正常 · 确信度 {{probability}} · {{latency}} ms",
+    decisionErrors: {
+      auth: "API 密钥被拒绝。请检查密钥及权限。",
+      model_not_found: "未找到该模型。请检查模型名称及访问权限。",
+      rate_limited: "请求过于频繁，请稍后重试。",
+      unreachable: "无法连接到服务。请检查基础 URL 后重试。",
+      invalid_response: "模型返回了异常响应。"
+    },
     rerankerTitle: "重排模型（Reranker，可选）",
     aiDriver: "接口格式",
     aiEndpoint: "接口地址",

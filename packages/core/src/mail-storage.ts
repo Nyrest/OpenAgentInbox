@@ -5,6 +5,7 @@ import type { AttachmentStorage } from "@openagentinbox/storage";
 import { inArray } from "drizzle-orm";
 import type { AuthzService } from "./authz";
 
+export const MAIL_DECIDE_JOB = "mail.decide";
 export type MailContext = { db: Db; authz: AuthzService; storage: AttachmentStorage };
 export type MailTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 export type StoredAttachment = typeof attachments.$inferSelect;

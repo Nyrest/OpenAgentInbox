@@ -1,5 +1,6 @@
 import { mcpEventStreams, mcpEventSubscriptions, notifications, rateLimitWindows, workerHeartbeats, type Db } from "@openagentinbox/db";
 import { and, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
+import { MAIL_DECIDE_JOB } from "./mail-storage";
 import { MAIL_SEND_JOB } from "./outbound-mail";
 import { SEARCH_INDEX_JOB } from "./search-index";
 import { WEBHOOK_DELIVERY_JOB } from "./webhook-delivery";
@@ -27,6 +28,7 @@ export async function pruneWorkflowHistory(db: Db, now = new Date()): Promise<bo
           and schedule.status in ('scheduled', 'queued')
         )
         and not case job.job_type
+          when ${MAIL_DECIDE_JOB} then job.status = 'failed'
           when ${MAIL_SEND_JOB} then (
             job.organization_id is not null and job.idempotency_key is not null and (
               jsonb_typeof(job.payload->'fingerprint') is distinct from 'string'

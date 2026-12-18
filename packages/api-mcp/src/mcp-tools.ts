@@ -80,7 +80,7 @@ export function registerCoreTools(registry: McpExtensionRegistry): void {
     ({ organizationId, inboxId }, { services, actor }) => services.automations.list(actor, organizationId, inboxId));
   readOnlyTool(registry, "automations_get", "Get an automation.", automation,
     ({ organizationId, id }, { services, actor }) => services.automations.get(actor, organizationId, id));
-  writeTool(registry, "automations_create", "Create an incoming mail automation.",
+  writeTool(registry, "automations_create", "Create an incoming mail automation. Use the ai operator on the email field or supported text fields with a question as value.",
     organizationLocator.extend({ automation: automationSchema }),
     ({ organizationId, automation }, { services, actor }) => services.automations.create(actor, organizationId, automation));
   writeTool(registry, "automations_update", "Change an automation.", automation.extend({ changes: updateAutomationSchema }),
@@ -95,7 +95,7 @@ export function registerCoreTools(registry: McpExtensionRegistry): void {
       await services.automations.reorder(actor, organizationId, { ids });
       return { ids };
     });
-  readOnlyTool(registry, "automations_preview", "Test a draft against recent inbound mail without making changes.",
+  readOnlyTool(registry, "automations_preview", "Test a draft without applying actions. The ai operator on email or supported fields sends up to 10 recent messages to the decision model with automations:manage.",
     organizationLocator.extend(previewAutomationSchema.shape), async ({ organizationId, ...input }, { services, actor }) =>
       (await services.automations.preview(actor, organizationId, input)).map(emailSummary));
 

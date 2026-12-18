@@ -15,11 +15,13 @@ const automation = automationSchema.extend({
 const run = z.object({
   id, organizationId: id, automationId: id, revision: z.number().int(), messageId: id.nullable(), inboxId: id,
   status: z.enum(["applied", "partial", "failed", "dropped"]), createdAt: date,
-  actionResults: z.array(z.object({ actionId: id, type: z.string(), status: z.enum(["done", "queued", "skipped", "failed"]), error: z.string().optional() })),
+  actionResults: z.array(z.union([z.object({ type: z.literal("decision"), error: z.literal("decision_unavailable") }),
+    z.object({ actionId: id, type: z.string(), status: z.enum(["done", "queued", "skipped", "failed"]), error: z.string().optional() })])),
 });
 const preview = z.object({
   messageId: id, inboxId: id, fromAddress: z.string(), fromName: z.string().nullable(), subject: z.string(), createdAt: date,
-  matched: z.boolean(), conditions: z.array(z.object({ path: z.array(z.number().int()), matched: z.boolean() })),
+  matched: z.boolean(), conditions: z.array(z.object({ path: z.array(z.number().int()), matched: z.boolean(),
+    probability: z.number().min(0).max(1).optional(), unavailable: z.boolean().optional(), notChecked: z.boolean().optional() })),
 });
 
 export const automationRoutes = [
@@ -30,7 +32,7 @@ export const automationRoutes = [
     handle: ({ services, actor, params, query }) => services.automations.list(actor, params.organizationId, query.inboxId),
   }),
   defineRoute({
-    ...mutation, method: "post", path: base, tag, operationId: "createAutomation", summary: "Create an incoming mail automation",
+    ...mutation, method: "post", path: base, tag, operationId: "createAutomation", requiresDecisionModel: true, summary: "Create an incoming mail automation. Use the ai operator on the email field or supported text fields with a question as value.",
     status: 201, body: automationSchema, response: automation,
     handle: ({ services, actor, params, body }) => services.automations.create(actor, params.organizationId, body),
   }),
@@ -49,7 +51,7 @@ export const automationRoutes = [
     handle: ({ services, actor, params }) => services.automations.get(actor, params.organizationId, params.id),
   }),
   defineRoute({
-    ...mutation, method: "patch", path: item, tag, operationId: "updateAutomation", summary: "Update an automation",
+    ...mutation, method: "patch", path: item, tag, operationId: "updateAutomation", requiresDecisionModel: true, summary: "Update an automation",
     body: updateAutomationSchema, response: automation,
     handle: ({ services, actor, params, body }) => services.automations.update(actor, params.organizationId, params.id, body),
   }),

@@ -2,6 +2,27 @@ import type { TranslationCatalog } from "./en";
 
 export const zhTW: TranslationCatalog = {
   automations: {
+    ai: {
+      prompt: "向 AI 提問",
+      example: "這是一封推銷或廣告郵件嗎？",
+      counter: "{{length}} / {{limit}}",
+      missing: "使用 AI 條件前需要先設定決策模型。",
+      configure: "前往 AI 設定",
+      notice: "受此自動化規則檢查的郵件會稍晚幾秒送達。郵件內容會傳送至已設定的決策模型。",
+      limit: "每條自動化規則最多可使用 5 個 AI 條件。",
+      summary: "AI：「{{prompt}}」",
+      fieldSummary: "{{field}} · AI：「{{prompt}}」",
+      probability: "確信度 {{probability}}",
+      notChecked: "未檢查"
+    },
+    runs: {
+      title: "執行紀錄",
+      empty: "尚無執行紀錄。",
+      applied: "已套用",
+      dropped: "已丟棄",
+      partial: "部分套用",
+      decisionUnavailable: "AI 檢查無法使用"
+    },
     noMatches: "尚無符合記錄",
     emptyInbox: "此收件匣尚無適用的自動化規則",
     title: "自動化規則",
@@ -56,6 +77,7 @@ export const zhTW: TranslationCatalog = {
     mb: "MB",
     size: "{{value}} {{unit}}",
     groups: {
+      ai: "AI",
       sender: "寄件人",
       recipients: "收件人",
       content: "內容",
@@ -63,6 +85,7 @@ export const zhTW: TranslationCatalog = {
       message: "郵件"
     },
     fields: {
+      email: "整封郵件",
       from: "寄件人",
       replyTo: "回覆地址",
       to: "收件人",
@@ -80,6 +103,7 @@ export const zhTW: TranslationCatalog = {
       size: "大小"
     },
     operators: {
+      ai: "由 AI 判斷",
       equals: "等於",
       notEquals: "不等於",
       contains: "包含",
@@ -1288,6 +1312,21 @@ export const zhTW: TranslationCatalog = {
     aiSearchSubtitle: "設定向量模型與選用重排模型，啟用語意搜尋。",
     aiOptionalNote: "未設定 AI 模型時，關鍵字搜尋仍可直接使用。",
     embeddingTitle: "向量模型（Embedding）",
+    decisionTitle: "決策模型",
+    decisionProtocol: "協定",
+    decisionBaseUrl: "基礎網址",
+    decisionBaseHint: "留空則使用官方 API。",
+    decisionNeedsKey: "輸入 API 金鑰以載入可用模型。",
+    decisionRefresh: "重新整理模型清單",
+    decisionRemove: "確定要移除決策模型嗎？包含 AI 條件的自動化規則將會略過。",
+    decisionWorking: "連線正常 · 確信度 {{probability}} · {{latency}} ms",
+    decisionErrors: {
+      auth: "API 金鑰遭到拒絕。請檢查金鑰與權限。",
+      model_not_found: "找不到該模型。請檢查模型名稱與存取權限。",
+      rate_limited: "請求過於頻繁，請稍後再試。",
+      unreachable: "無法連線至服務。請檢查基礎網址後再試一次。",
+      invalid_response: "模型回傳了未預期的回應。"
+    },
     rerankerTitle: "重排模型（Reranker，選填）",
     aiDriver: "API 格式",
     aiEndpoint: "端點網址",

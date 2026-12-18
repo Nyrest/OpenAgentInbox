@@ -62,6 +62,7 @@ export const messages = pgTable("messages", {
   trashedAt: time("trashed_at"),
   spamAt: time("spam_at"),
   envelopeRecipient: text("envelope_recipient"),
+  envelopeSender: text("envelope_sender"),
   rawSize: integer("raw_size"),
   starred: boolean("starred").default(false).notNull(),
   messageAt: time("message_at").defaultNow().notNull(),

@@ -4,12 +4,13 @@ import { pinnedHttpRequest } from "@openagentinbox/shared/pinned-http";
 import { assertSafeExternalUrl, type HostResolver } from "@openagentinbox/shared/ssrf";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
+import { decide, DecisionError, discoverDecisionModels, type DecisionErrorCode, type DecisionInput } from "./ai-decision";
 import { discoverAIProviderModels } from "./ai-provider-catalog";
 import { requestEmbeddings, requestRerank } from "./ai-provider-inference";
 import { AI_PROVIDER_PRESETS, resolveAIProviderEndpoint } from "./ai-provider-presets";
 import type { AuthzService } from "./authz";
 import {
-  aiModelSelectionSchema, aiProviderCatalogInputSchema, aiProviderInputSchema, parseSearchInput,
+  aiModelSelectionSchema, decisionDriverSchema, aiProviderCatalogInputSchema, aiProviderInputSchema, parseSearchInput,
   type AIModelSelection, type AIProviderCatalogInput, type AIProviderInput,
 } from "./search-input";
 
@@ -26,6 +27,10 @@ export type SearchServiceOptions = {
   request?: typeof pinnedHttpRequest;
   resolveHostname?: HostResolver;
 };
+
+function target(model: AIModel) {
+  return model.kind === "decision" ? model.endpoint ?? AI_PROVIDER_PRESETS[model.driver].baseUrl! : model.endpoint;
+}
 
 const connectionTestInput = ["OpenAgentInbox model connection test"];
 
@@ -89,6 +94,11 @@ export class AIProviderSettings {
         if (existing.driver === driver && existing.endpoint === endpoint) apiKey = this.readModel(existing).apiKey ?? undefined;
       }
     }
+    if (input.kind === "decision") {
+      const { endpoint } = this.selectionDestination(input);
+      const driver = decisionDriverSchema.parse(input.provider);
+      return discoverDecisionModels({ driver, endpoint, apiKey }, signal, this.options);
+    }
     return discoverAIProviderModels({ ...input, apiKey }, {
       request: this.request, resolveHostname: this.options.resolveHostname, signal,
     });
@@ -109,6 +119,8 @@ export class AIProviderSettings {
         : { status: "passed", dimensions: detectedDimensions };
     } catch (error) {
       if (error instanceof SsrfBlockedError) throw error;
+      if (input.kind === "decision") return { status: "failed", ok: false,
+        error: error instanceof DecisionError ? error.code : "invalid_response" };
       return { status: "failed" };
     }
   }
@@ -116,7 +128,7 @@ export class AIProviderSettings {
   async save(actor: ActorContext, input: AIProviderInput) {
     await this.authz.requirePlatformAdmin(actor);
     const data = parseSearchInput(aiProviderInputSchema, input);
-    await assertSafeExternalUrl(data.endpoint, this.options.resolveHostname);
+    await assertSafeExternalUrl(target(data), this.options.resolveHostname);
     return this.db.transaction(async (tx) => {
       // Serialize platform settings writes, including first configuration of a slot.
       await tx.execute(sql`select pg_advisory_xact_lock(481283506, 3)`);
@@ -144,14 +156,14 @@ export class AIProviderSettings {
     await tx.execute(sql`select pg_advisory_xact_lock(481283506, 3)`);
     const existing = await this.slot(tx, model.kind);
     if (onlyIfMissing && existing) return;
-    await assertSafeExternalUrl(model.endpoint, this.options.resolveHostname);
+    await assertSafeExternalUrl(target(model), this.options.resolveHostname);
     await this.writeSlot(tx, { ...model, apiKey: model.apiKey ?? null, enabled: true }, existing);
   }
 
   async testSetup(model: AIModel): Promise<void> {
-    if (model.apiKey && !model.endpoint.startsWith("https:")) throw new ValidationError("AI credentials require HTTPS");
+    if (model.apiKey && !target(model).startsWith("https:")) throw new ValidationError("AI credentials require HTTPS");
     if (model.kind === "embedding") await this.embed(model, connectionTestInput);
-    else await this.rerank(model, "connection test", ["connection test", "unrelated"]);
+    else if (model.kind === "reranker") await this.rerank(model, "connection test", ["connection test", "unrelated"]);
   }
 
   async isSetupActive(kind: AIModel["kind"], driver: string, fields: Record<string, string>, db: ProviderReader): Promise<boolean> {
@@ -166,12 +178,20 @@ export class AIProviderSettings {
     }
   }
 
-  async test(actor: ActorContext, input: AIProviderInput): Promise<{ status: "passed" | "failed"; dimensions?: number }> {
+  async test(actor: ActorContext, input: AIProviderInput): Promise<{ status: "passed" | "failed"; dimensions?: number; ok?: boolean; probability?: number; latencyMs?: number; error?: DecisionErrorCode }> {
     await this.authz.requirePlatformAdmin(actor);
     const data = parseSearchInput(aiProviderInputSchema, input);
     const existing = await this.slot(this.db, data.kind);
     const { model } = this.resolveModel(data, existing);
     try {
+      if (model.kind === "decision") {
+        const start = performance.now();
+        const result = await decide(model, {
+          input: "From: Weekly News <news@example.org>\nSubject: Your weekly digest\n\nHere are this week's top stories. Unsubscribe below.",
+          questions: [{ key: "newsletter", instructions: "Is this email a newsletter?" }],
+        }, undefined, this.options);
+        return { status: "passed", ok: true, probability: result.get("newsletter")!, latencyMs: Math.round(performance.now() - start) };
+      }
       if (model.kind === "embedding") {
         const [embedding] = await this.embed(model, connectionTestInput);
         return { status: "passed", dimensions: embedding?.length };
@@ -180,6 +200,8 @@ export class AIProviderSettings {
       return { status: "passed" };
     } catch (error) {
       if (error instanceof SsrfBlockedError) throw error;
+      if (input.kind === "decision") return { status: "failed", ok: false,
+        error: error instanceof DecisionError ? error.code : "invalid_response" };
       return { status: "failed" };
     }
   }
@@ -202,6 +224,12 @@ export class AIProviderSettings {
     if (!row || (kind === "embedding" && row.dimensions === null)) return null;
     const model = this.readModel(row) as Extract<AIModel, { kind: K }>;
     return { id: row.id, model, indexModel: model.model };
+  }
+
+  async decide(input: DecisionInput, signal?: AbortSignal) {
+    const active = await this.active("decision");
+    if (!active) throw new DecisionError("unreachable");
+    return decide(active.model, input, signal, this.options);
   }
 
   async embed(model: EmbeddingModel, inputs: string[], signal?: AbortSignal): Promise<number[][]> {
@@ -232,10 +260,10 @@ export class AIProviderSettings {
       existing.driver === driver && existing.endpoint === input.baseUrl;
     const endpoint = preserveEndpoint ? existing.endpoint
       : resolveAIProviderEndpoint(input.kind, input.provider, input.baseUrl, input.customDriver);
-    return { driver, endpoint };
+    return { driver, endpoint: input.kind === "decision" && !input.baseUrl ? null : endpoint };
   }
 
-  private selectionDraft(kind: AIModel["kind"], driver: string, endpoint: string,
+  private selectionDraft(kind: AIModel["kind"], driver: string, endpoint: string | null,
     fields: { model: string; apiKey?: string; dimensions: number }) {
     const { dimensions, model, apiKey } = fields;
     return parseSearchInput(aiProviderInputSchema, {
@@ -302,7 +330,8 @@ export class AIProviderSettings {
     if (apiKey === undefined && existing && existing.endpoint === data.endpoint && existing.driver === data.driver) {
       apiKey = this.readModel(existing).apiKey;
     }
-    if (apiKey && !data.endpoint.startsWith("https:")) throw new ValidationError("AI credentials require HTTPS");
+    if (data.kind === "decision" && !apiKey) throw new DecisionError("auth");
+    if (apiKey && !target(data).startsWith("https:")) throw new ValidationError("AI credentials require HTTPS");
     return { model: { ...data, apiKey }, enabled: data.enabled ?? existing?.enabled ?? true };
   }
 

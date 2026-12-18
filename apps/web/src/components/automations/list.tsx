@@ -1,3 +1,4 @@
+import { decisionConditions } from '@openagentinbox/core/automation-input'
 import { arrayMove } from '@dnd-kit/sortable'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
@@ -20,11 +21,28 @@ import { automationOptions, useAutomationAccess, type AutomationRow } from '@/li
 import { inboxesOptions } from '@/lib/queries/mail'
 import { useWorkspace } from '@/lib/workspace'
 import { deleteAutomation, reorderAutomations, updateAutomation } from '@/server/automations.functions'
-import { relative, summary, templates } from './model'
+import { conditionLabel, relative, summary, templates } from './model'
 import { Sortable } from './sortable'
 
 function Hint({ text, children }: { text: string; children: ReactNode }) {
   return <Tooltip><TooltipTrigger asChild>{children}</TooltipTrigger><TooltipContent className="break-words">{text}</TooltipContent></Tooltip>
+}
+
+function RuleSummary({ row, text }: { row: AutomationRow; text: string }) {
+  const { t } = useTranslation()
+  const { locale } = usePreferences()
+  const parts: ReactNode[] = []
+  let offset = 0
+  for (const condition of decisionConditions(row.trigger)) {
+    const label = conditionLabel(condition, t, locale)
+    const index = text.indexOf(label, offset)
+    if (index === -1) continue
+    parts.push(text.slice(offset, index), <Badge key={index} variant="secondary" className="max-w-full align-middle">
+      <span className="truncate">{label}</span>
+    </Badge>)
+    offset = index + label.length
+  }
+  return <>{parts}{text.slice(offset)}</>
 }
 
 export function InboxAutomations({ rows, inboxId }: { rows: AutomationRow[]; inboxId: string }) {
@@ -37,7 +55,7 @@ export function InboxAutomations({ rows, inboxId }: { rows: AutomationRow[]; inb
       {rows.map(row => <div key={row.id} className="flex items-center gap-3 py-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 text-sm font-medium"><Link to="/automations/$id" params={{ id: row.id }} className="truncate hover:underline">{row.name}</Link>{!row.inboxIds && <Badge>{t('automations.all')}</Badge>}</div>
-          <p className="mt-1 text-xs text-muted-foreground break-words">{summary(row, t, locale)}</p>
+          <p className="mt-1 text-xs text-muted-foreground break-words"><RuleSummary row={row} text={summary(row, t, locale)} /></p>
         </div>
         {access.canEdit(row) && <Button asChild variant="outline" size="sm"><Link to="/automations/$id" params={{ id: row.id }}>{t('common.edit')}</Link></Button>}
       </div>)}
@@ -93,9 +111,9 @@ function List({ organizationId }: { organizationId: string }) {
       if (change.kind === 'enable') client.setQueryData(queryKey, before?.map(a => a.id === change.id ? { ...a, enabled: change.enabled } : a))
       return { before, queryKey }
     },
-    onError: (_, __, context) => {
+    onError: (error, __, context) => {
       if (context) client.setQueryData(context.queryKey, context.before)
-      notify(t('common.unexpectedError'), 'error')
+      notify(t(error.message === 'decision_model_missing' ? 'automations.ai.missing' : 'common.unexpectedError'), 'error')
     },
     onSettled: () => client.invalidateQueries({ queryKey: ['automations', organizationId] }),
   })
@@ -148,7 +166,7 @@ function List({ organizationId }: { organizationId: string }) {
                 <Hint text={new Intl.ListFormat(locale).format(scope)}><Badge variant="secondary" tabIndex={0}>{row.inboxIds ? t('automations.scope', { count: row.inboxIds.length }) : t('automations.all')}</Badge></Hint>
                 {row.stopProcessing && <Badge variant="outline">{t('automations.stop')}</Badge>}
               </div>
-              <Hint text={description}><p tabIndex={0} className="truncate text-sm text-muted-foreground">{description}</p></Hint>
+              <Hint text={description}><p tabIndex={0} className="truncate text-sm text-muted-foreground"><RuleSummary row={row} text={description} /></p></Hint>
               <p className="text-xs text-muted-foreground">{count > 0 && lastMatchedAt ? t('automations.last', { matches, time: relative(lastMatchedAt, locale) }) : matches}</p>
             </div>
             {canEdit && <DropdownMenu>

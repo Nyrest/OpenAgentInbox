@@ -1,7 +1,7 @@
 import { messageFolderSchema } from "./mail-input";
 import { paginationSchema, ValidationError } from "@openagentinbox/shared";
 import { z } from "zod";
-import { aiProviderPresetIds } from "./ai-provider-presets";
+import { AI_PROVIDER_PRESETS, aiProviderPresetIds } from "./ai-provider-presets";
 
 const identifier = z.string().min(1).max(128);
 
@@ -47,6 +47,7 @@ const providerFields = {
   enabled: z.boolean().optional(),
 };
 
+export const decisionDriverSchema = z.enum(["systemone", "openai", "gemini"]);
 export const aiProviderInputSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     ...providerFields, kind: z.literal("embedding"),
@@ -57,11 +58,15 @@ export const aiProviderInputSchema = z.discriminatedUnion("kind", [
     ...providerFields, kind: z.literal("reranker"),
     driver: z.enum(["cohere", "jina", "openai-compatible", "cloudflare-workers-ai", "openrouter", "vercel-ai-gateway"]),
   }),
+  z.strictObject({
+    ...providerFields, kind: z.literal("decision"), driver: decisionDriverSchema,
+    endpoint: endpoint.refine(value => value.startsWith("https:")).transform(value => value.replace(/\/+$/, "")).nullable(),
+  }),
 ]);
 export type AIProviderInput = z.input<typeof aiProviderInputSchema>;
 
 export const aiProviderCatalogInputSchema = z.strictObject({
-  kind: z.enum(["embedding", "reranker"]),
+  kind: z.enum(["embedding", "reranker", "decision"]),
   provider: z.enum(aiProviderPresetIds),
   baseUrl: z.string().trim().max(2048).optional(),
   customDriver: z.enum(["cohere", "jina", "openai-compatible"]).optional(),
@@ -70,8 +75,15 @@ export const aiProviderCatalogInputSchema = z.strictObject({
 export type AIProviderCatalogInput = z.input<typeof aiProviderCatalogInputSchema>;
 
 export const aiModelSelectionSchema = aiProviderCatalogInputSchema.extend({
-  model: providerFields.model,
+  model: z.string().trim().max(256).optional(),
   dimensions: z.number().int().min(1).max(4096).optional(),
+}).transform((input, ctx) => {
+  const model = input.model || (input.kind === "decision" && AI_PROVIDER_PRESETS[input.provider].kinds.decision?.model);
+  if (!model) {
+    ctx.addIssue({ code: "custom", path: ["model"], message: "A model is required" });
+    return z.NEVER;
+  }
+  return { ...input, model };
 });
 export type AIModelSelection = z.input<typeof aiModelSelectionSchema>;
 

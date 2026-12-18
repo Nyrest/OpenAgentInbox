@@ -19,7 +19,7 @@ export * from "./mail-input";
 export * from "./mail-onboarding";
 export * from "./message-service";
 export * from "./metrics-service";
-export { MAIL_AUTOMATION_JOB } from "./inbound-mail";
+export { MAIL_AUTOMATION_JOB, MAIL_DECIDE_JOB } from "./inbound-mail";
 export { MAIL_SEND_JOB } from "./outbound-mail";
 export * from "./provider-ingress";
 export * from "./provider-service";

@@ -339,6 +339,30 @@ test("AI model settings discover, test and save presets without accepting a dest
   await service.removeAIProvider(admin, saved.id);
 });
 
+test("decision settings use encrypted bound keys, default model, synthetic test, and mapped errors", async () => {
+  const calls: { endpoint: string; auth?: string; body?: string }[] = [];
+  const service = new SearchService(db, authz, { ...options, request: async (url, request) => {
+    calls.push({ endpoint: String(url), auth: request.headers?.Authorization, body: request.body });
+    if (!request.headers?.Authorization) return new Response(null, { status: 401 });
+    if (request.method === "GET") return Response.json({ data: [{ id: "gpt-6-luna" }] });
+    if (request.headers?.Authorization !== "Bearer fixture") return new Response(null, { status: 429 });
+    return Response.json({ answers: [{ name: "newsletter", probability: 0.93 }] });
+  } });
+  const catalog = { kind: "decision", provider: "openai" } as const;
+  await expect(service.saveAIModel(owner, { ...catalog, apiKey: "fixture" })).rejects.toBeInstanceOf(ForbiddenError);
+  const saved = await service.saveAIModel(admin, { ...catalog, baseUrl: "", apiKey: "fixture" });
+  expect(saved).toMatchObject({ model: "gpt-6-luna", endpoint: null, hasApiKey: true });
+  expect(JSON.stringify(await service.listAIProviders(admin))).not.toContain("fixture");
+  expect(await service.discoverAIModels(admin, catalog)).toEqual({ models: ["gpt-6-luna"], needsKey: false });
+  expect(await service.discoverAIModels(admin, { ...catalog, baseUrl: "https://other.example.com" })).toEqual({ models: [], needsKey: true });
+  expect(calls.at(-1)?.auth).toBeUndefined();
+  expect(await service.testAIModel(admin, catalog)).toMatchObject({ ok: true, probability: 0.93, latencyMs: expect.any(Number) });
+  expect(calls.at(-1)?.body).toContain("Is this email a newsletter?");
+  expect(await service.testAIModel(admin, { ...catalog, apiKey: "wrong" })).toMatchObject({ ok: false, error: "rate_limited" });
+  expect(await service.testAIModel(admin, { ...catalog, provider: "gemini" })).toMatchObject({ ok: false, error: "auth" });
+  await service.removeAIProvider(admin, saved.id);
+});
+
 test("Custom model discovery reuses a saved API key only at its configured destination", async () => {
   const calls: { endpoint: string; authorization?: string }[] = [];
   const service = new SearchService(db, authz, {
@@ -349,7 +373,7 @@ test("Custom model discovery reuses a saved API key only at its configured desti
     },
   });
   const saved = await service.saveAIProvider(admin, embedding);
-  const catalog = { kind: "embedding", provider: "custom", baseUrl: saved.endpoint } as const;
+  const catalog = { kind: "embedding", provider: "custom", baseUrl: saved.endpoint! } as const;
   await service.discoverAIModels(admin, catalog);
   await service.discoverAIModels(admin, { ...catalog, baseUrl: "https://different.example.org/v1" });
   expect(calls).toEqual([

@@ -505,6 +505,9 @@ test("generates only the public routes in OpenAPI 3.1 and serves the pinned Scal
   expect(spec.openapi).toBe("3.1.0");
   expect(spec.servers).toEqual([{ url: "/api/v1" }]);
   expect(spec.paths?.["/inboxes/{inboxId}/messages"]?.post?.security).toEqual([{ ApiKey: [] }, { OAuthBearer: [] }]);
+  const withDecisionError = Object.values(spec.paths ?? {}).flatMap(path =>
+    Object.values(path).filter(operation => operation?.responses?.[422]).map(operation => operation.operationId));
+  expect(withDecisionError.sort()).toEqual(["createAutomation", "updateAutomation"]);
   const providersPath = "/organizations/{organizationId}/providers";
   expect(Object.keys(spec.paths?.[providersPath] ?? {})).toEqual(["get"]);
   expect(Object.keys(spec.paths?.[`${providersPath}/{providerId}`] ?? {})).toEqual(["get"]);
@@ -541,6 +544,11 @@ test("automation REST guards keyed writes, validates patterns and supports previ
     expect(rejected.status).toBe(400);
     expect(await rejected.json()).toMatchObject({ error: { code: "validation_error" } });
   }
+  const missing = await request(base, json("POST", { ...draft, trigger: { match: "conditions", root: {
+    type: "group", combinator: "and", children: [{ type: "condition", field: "email", operator: "ai", value: "Receipt?" }],
+  } } }));
+  expect(missing.status).toBe(422);
+  expect(await missing.json()).toMatchObject({ error: { code: "decision_model_missing" } });
   const create = () => request(base, json("POST", draft, "automation-once"), "mail-agent");
   const created = await create();
   expect(created.status).toBe(201);

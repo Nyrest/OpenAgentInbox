@@ -1,14 +1,17 @@
-import { automationConditionSchema, automationFields, automationOperators, type Condition, type Group } from '@openagentinbox/core/automation-input'
-import { Plus, X } from 'lucide-react'
+import { automationConditionSchema, automationFields, type Condition, type Group } from '@openagentinbox/core/automation-input'
+import { Plus, Sparkles, X } from 'lucide-react'
 import { Select as Primitive } from 'radix-ui'
-import { useState } from 'react'
+import { Fragment, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { changeField, group } from './model'
+import { Textarea } from '@/components/ui/textarea'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { changeField, group, operatorOptions } from './model'
 
 const sections = {
+  ai: ['email'],
   sender: ['from', 'replyTo'],
   recipients: ['to', 'cc', 'anyRecipient', 'deliveredTo', 'plusTag'],
   content: ['subject', 'body', 'header'],
@@ -18,12 +21,44 @@ const sections = {
 
 export const errorClass = 'text-xs text-destructive'
 
+type Access = { decisionAvailable?: boolean; isPlatformAdmin?: boolean }
+
+function DisabledHint({ children, isPlatformAdmin }: Access & { children: ReactElement }) {
+  const { t } = useTranslation()
+  return <Tooltip>
+    <TooltipTrigger asChild><div tabIndex={0} className="cursor-help">{children}</div></TooltipTrigger>
+    <TooltipContent className="pointer-events-auto z-[60]">
+      {t('automations.ai.missing')}
+      {isPlatformAdmin && <a className="block underline" href="/admin?tab=ai" target="_blank" rel="noopener noreferrer">{t('automations.ai.configure')}</a>}
+    </TooltipContent>
+  </Tooltip>
+}
+
+function Prompt({ value, change }: { value: string; change: (value: string) => void }) {
+  const { t, i18n } = useTranslation()
+  const ref = useRef<HTMLTextAreaElement>(null)
+  useLayoutEffect(() => {
+    const el = ref.current!
+    el.style.height = 'auto'
+    el.style.height = (el.scrollHeight + el.offsetHeight - el.clientHeight) + 'px'
+  }, [value])
+  return <>
+    <Textarea ref={ref} rows={3} maxLength={2000} className="max-h-[calc(8lh+1.25rem+2px)] resize-none"
+      aria-label={t('automations.ai.prompt')} placeholder={t('automations.ai.example')} value={value}
+      onChange={e => change(e.target.value)} />
+    {value.length >= 1800 && <p className="text-right text-xs text-muted-foreground">{t('automations.ai.counter', {
+      length: value.length.toLocaleString(i18n.language), limit: (2000).toLocaleString(i18n.language),
+    })}</p>}
+  </>
+}
+
 function Value({ condition: c, change }: { condition: Condition; change: (c: Condition) => void }) {
   const { t } = useTranslation()
   const [unit, setUnit] = useState(typeof c.value === 'number' && c.value >= 1048576 ? 1048576 : 1024)
   const numeric = automationFields[c.field] === 'number'
   const size = c.field === 'size'
   const value = typeof c.value === 'number' ? c.value / (size ? unit : 1) : String(c.value ?? '')
+  if (c.operator === 'ai') return <Prompt value={String(value)} change={value => change({ ...c, value })} />
   return <div className="flex min-w-0 gap-2">
     <Input type={numeric ? 'number' : 'text'} min={numeric ? 0 : undefined} step={size ? 'any' : undefined}
       aria-label={t('automations.value')} placeholder={t('automations.value')} value={value}
@@ -38,9 +73,10 @@ function Value({ condition: c, change }: { condition: Condition; change: (c: Con
   </div>
 }
 
-function ConditionRow({ condition: c, change }: { condition: Condition; change: (c: Condition) => void }) {
+function ConditionRow({ condition: c, change, decisionAvailable = false, isPlatformAdmin }: Access & { condition: Condition; change: (c: Condition) => void }) {
   const { t } = useTranslation()
   const kind = automationFields[c.field]
+  const options = operatorOptions(c.field, decisionAvailable)
   const issues = automationConditionSchema.safeParse(c).error?.issues
   const error = issues?.find(i => i.path[0] === 'value')
   return <div className="flex flex-1 flex-col min-w-0 gap-2 lg:flex-row lg:flex-wrap lg:items-start">
@@ -48,12 +84,25 @@ function ConditionRow({ condition: c, change }: { condition: Condition; change: 
       <SelectTrigger aria-label={t('automations.field')} className="lg:w-48"><SelectValue /></SelectTrigger>
       <SelectContent>{Object.entries(sections).map(([section, fields]) => <SelectGroup key={section}>
         <Primitive.Label className="px-3 py-2 text-xs font-medium text-muted-foreground">{t(`automations.groups.${section as keyof typeof sections}`)}</Primitive.Label>
-        {fields.map(field => <SelectItem key={field} value={field}>{t(`automations.fields.${field}`)}</SelectItem>)}
+        {fields.map(field => {
+          const disabled = field === 'email' && !decisionAvailable
+          const item = <SelectItem key={field} value={field} disabled={disabled}>{t(`automations.fields.${field}`)}</SelectItem>
+          return disabled ? <DisabledHint key={field} isPlatformAdmin={isPlatformAdmin}>{item}</DisabledHint> : item
+        })}
       </SelectGroup>)}</SelectContent>
     </Select>
     <Select value={c.operator} onValueChange={v => change(changeField(c, c.field, v as Condition['operator']))}>
       <SelectTrigger aria-label={t('automations.operator')} className="lg:w-48"><SelectValue /></SelectTrigger>
-      <SelectContent>{automationOperators[kind].map(op => <SelectItem key={op} value={op}>{t(`automations.operators.${op}`)}</SelectItem>)}</SelectContent>
+      <SelectContent>{options.map(({ operator, disabled }, index) => {
+        const item = <SelectItem value={operator} disabled={disabled}>
+          {operator === 'ai' && <Sparkles aria-hidden className="mr-1.5 inline size-3.5" />}
+          {t(`automations.operators.${operator}`)}
+        </SelectItem>
+        return <Fragment key={operator}>
+          {operator === 'ai' && index > 0 && <Primitive.Separator className="my-1 h-px bg-border" />}
+          {disabled ? <DisabledHint isPlatformAdmin={isPlatformAdmin}>{item}</DisabledHint> : item}
+        </Fragment>
+      })}</SelectContent>
     </Select>
     {c.field === 'header' && <div className="space-y-1 lg:flex-1 lg:min-w-36">
       <Input aria-label={t('automations.header')} placeholder={t('automations.header')} value={c.header ?? ''} onChange={e => change({ ...c, header: e.target.value })} />
@@ -66,7 +115,7 @@ function ConditionRow({ condition: c, change }: { condition: Condition; change: 
   </div>
 }
 
-export function Conditions({ node, change, depth = 1, remove }: {
+export function Conditions({ node, change, depth = 1, remove, ...access }: Access & {
   node: Group; change: (node: Group) => void; depth?: number; remove?: () => void
 }) {
   const { t } = useTranslation()
@@ -86,9 +135,9 @@ export function Conditions({ node, change, depth = 1, remove }: {
       const replace = (next: Group | Condition) => set(children.map((v, index) => index === i ? next : v))
       const erase = () => set(children.filter((_, index) => index !== i))
       return child.type === 'group'
-        ? <Conditions key={i} node={child} depth={depth + 1} change={replace} remove={erase} />
+        ? <Conditions {...access} key={i} node={child} depth={depth + 1} change={replace} remove={erase} />
         : <div key={i} className="flex items-start gap-1 rounded-xl bg-muted/40 p-2 lg:bg-transparent lg:p-0">
-          <ConditionRow condition={child} change={replace} />{removeButton(erase)}
+          <ConditionRow {...access} condition={child} change={replace} />{removeButton(erase)}
         </div>
     })}
     {!children.length && <p className={errorClass}>{t('automations.emptyGroup')}</p>}

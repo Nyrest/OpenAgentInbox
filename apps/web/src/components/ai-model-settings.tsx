@@ -1,6 +1,6 @@
 import {
   AI_PROVIDER_PRESETS, aiProviderPresetIds, getAIProviderBaseUrl, resolveAIProviderEndpoint,
-  type AICustomDriver, type AIProviderId, type AIProviderKind,
+  type AICustomDriver, type AIProviderId, type AIProviderKind as ProviderKind,
 } from '@openagentinbox/core/ai-provider-presets'
 import { useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
@@ -21,6 +21,7 @@ import {
   type listAIProviders,
 } from '@/server/search.functions'
 
+type AIProviderKind = Exclude<ProviderKind, 'decision'>
 type AIModelConfig = Awaited<ReturnType<typeof listAIProviders>>[number]
 type DiscoveredModel = { id: string; name?: string }
 const CUSTOM_DRIVER_NAMES: Record<AICustomDriver, string> = {
@@ -57,7 +58,7 @@ function isHttpUrl(value: string) {
 }
 
 function savedBaseUrl(provider: AIProviderId, config?: AIModelConfig) {
-  if (!config || !EDITABLE_BASE_URL.has(provider)) return ''
+  if (!config?.endpoint || !EDITABLE_BASE_URL.has(provider)) return ''
   try {
     return getAIProviderBaseUrl(provider, config.endpoint) ?? ''
   } catch {
@@ -139,7 +140,7 @@ export function AIModelSettings({ kind, config }: { kind: AIProviderKind; config
           data: { kind, provider, baseUrl: effectiveBaseUrl || undefined, apiKey: discoveryKey || undefined,
             customDriver: isCustom ? customDriver : undefined },
         })
-        if (!signal.aborted) setModels(result)
+        if (!signal.aborted && Array.isArray(result)) setModels(result)
       } catch {
         // Users can enter a model manually when discovery is unavailable.
       } finally {

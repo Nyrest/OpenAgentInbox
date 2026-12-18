@@ -1,7 +1,7 @@
-import { automationSchema, type AutomationDraft, type Condition, type Group } from '@openagentinbox/core/automation-input'
+import { automationSchema, decisionConditions, type AutomationDraft, type Condition, type Group } from '@openagentinbox/core/automation-input'
 import { formatDate } from '@openagentinbox/i18n'
 import { useForm, useStore } from '@tanstack/react-form'
-import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useBlocker, useNavigate } from '@tanstack/react-router'
 import { ChevronDown, Play, Workflow } from 'lucide-react'
 import { Popover } from 'radix-ui'
@@ -23,7 +23,7 @@ import { labelsOptions } from '@/lib/queries/inbox'
 import { inboxesOptions } from '@/lib/queries/mail'
 import { canManage } from '@/lib/queries/session'
 import { useWorkspace } from '@/lib/workspace'
-import { createAutomation, getAutomation, previewAutomation, updateAutomation } from '@/server/automations.functions'
+import { createAutomation, getAutomation, hasDecisionModel, listAutomationRuns, previewAutomation, updateAutomation } from '@/server/automations.functions'
 import { Actions } from './actions'
 import { Conditions, errorClass } from './conditions'
 import { actionLabel, conditionLabel, draft, group, triggerLabel, type Template } from './model'
@@ -47,7 +47,7 @@ export function AutomationEditor({ id, duplicate, template, inboxId }: Props) {
   if (access.loading || (source && !existing.data) || !inboxes.data) return <PagePending />
   if (existing.data && !access.canEdit(existing.data)) {
     const { name, enabled, inboxIds, actions, trigger, stopProcessing } = existing.data
-    return <ReadOnlyAutomation organizationId={organizationId} inboxes={inboxes.data}
+    return <ReadOnlyAutomation id={source!} organizationId={organizationId} inboxes={inboxes.data}
       value={{ name, enabled, inboxIds, actions, trigger, stopProcessing }} />
   }
   if (!access.canCreate) return <div className="workspace-page">
@@ -62,7 +62,8 @@ export function AutomationEditor({ id, duplicate, template, inboxId }: Props) {
   return <Form key={JSON.stringify([organizationId, source, template, inboxId])} organizationId={organizationId} id={id} initial={initial} inboxes={inboxes.data.filter(i => access.managesInbox(i.id))} />
 }
 
-function ReadOnlyAutomation({ organizationId, value, inboxes }: {
+function ReadOnlyAutomation({ id, organizationId, value, inboxes }: {
+  id: string;
   organizationId: string; value: AutomationDraft; inboxes: Inbox[]
 }) {
   const { t } = useTranslation()
@@ -92,6 +93,7 @@ function ReadOnlyAutomation({ organizationId, value, inboxes }: {
       <p>{t('automations.stop')} <Badge variant="secondary">{t(value.stopProcessing ? 'common.enabled' : 'common.disabled')}</Badge></p>
     </Card>
     <Preview organizationId={organizationId} value={value} valid />
+    <RunHistory organizationId={organizationId} id={id} />
   </div>
 }
 
@@ -126,7 +128,8 @@ function Scope({ inboxes, ids, change, global }: {
 
 function Form({ organizationId, id, initial, inboxes }: { organizationId: string; id?: string; initial: () => AutomationDraft; inboxes: Inbox[] }) {
   const { t } = useTranslation()
-  const { activeOrganization } = useWorkspace()
+  const { activeOrganization, isPlatformAdmin } = useWorkspace()
+  const decision = useQuery({ queryKey: ['decision-available', organizationId], queryFn: () => hasDecisionModel({ data: { organizationId } }) })
   const client = useQueryClient()
   const navigate = useNavigate()
   const { notify } = useToast()
@@ -145,7 +148,12 @@ function Form({ organizationId, id, initial, inboxes }: { organizationId: string
         await client.invalidateQueries({ queryKey: ['automations', organizationId] })
         notify(t('common.savedSuccessfully'), 'success')
         await navigate({ to: '/automations' })
-      } catch { notify(t('common.unexpectedError'), 'error') }
+      } catch (error) {
+        if (error instanceof Error && error.message === 'decision_model_missing') {
+          void decision.refetch()
+          notify(t('automations.ai.missing'), 'error')
+        } else notify(t('common.unexpectedError'), 'error')
+      }
     },
   })
   const fields = useStore(form.store, state => state.values)
@@ -158,7 +166,9 @@ function Form({ organizationId, id, initial, inboxes }: { organizationId: string
   const invalidName = parsed.error?.issues.some(issue => issue.path[0] === 'name')
   const restricted = !canManage(activeOrganization) && !value.inboxIds
   const scopeExists = !value.inboxIds || value.inboxIds.every(id => inboxes.some(i => i.id === id))
-  const valid = parsed.success && scopeExists && !restricted && activeOrganization?.role !== 'viewer'
+  const count = decisionConditions(trigger).length
+  const missing = count > 0 && value.enabled !== false && !decision.data
+  const valid = !missing && count <= 5 && parsed.success && scopeExists && !restricted && activeOrganization?.role !== 'viewer'
   const previous = useRef<Group | null>(null)
   const conditional = value.trigger.match === 'conditions'
   return <form className="workspace-page max-w-5xl mx-auto" noValidate onSubmit={e => { e.preventDefault(); if (valid) void form.handleSubmit() }}>
@@ -181,8 +191,10 @@ function Form({ organizationId, id, initial, inboxes }: { organizationId: string
           }} />{t('automations.incoming')}</label>
           <label className="flex gap-2 items-center"><input type="radio" name="match" checked={conditional} onChange={() => setTrigger({ match: 'conditions', root: previous.current ?? group() })} />{t('automations.conditional')}</label>
         </div>
-        {value.trigger.match === 'conditions' && <Conditions node={value.trigger.root} change={root => setTrigger({ match: 'conditions', root })} />}
-        {parsed.error?.issues.some(i => i.path.join('.') === 'trigger.root') && <p className={errorClass}>{t('automations.tooMany')}</p>}
+        {value.trigger.match === 'conditions' && <Conditions decisionAvailable={decision.data} isPlatformAdmin={isPlatformAdmin} node={value.trigger.root} change={root => setTrigger({ match: 'conditions', root })} />}
+        {count > 0 && <p className="text-xs text-muted-foreground">{t('automations.ai.notice')}</p>}
+        {missing && !decision.isLoading && <p className={errorClass}>{t(decision.isError ? 'common.unexpectedError' : 'automations.ai.missing')}</p>}
+        {count > 5 ? <p className={errorClass}>{t('automations.ai.limit')}</p> : parsed.error?.issues.some(i => i.path.join('.') === 'trigger.root') && <p className={errorClass}>{t('automations.tooMany')}</p>}
       </Card>
       <Card className="px-4 sm:px-6">
         <CardTitle>{t('automations.then')}</CardTitle>
@@ -194,6 +206,7 @@ function Form({ organizationId, id, initial, inboxes }: { organizationId: string
       </Card>
       <Preview organizationId={organizationId} value={value} valid={valid} />
     </fieldset>
+    {id && <RunHistory organizationId={organizationId} id={id} />}
     <div className="sticky bottom-0 z-20 flex justify-end gap-2 border-t bg-background py-3">
       <Button asChild variant="outline"><Link to="/automations">{t('common.cancel')}</Link></Button>
       <Button type="submit" loading={busy} disabled={!valid}>{t('common.save')}</Button>
@@ -231,8 +244,38 @@ function Preview({ organizationId, value, valid }: { organizationId: string; val
       </summary>
       <ul className="space-y-2 pl-6 pt-2 text-xs">
         {!row.conditions.length && <li>{t('automations.incoming')}</li>}
-        {row.conditions.map(c => <li className="flex items-center justify-between gap-2" key={c.path.join('.')}><span className="wrap-anywhere">{describe(c.path)}</span>{result(c.matched)}</li>)}
+        {row.conditions.map(c => <li className="flex items-center justify-between gap-2" key={c.path.join('.')}><span className="min-w-0 wrap-anywhere">{describe(c.path)}</span>
+          {c.notChecked ? <span className="shrink-0 text-muted-foreground">{t('automations.ai.notChecked')}</span>
+            : c.unavailable ? <span className="text-muted-foreground">{t('automations.runs.decisionUnavailable')}</span>
+            : c.probability != null ? <Badge variant={c.matched ? 'success' : 'secondary'}>{t('automations.ai.probability', {
+              probability: c.probability.toLocaleString(locale, { style: 'percent' }),
+            })}</Badge> : result(c.matched)}
+        </li>)}
       </ul>
     </details>)}</div>
+  </Card>
+}
+
+function RunHistory({ organizationId, id }: { organizationId: string; id: string }) {
+  const { t } = useTranslation()
+  const { locale, timezone } = usePreferences()
+  const runs = useInfiniteQuery({
+    queryKey: ['automations', organizationId, 'runs', id],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => listAutomationRuns({ data: { organizationId, id, cursor: pageParam, limit: 10 } }),
+    getNextPageParam: page => page.nextCursor,
+  })
+  const rows = runs.data?.pages.flatMap(page => page.items)
+  return <Card className="px-4 sm:px-6 text-sm">
+    <CardTitle>{t('automations.runs.title')}</CardTitle>
+    {runs.isLoading && <p>{t('common.loading')}</p>}
+    {runs.isError && <p className={errorClass}>{t('common.unexpectedError')}</p>}
+    {rows?.length === 0 && <p className="text-muted-foreground">{t('automations.runs.empty')}</p>}
+    <ul className="divide-y empty:hidden">{rows?.map(run => <li key={run.id} className="flex flex-wrap justify-between gap-2 py-2">
+      <span>{formatDate(run.createdAt, locale, timezone, { dateStyle: 'short', timeStyle: 'short' })}</span>
+      {run.status === 'failed' ? <span className={errorClass}>{t(run.actionResults.some(a => a.error === 'decision_unavailable')
+        ? 'automations.runs.decisionUnavailable' : 'common.failed')}</span> : <span>{t(`automations.runs.${run.status}`)}</span>}
+    </li>)}</ul>
+    {runs.hasNextPage && <Button variant="outline" size="sm" loading={runs.isFetchingNextPage} onClick={() => void runs.fetchNextPage()}>{t('inbox.loadMore')}</Button>}
   </Card>
 }

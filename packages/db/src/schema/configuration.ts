@@ -84,14 +84,14 @@ export const domainDnsRecords = pgTable("domain_dns_records", {
   updatedAt: updatedAt(),
 }, (table) => [unique("domain_dns_record_unique").on(table.domainId, table.type, table.name, table.value)]);
 
-export const aiProviderKind = pgEnum("ai_provider_kind", ["embedding", "reranker"]);
+export const aiProviderKind = pgEnum("ai_provider_kind", ["embedding", "reranker", "decision"]);
 
 export const aiProviderConfigs = pgTable("ai_provider_configs", {
   id: entityId(),
   kind: aiProviderKind("kind").notNull(),
   driver: text("driver").notNull(),
   model: text("model").notNull(),
-  endpoint: text("endpoint").notNull(),
+  endpoint: text("endpoint"),
   dimensions: integer("dimensions"),
   encryptedConfig: jsonb("encrypted_config").$type<{ encrypted: string }>().notNull(),
   enabled: boolean("enabled").default(false).notNull(),

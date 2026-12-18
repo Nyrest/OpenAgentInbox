@@ -224,8 +224,16 @@ export class S3AttachmentStorage implements AttachmentStorage {
     return this.#deleteExpiredObjects(INBOUND_STAGING_PREFIX, cutoff, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.eml$/, startAfter, signal);
   }
 
+  deleteExpiredAutomationStaging(
+    cutoff: Date, ownedKeys: (keys: string[]) => Promise<Set<string>>, startAfter?: string, signal?: AbortSignal,
+  ) {
+    const pattern = /^[^/]+\/[^/]+\/automation-staging\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.eml$/;
+    return this.#deleteExpiredObjects("mail/", cutoff, pattern, startAfter, signal, ownedKeys);
+  }
+
   async #deleteExpiredObjects(
     prefix: string, cutoff: Date, namePattern: RegExp, startAfter?: string, signal?: AbortSignal,
+    ownedKeys?: (keys: string[]) => Promise<Set<string>>,
   ): Promise<{ next?: string; failures: number }> {
     const page = await this.#client.send(new ListObjectsV2Command({
       Bucket: this.#bucket, Prefix: prefix, MaxKeys: 100, StartAfter: startAfter,
@@ -233,9 +241,11 @@ export class S3AttachmentStorage implements AttachmentStorage {
     const expired = (page.Contents ?? []).flatMap(({ Key, LastModified }) =>
       Key?.startsWith(prefix) && namePattern.test(Key.slice(prefix.length))
         && LastModified && LastModified < cutoff ? [{ Key }] : []);
-    const deleted = expired.length
+    const owned = expired.length && ownedKeys ? await ownedKeys(expired.map(item => item.Key)) : undefined;
+    const removable = owned ? expired.filter(item => !owned.has(item.Key)) : expired;
+    const deleted = removable.length
       ? await this.#client.send(new DeleteObjectsCommand({
-        Bucket: this.#bucket, Delete: { Objects: expired, Quiet: true },
+        Bucket: this.#bucket, Delete: { Objects: removable, Quiet: true },
       }), { abortSignal: signal })
       : undefined;
     const next = page.IsTruncated ? page.Contents?.at(-1)?.Key : undefined;

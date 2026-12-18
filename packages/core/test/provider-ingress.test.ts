@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
-import { createDbClient, domains, inboxAliases, inboxes, member, messages, organization, outboxEvents, runMigrations, user } from "@openagentinbox/db";
+import { backgroundJobs, claimBackgroundJob, completeBackgroundJob, failBackgroundJob, inboxAccessRules, createDbClient, domains, inboxAliases, inboxes, member, messages, organization, outboxEvents, runMigrations, user } from "@openagentinbox/db";
 import { NotFoundError, type ActorContext } from "@openagentinbox/shared";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
 import { eq } from "drizzle-orm";
-import { AuthzService, DomainService, InboxService, MessageService, ProviderIngressService, ProviderService } from "../src";
+import { AIProviderSettings } from "../src/ai-search-provider";
+import { type AutomationDraft, MAIL_DECIDE_JOB, pruneWorkflowHistory, AutomationService, AuthzService, DomainService, InboxService, MessageService, ProviderIngressService, ProviderService } from "../src";
 
 const { db, close } = createDbClient({ pglite: new PGlite() });
 const storage = new MemoryStreamingStorage();
@@ -273,3 +274,181 @@ test("alias routing and ingestion both require a verified primary inbox domain",
   await ingress.receive(provider.id, signedRequest(provider.id, recipient, raw));
   expect(await db.select().from(messages).where(eq(messages.inboxId, "alias-target"))).toHaveLength(1);
 });
+
+test("AI delivery stages signed webhooks, checks policy, deduplicates, retries and previews only managed recent mail", async () => {
+  const org = "a";
+  const inboxId = "decide";
+  const address = "box@decide.example";
+  const provider = await providers.create(actor, org, { driver: "cloudflare", name: "AI worker", fields: { webhookSecret: secret } });
+  await db.insert(domains).values({ id: inboxId, name: "decide.example", organizationId: org, status: "verified", receiveProviderId: provider.id });
+  await db.insert(inboxes).values({ id: inboxId, organizationId: org, email: address, domainId: inboxId });
+  const calls: string[] = [];
+  let fail = false;
+  const options = {
+    encryptionKey: "fixture".repeat(8), resolveHostname: async () => [{ address: "8.8.8.8", family: 4 }],
+    request: async (_: string | URL, opts: { body?: string }) => {
+      const { state, questions } = JSON.parse(opts.body!);
+      calls.push(state);
+      if (fail) return new Response(null, { status: 503 });
+      return Response.json({ answers: Object.fromEntries(Object.keys(questions).map(k => [k, { noul: 0.9 }])) });
+    },
+  };
+  const rules = new AutomationService(db, authz, options);
+  const mail = new MessageService(db, authz, storage, options);
+  const webhook = new ProviderIngressService(db, storage, providers, mail);
+  const ai = new AIProviderSettings(db, authz, options);
+  const rule: AutomationDraft = { name: "Receipts", inboxIds: [inboxId], actions: [{ id: "s", type: "star" }],
+    trigger: { match: "conditions", root: { type: "group", combinator: "and", children: [
+      { type: "condition", field: "email", operator: "ai", value: "Receipt?" },
+    ] } } };
+  const raw = (subject: string) => `From: sender@partner.example\r\nTo: ${address}\r\nSubject: ${subject}\r\n\r\nBody`;
+  const deliver = (subject: string) => webhook.receive(provider.id, signedRequest(provider.id, address, raw(subject)));
+  const claim = () => claimBackgroundJob(db, { workerId: "test", jobTypes: [MAIL_DECIDE_JOB], leaseMs: 60000 });
+  const count = () => db.$count(messages, eq(messages.inboxId, inboxId));
+  await expect(rules.create(actor, org, rule)).rejects.toMatchObject({ code: "decision_model_missing", status: 422 });
+  const saved = await rules.create(actor, org, { ...rule, enabled: false });
+  await expect(rules.update(actor, org, saved.id, { enabled: true })).rejects.toMatchObject({ code: "decision_model_missing" });
+  await db.update(user).set({ role: "admin" }).where(eq(user.id, actor.userId!));
+  const config = await ai.saveSelection(actor, { kind: "decision", provider: "systemone", model: "jev-latest", apiKey: "fixture" });
+  expect(config).toMatchObject({ endpoint: null, hasApiKey: true });
+  expect(await rules.hasDecisionModel(actor, org)).toBe(true);
+  await deliver("plain");
+  expect(await count()).toBe(1);
+  expect(await claim()).toBeNull();
+  await rules.update(actor, org, saved.id, { enabled: true });
+  await deliver("star");
+  await deliver("star");
+  expect(await count()).toBe(1);
+  expect(calls).toHaveLength(0);
+  expect(await db.$count(backgroundJobs, eq(backgroundJobs.jobType, MAIL_DECIDE_JOB))).toBe(1);
+  async function finish(job: NonNullable<Awaited<ReturnType<typeof claim>>>) {
+    await mail.processDecision(job);
+    expect(await storage.headObject(String(job.payload.stageKey))).toBeNull();
+    await completeBackgroundJob(db, job.id, job.lockToken!);
+  }
+  const first = (await claim())!;
+  await finish(first);
+  await mail.processDecision(first);
+  await deliver("star");
+  expect(calls).toHaveLength(1);
+  expect(await count()).toBe(2);
+  expect((await db.select().from(messages).where(eq(messages.subject, "star")))[0]?.starred).toBe(true);
+  await rules.update(actor, org, saved.id, { actions: [{ id: "d", type: "drop" }] });
+  await deliver("drop");
+  await finish((await claim())!);
+  expect(await count()).toBe(2);
+  expect((await rules.runs(actor, org, saved.id)).items[0]?.status).toBe("dropped");
+  await db.insert(inboxAccessRules).values({ inboxId, operation: "receive", action: "block", pattern: "sender@partner.example" });
+  await deliver("blocked");
+  await finish((await claim())!);
+  expect(calls).toHaveLength(2);
+  expect(await count()).toBe(2);
+  await db.delete(inboxAccessRules).where(eq(inboxAccessRules.inboxId, inboxId));
+  fail = true;
+  await deliver("failure");
+  const retry = (await claim())!;
+  await expect(mail.processDecision(retry)).rejects.toThrow();
+  expect(await storage.headObject(String(retry.payload.stageKey))).not.toBeNull();
+  await finish({ ...retry, attempts: retry.maxAttempts });
+  expect(await count()).toBe(3);
+  expect((await rules.list(actor, org, inboxId))[0]?.matchedCount).toBe(2);
+  expect((await rules.runs(actor, org, saved.id)).items[0]).toMatchObject({
+    status: "failed", actionResults: [{ type: "decision", error: "decision_unavailable" }],
+  });
+  fail = false;
+  await rules.update(actor, org, saved.id, { enabled: false });
+  for (let i = 0; i < 11; i++) await deliver("preview" + i);
+  calls.length = 0;
+  const read: ActorContext = { credential: "apiKey", organizationId: org, userId: null, scopes: ["messages:read", "automations:read"] };
+  expect((await rules.preview(read, org, { automation: rule }))[0]?.conditions[0]?.notChecked).toBe(true);
+  expect(calls).toHaveLength(0);
+  const preview = await rules.preview(actor, org, { automation: rule });
+  expect(calls).toHaveLength(10);
+  expect(preview.slice(0, 10).every(m => m.conditions[0]?.probability === 0.9 && calls.some(c => c.includes("Subject: " + m.subject + "\n")))).toBe(true);
+  expect(preview.slice(10).every(m => m.conditions[0]?.notChecked)).toBe(true);
+  for (const pattern of ["sender@partner.example", "external@partner.example"]) {
+    calls.length = 0;
+    await db.insert(inboxAccessRules).values({ inboxId, operation: "receive", action: "block", pattern });
+    const blocked = await rules.preview(actor, org, { automation: rule });
+    expect(blocked.every(row => row.conditions[0]?.notChecked)).toBe(true);
+    expect(calls).toHaveLength(0);
+    await db.delete(inboxAccessRules).where(eq(inboxAccessRules.inboxId, inboxId));
+  }
+
+  // Exhaust the worker with an inactive inbox, then replay the identical signed delivery.
+  await rules.update(actor, org, saved.id, { enabled: true, actions: rule.actions });
+  await deliver("recover");
+  await db.update(inboxes).set({ active: false }).where(eq(inboxes.id, inboxId));
+  let oldKey = "";
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const job = (await claim())!;
+    oldKey = String(job.payload.stageKey);
+    expect(job.attempts).toBe(attempt);
+    await expect(mail.processDecision(job)).rejects.toBeInstanceOf(NotFoundError);
+    expect(await failBackgroundJob(db, job.id, job.lockToken!, { safeError: "Unroutable", retryAt: new Date(0) })).toBe(true);
+  }
+  expect(await claim()).toBeNull();
+  expect(await storage.headObject(oldKey)).not.toBeNull();
+  await pruneWorkflowHistory(db, new Date(Date.now() + 35 * 86400000));
+  expect((await db.select().from(backgroundJobs).where(eq(backgroundJobs.jobType, MAIL_DECIDE_JOB)))[0]?.status).toBe("failed");
+  await db.update(inboxes).set({ active: true }).where(eq(inboxes.id, inboxId));
+  await Promise.all([deliver("recover"), deliver("recover")]);
+  const recovered = (await claim())!;
+  expect(recovered.attempts).toBe(1);
+  expect(recovered.payload.stageKey).not.toBe(oldKey);
+  expect(await storage.headObject(String(recovered.payload.stageKey))).not.toBeNull();
+  expect((await db.select().from(backgroundJobs).where(eq(backgroundJobs.idempotencyKey, oldKey)))[0])
+    .toMatchObject({ organizationId: null, jobType: "mail.storage.delete" });
+  await deliver("recover");
+  expect(await claim()).toBeNull();
+  await finish(recovered);
+  await deliver("recover");
+  expect(await claim()).toBeNull();
+  expect(calls).toHaveLength(1);
+  expect(await db.select().from(messages).where(eq(messages.subject, "recover"))).toMatchObject([{ starred: true }]);
+  expect(await db.$count(messages, eq(messages.subject, "recover"))).toBe(1);
+
+  // Routing returns while the last handler has thrown but before the runner records failure.
+  await deliver("last-attempt");
+  await db.update(inboxes).set({ active: false }).where(eq(inboxes.id, inboxId));
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const job = (await claim())!;
+    expect(job.attempts).toBe(attempt);
+    await expect(mail.processDecision(job)).rejects.toBeInstanceOf(NotFoundError);
+    if (attempt === job.maxAttempts) {
+      await db.update(inboxes).set({ active: true }).where(eq(inboxes.id, inboxId));
+      await Promise.all([deliver("last-attempt"), deliver("last-attempt")]);
+      expect(await claim()).toBeNull();
+    }
+    expect(await failBackgroundJob(db, job.id, job.lockToken!, { safeError: "Unroutable", retryAt: new Date(0) })).toBe(true);
+  }
+  const replay = (await claim())!;
+  expect(replay.attempts).toBe(1);
+  await finish(replay);
+  await deliver("last-attempt");
+  expect(await claim()).toBeNull();
+  expect(calls.filter(input => input.includes("Subject: last-attempt"))).toHaveLength(1);
+  expect(await db.$count(messages, eq(messages.subject, "last-attempt"))).toBe(1);
+
+  // Synchronous dedup supersedes a failed job whether the new policy stores, blocks or drops.
+  for (const outcome of ["store", "block", "drop"]) {
+    const subject = "sync-" + outcome;
+    await rules.update(actor, org, saved.id, { enabled: true, trigger: rule.trigger, actions: rule.actions });
+    await deliver(subject);
+    const failed = (await claim())!;
+    expect(await failBackgroundJob(db, failed.id, failed.lockToken!, { safeError: "Failed" })).toBe(true);
+    await rules.update(actor, org, saved.id, outcome === "drop"
+      ? { trigger: { match: "all" }, actions: [{ id: "d", type: "drop" }] } : { enabled: false });
+    if (outcome === "block") {
+      await db.insert(inboxAccessRules).values({ inboxId, operation: "receive", action: "block", pattern: "sender@partner.example" });
+    }
+    await deliver(subject);
+    await deliver(subject);
+    expect(await db.$count(backgroundJobs, eq(backgroundJobs.id, failed.id))).toBe(0);
+    expect(await db.select().from(backgroundJobs).where(eq(backgroundJobs.idempotencyKey, String(failed.payload.stageKey))))
+      .toMatchObject([{ organizationId: null, jobType: "mail.storage.delete" }]);
+    expect(await db.$count(messages, eq(messages.subject, subject))).toBe(outcome === "store" ? 1 : 0);
+    expect(await claim()).toBeNull();
+    await db.delete(inboxAccessRules).where(eq(inboxAccessRules.inboxId, inboxId));
+  }
+}, 30000);

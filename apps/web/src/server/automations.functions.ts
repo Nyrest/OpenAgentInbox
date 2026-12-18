@@ -19,6 +19,11 @@ export const manageableAutomationInboxes = createServerFn().validator(workspace)
   return rows.map(row => row.id)
 })
 
+export const hasDecisionModel = createServerFn().validator(workspace).handler(async ({ data }) => {
+  const { actor, automations } = await requireWebSession()
+  return automations.hasDecisionModel(actor, data.organizationId)
+})
+
 export const listAutomations = createServerFn().validator(workspace.extend({ inboxId: mailIdSchema.optional() }))
   .handler(async ({ data }) => {
     const { actor, automations } = await requireWebSession()

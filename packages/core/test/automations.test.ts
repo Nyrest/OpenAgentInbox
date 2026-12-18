@@ -74,7 +74,7 @@ beforeAll(async () => {
     ('gone','b','Gone','label','{}','{"labelId":"missing"}'),
     ('multiline','b','Old reply','reply','{}','{"subject":"one\\r\\ntwo\\tthree\\u007fend","text":"reply"}'),
     ('envelope','a','Envelope','filter','{"recipient":"box@a.example.com","subjectContains":"envelope"}','{"read":true}')`));
-  await apply(8);
+  for (let i = 8; i < migrations.length; i++) await apply(i);
 }, 30_000);
 afterAll(() => connection.close());
 

@@ -6,6 +6,7 @@ import { BookOpen, Database, RefreshCw, Shield, SlidersHorizontal, Sparkles, Use
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
+import { DecisionModelSettings } from '@/components/decision-model-settings'
 import { AIModelSettings } from '@/components/ai-model-settings'
 import { StatusPulse, TintedIcon } from '@/components/brand-icons'
 import { PageHeader } from '@/components/page-header'
@@ -175,6 +176,7 @@ function SearchSettings() {
   const hydrated = useHydrated()
   const indexStatusQuery = useQuery(indexStatusOptions)
   const embeddingCfg = aiProvidersQuery.data?.find((p) => p.kind === 'embedding')
+  const decisionCfg = aiProvidersQuery.data?.find(p => p.kind === 'decision')
   const rerankerCfg = aiProvidersQuery.data?.find((p) => p.kind === 'reranker')
   const indexPct =
     indexStatusQuery.data && indexStatusQuery.data.total > 0
@@ -251,6 +253,7 @@ function SearchSettings() {
 
       <AIModelSettings key={embeddingCfg ? `${embeddingCfg.id}:${embeddingCfg.updatedAt}` : 'embedding'} kind="embedding" config={embeddingCfg} />
       <AIModelSettings key={rerankerCfg ? `${rerankerCfg.id}:${rerankerCfg.updatedAt}` : 'reranker'} kind="reranker" config={rerankerCfg} />
+      <DecisionModelSettings key={decisionCfg ? `${decisionCfg.id}:${decisionCfg.updatedAt}` : 'decision'} config={decisionCfg} />
     </>
   )
 }

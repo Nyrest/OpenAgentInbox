@@ -2,7 +2,7 @@ import {
   automationRuns, automations, backgroundJobs, inboxes, labels, messageLabels, messages, outboxEvents, type ActionResult, type Db,
 } from "@openagentinbox/db";
 import { and, eq, sql } from "drizzle-orm";
-import { evaluate, type MessageFacts } from "./automation-engine";
+import { explain, type Decisions, type MessageFacts } from "./automation-engine";
 import { automationSchema } from "./automation-input";
 import type { MailTransaction } from "./mail-storage";
 
@@ -29,7 +29,7 @@ export async function parseStoredAutomation(db: Pick<Db, "update">, { migrated: 
 
 type RuleView = NonNullable<Awaited<ReturnType<typeof parseStoredAutomation>>>;
 
-export async function enabledAutomations(tx: MailTransaction, inbox: Inbox, migratedOnly = false) {
+export async function enabledAutomations(tx: Pick<Db, "select" | "update">, inbox: Inbox, migratedOnly = false) {
   const rows = await tx.select().from(automations).where(and(eq(automations.organizationId, inbox.organizationId),
     eq(automations.enabled, true), sql`(${automations.inboxIds} is null or ${inbox.id} = any(${automations.inboxIds}))`,
     migratedOnly ? and(eq(automations.migrated, true), eq(automations.revision, 1)) : undefined,
@@ -42,11 +42,17 @@ export async function enabledAutomations(tx: MailTransaction, inbox: Inbox, migr
   return rules;
 }
 
-export function automationPlan(rules: RuleView[], facts: MessageFacts) {
-  const plan: RuleView[] = [];
+type PlannedRule = RuleView & { unavailable?: boolean };
+export function automationPlan(rules: RuleView[], facts: MessageFacts, decisions?: Decisions): PlannedRule[] {
+  const plan: PlannedRule[] = [];
   for (const rule of rules) {
-    if (!evaluate(rule.trigger, facts)) continue;
-    if (rule.actions[0]?.type === "drop") return [rule];
+    const result = explain(rule.trigger, facts, decisions);
+    if (result.conditions.some(c => c.unavailable)) {
+      plan.push({ ...rule, unavailable: true });
+      continue;
+    }
+    if (!result.matched) continue;
+    if (rule.actions[0]?.type === "drop") return [rule, ...plan.filter(item => item.unavailable)];
     plan.push(rule);
     if (rule.stopProcessing) break;
   }
@@ -64,9 +70,16 @@ async function assignLabels(tx: MailTransaction, inboxId: string, messageId: str
   }
 }
 
-export async function applyAutomation(tx: MailTransaction, inbox: Inbox, messageId: string | null, rule: RuleView, legacy = false) {
+export async function applyAutomation(tx: MailTransaction, inbox: Inbox, messageId: string | null, rule: PlannedRule, legacy = false) {
   const { actions } = rule;
   const { organizationId, id: inboxId } = inbox;
+  if (rule.unavailable) {
+    await tx.insert(automationRuns).values({
+      organizationId, automationId: rule.id, inboxId, messageId, revision: rule.revision,
+      status: "failed", actionResults: [{ type: "decision", error: "decision_unavailable" }],
+    }).onConflictDoNothing();
+    return;
+  }
   const actionResults: ActionResult[] = actions.map(({ id, type }) => ({
     actionId: id, type, status: type === "forward" || type === "autoReply" ? "queued" : "done",
   }));

@@ -11,7 +11,7 @@ export function createServices({ db, storage, authz, encryptionKey }: {
   return {
     attachments: new AttachmentService(db, authz, storage),
     config: new ConfigService(db, authz, { encryptionKey }),
-    messages: new MessageService(db, authz, storage),
+    messages: new MessageService(db, authz, storage, { encryptionKey }),
     metrics: new MetricsService(db, authz),
     providers: new ProviderService(db, authz, { encryptionKey }),
     search: new SearchService(db, authz, { encryptionKey }),

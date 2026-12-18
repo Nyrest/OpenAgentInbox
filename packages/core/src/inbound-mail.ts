@@ -10,13 +10,15 @@ import { ATTACHMENT_EXTRACT_JOB, STORAGE_DELETE_JOB } from "./attachment-service
 import { domainOf, inboundTargets, subaddressOf } from "./inbound-routing";
 import { isInboxAddressAllowed } from "./inbox-service";
 import { mailAddressSchema } from "./mail-input";
-import { discardUnreferenced, inlineAttachmentPath, storagePath, type MailContext, type MailTransaction } from "./mail-storage";
+import { discardUnreferenced, inlineAttachmentPath, MAIL_DECIDE_JOB, readStoredObject, storagePath, type MailContext, type MailTransaction } from "./mail-storage";
 import { AutomationBudgetError, mailFingerprint, NoSendingProviderError, queueOutbound, saveThread } from "./outbound-mail";
 
-import { buildMessageFacts, storedMessageFacts } from "./automation-engine";
+import { AIProviderSettings, type SearchServiceOptions } from "./ai-search-provider";
+import { decisionConditions } from "./automation-input";
+import { buildMessageFacts, decisionInput, storedMessageFacts, type Decisions } from "./automation-engine";
 import { applyAutomation, automationPlan, enabledAutomations, parseStoredAutomation, MAIL_AUTOMATION_JOB } from "./automation-execution";
 
-export { MAIL_AUTOMATION_JOB };
+export { MAIL_AUTOMATION_JOB, MAIL_DECIDE_JOB };
 
 export type InboundMail = {
   organizationId: string;
@@ -28,6 +30,7 @@ export type InboundMail = {
   raw: MimeSource;
   envelopeSender?: string;
   originalRaw?: boolean;
+  decisions?: Decisions;
 };
 
 type MailJob = typeof backgroundJobs.$inferSelect;
@@ -92,12 +95,114 @@ async function findThread(tx: MailTransaction, inboxId: string, parsed: ParsedMe
   return matches.length === 1 ? matches[0]?.id : undefined;
 }
 
-export async function ingestInbound(context: MailContext, mail: InboundMail) {
+async function cleanupStage({ db, storage }: MailContext, organizationId: string, key: string) {
+  try { await storage.delete(key); }
+  catch {
+    await db.insert(backgroundJobs).values({
+      jobType: STORAGE_DELETE_JOB, idempotencyKey: key, payload: { key, organizationId }, maxAttempts: 24,
+    }).onConflictDoNothing();
+  }
+}
+
+function decisionOwner({ organizationId, inboxId }: InboundMail, scopedKey: string) {
+  const idempotencyKey = `decide:${inboxId}:${scopedKey}`;
+  const scope = and(eq(backgroundJobs.organizationId, organizationId), eq(backgroundJobs.jobType, MAIL_DECIDE_JOB),
+    eq(backgroundJobs.idempotencyKey, idempotencyKey));
+  return { idempotencyKey, scope };
+}
+
+async function retireDecision(tx: MailTransaction, mail: InboundMail, scopedKey: string) {
+  const { organizationId, inboxId } = mail;
+  const [retired] = await tx.delete(backgroundJobs).where(and(decisionOwner(mail, scopedKey).scope,
+    inArray(backgroundJobs.status, ["failed", "pending", "running"]),
+  )).returning({ payload: backgroundJobs.payload });
+  const key = retired?.payload.stageKey;
+  if (typeof key === "string" && key.startsWith(storagePath(organizationId, inboxId, "automation-staging/"))) {
+    await tx.insert(backgroundJobs).values({
+      jobType: STORAGE_DELETE_JOB, idempotencyKey: key, payload: { key, organizationId }, maxAttempts: 24,
+    }).onConflictDoNothing();
+  }
+}
+
+async function deferInbound(context: MailContext, mail: InboundMail, scopedKey: string) {
+  const { raw, decisions: _, ...input } = mail;
+  const { organizationId, inboxId } = input;
+  const stageKey = storagePath(organizationId, inboxId, `automation-staging/${crypto.randomUUID()}.eml`);
+  await context.storage.upload(stageKey, limitMimeSource(raw), { contentType: "message/rfc822" });
+  const { idempotencyKey, scope: ownerScope } = decisionOwner(mail, scopedKey);
+  try {
+    const queued = await context.db.transaction(async tx => {
+      // Serialize with routing changes, workspace deletion and final ingestion after the upload.
+      await tx.select({ id: organization.id }).from(organization).where(eq(organization.id, organizationId)).for("share");
+      await getInboundInbox(tx, mail, true);
+      const [duplicate] = await tx.select({ id: inboundDedup.messageId }).from(inboundDedup).where(and(
+        eq(inboundDedup.inboxId, inboxId), eq(inboundDedup.providerMessageKey, scopedKey)));
+      if (duplicate) return false;
+
+      // Keep the current lease. Failure and lease recovery both use the persisted retry
+      // budget, so a replay on the last attempt gets a retry only if this worker fails.
+      const [owner] = await tx.select().from(backgroundJobs).where(ownerScope).for("update");
+      if (owner && owner.status !== "failed") {
+        if (owner.status === "running" && owner.attempts === owner.maxAttempts) {
+          await tx.update(backgroundJobs).set({ attempts: 0, updatedAt: new Date() }).where(eq(backgroundJobs.id, owner.id));
+        }
+        return false;
+      }
+      if (owner) await retireDecision(tx, mail, scopedKey);
+      const [created] = await tx.insert(backgroundJobs).values({
+        organizationId, jobType: MAIL_DECIDE_JOB, idempotencyKey, payload: { input, stageKey },
+      }).onConflictDoNothing().returning({ id: backgroundJobs.id });
+      return !!created;
+    });
+    if (queued) return { status: "deferred" as const, messageId: null };
+  } catch (error) {
+    // An interrupted insert may have committed. Never delete a winning job's input.
+    const [owner] = await context.db.select({ payload: backgroundJobs.payload }).from(backgroundJobs).where(ownerScope);
+    if (owner?.payload.stageKey !== stageKey) await cleanupStage(context, organizationId, stageKey);
+    throw error;
+  }
+  await cleanupStage(context, organizationId, stageKey);
+  return { status: "deferred" as const, messageId: null };
+}
+
+type DecisionWork = { job: MailJob; options: SearchServiceOptions; signal?: AbortSignal };
+
+export async function processDecisionJob(context: MailContext, job: MailJob, options: SearchServiceOptions, signal?: AbortSignal) {
+  const { stageKey, input } = job.payload as { stageKey: string; input: Omit<InboundMail, "raw" | "decisions"> };
+  if (job.jobType !== MAIL_DECIDE_JOB || !job.organizationId || input?.organizationId !== job.organizationId ||
+    typeof stageKey !== "string" || !stageKey.startsWith(storagePath(job.organizationId, input.inboxId, "automation-staging/"))) {
+    throw new ValidationError("Invalid decision job");
+  }
+  // The lazy reader keeps duplicate retries independent of an already deleted stage.
+  try {
+    await ingestInbound(context, { ...input, raw: readStoredObject(context.storage, stageKey) }, { job, options, signal });
+  } catch (error) {
+    if (error instanceof NotFoundError && job.attempts >= job.maxAttempts) {
+      console.warn(JSON.stringify({ event: "inbound_decision_unroutable_or_missing", jobId: job.id, organizationId: job.organizationId }));
+    }
+    throw error;
+  }
+  await cleanupStage(context, job.organizationId, stageKey);
+}
+
+export async function ingestInbound(context: MailContext, mail: InboundMail, work?: DecisionWork) {
   if (!mail.providerMessageKey || mail.providerMessageKey.length > 1024) throw new ValidationError("Invalid provider message key");
   const { db, storage } = context;
   const inbox = await getInboundInbox(db, mail);
   const prefix = `${mail.providerConnectionId.length}:${mail.providerConnectionId}:`;
   const scopedKey = prefix + mail.providerMessageKey;
+  const recipient = mail.route?.recipient;
+  const subaddress = recipient ? subaddressOf(recipient) : null;
+  const base = subaddress ? recipient?.replace(/\+[^@]+@/, "@") : recipient;
+  // Legacy rows retain the inbox and tag, but no envelope address for aliases or catch-all routes.
+  const legacyScope = (reader: Pick<MailTransaction, "select">, email: string) =>
+    mail.legacyProviderMessageKey && base?.toLowerCase() === email.toLowerCase() ? and(
+      eq(inboundDedup.inboxId, inbox.id), eq(inboundDedup.providerMessageKey, prefix + mail.legacyProviderMessageKey),
+      exists(reader.select({ id: messages.id }).from(messages).where(and(
+        eq(messages.inboxId, inbox.id), eq(messages.id, inboundDedup.messageId),
+        subaddress === null ? isNull(messages.subaddress) : eq(messages.subaddress, subaddress),
+      ))),
+    ) : undefined;
   const dedupScope = and(eq(inboundDedup.inboxId, inbox.id), eq(inboundDedup.providerMessageKey, scopedKey));
   const [existing] = await db.select({ messageId: inboundDedup.messageId }).from(inboundDedup).where(dedupScope);
   if (existing) {
@@ -106,6 +211,9 @@ export async function ingestInbound(context: MailContext, mail: InboundMail) {
     return { status: "duplicate" as const, messageId: existing.messageId };
   }
 
+  if (!work && mail.decisions === undefined && (await enabledAutomations(db, inbox)).some(rule => decisionConditions(rule.trigger).length)) {
+    return deferInbound(context, mail, scopedKey);
+  }
   const id = crypto.randomUUID();
   const rawStorageKey = storagePath(inbox.organizationId, inbox.id, `raw/${id}.eml`);
   const staged = [rawStorageKey];
@@ -128,6 +236,28 @@ export async function ingestInbound(context: MailContext, mail: InboundMail) {
     const sender = parsed.from[0];
     const senderAddress = sender?.address ?? "";
     const recipients = [parsed.to, parsed.cc, parsed.bcc];
+    const senders = [senderAddress, ...(mail.envelopeSender ? [mail.envelopeSender] : [])];
+    const blocked = async (reader: Pick<MailTransaction, "select">) => {
+      const rules = await reader.select().from(inboxAccessRules).where(eq(inboxAccessRules.inboxId, inbox.id));
+      return senders.some(address => !isInboxAddressAllowed(rules, "receive", address));
+    };
+    const factsFor = (target: typeof inbox) => buildMessageFacts({ ...parsed, attachments: parts, size: raw.sizeBytes }, mail.route, target);
+    let decisions = mail.decisions;
+    const legacy = work && legacyScope(db, inbox.email);
+    const alreadyDelivered = legacy && (await db.select({ id: inboundDedup.messageId }).from(inboundDedup).where(legacy)).length;
+    if (work && !alreadyDelivered && !await blocked(db)) {
+      const leaves = (await enabledAutomations(db, inbox)).flatMap(rule => decisionConditions(rule.trigger));
+      if (leaves.length) {
+        const request = decisionInput(factsFor(inbox), leaves);
+        try {
+          decisions = await new AIProviderSettings(db, context.authz, work.options).decide(request, work.signal);
+        } catch (error) {
+          if (work.job.attempts < work.job.maxAttempts) throw error;
+          decisions = new Map(request.questions.map(q => [q.key, "error" as const]));
+        }
+      }
+    }
+    work?.signal?.throwIfAborted();
     const result = await db.transaction(async (tx) => {
       const [workspace] = await tx.select({ id: organization.id }).from(organization)
         .where(eq(organization.id, mail.organizationId)).for("share");
@@ -135,37 +265,29 @@ export async function ingestInbound(context: MailContext, mail: InboundMail) {
       const current = await getInboundInbox(tx, mail, true);
       const [duplicate] = await tx.select({ messageId: inboundDedup.messageId }).from(inboundDedup).where(dedupScope);
       if (duplicate) return { status: "duplicate" as const, messageId: duplicate.messageId };
-      const recipient = mail.route?.recipient;
-      const subaddress = recipient ? subaddressOf(recipient) : null;
-      const base = subaddress ? recipient?.replace(/\+[^@]+@/, "@") : recipient;
-      // Legacy rows retain the inbox and tag, but no envelope address for aliases or catch-all routes.
-      if (mail.legacyProviderMessageKey && base?.toLowerCase() === current.email.toLowerCase()) {
-        const [legacy] = await tx.update(inboundDedup).set({ providerMessageKey: scopedKey }).where(and(
-          eq(inboundDedup.inboxId, inbox.id), eq(inboundDedup.providerMessageKey, prefix + mail.legacyProviderMessageKey),
-          exists(tx.select({ id: messages.id }).from(messages).where(and(
-            eq(messages.inboxId, current.id), eq(messages.id, inboundDedup.messageId),
-            subaddress === null ? isNull(messages.subaddress) : eq(messages.subaddress, subaddress),
-          ))),
-        )).returning({ messageId: inboundDedup.messageId });
+      // Every successful path below commits a dedup record. Retire stale owners
+      // atomically, including a worker still resolving its final attempt.
+      if (!work) await retireDecision(tx, mail, scopedKey);
+      const previous = legacyScope(tx, current.email);
+      if (previous) {
+        const [legacy] = await tx.update(inboundDedup).set({ providerMessageKey: scopedKey })
+          .where(previous).returning({ messageId: inboundDedup.messageId });
         if (legacy) return { status: "duplicate" as const, messageId: legacy.messageId };
       }
-      const rules = await tx.select().from(inboxAccessRules).where(eq(inboxAccessRules.inboxId, inbox.id));
-      const checkedSenders = [senderAddress, ...(mail.envelopeSender ? [mail.envelopeSender] : [])];
-      if (checkedSenders.some((address) => !isInboxAddressAllowed(rules, "receive", address))) {
+      if (await blocked(tx)) {
         await tx.insert(inboundDedup).values({ inboxId: inbox.id, providerMessageKey: scopedKey });
         return { status: "blocked" as const, messageId: null };
       }
       const enabled = await enabledAutomations(tx, current);
-      const plan = enabled.length ? automationPlan(enabled,
-        buildMessageFacts({ ...parsed, attachments: parts, size: raw.sizeBytes }, mail.route, current)) : [];
-      if (plan[0]?.actions[0]?.type === "drop") {
+      const plan = enabled.length ? automationPlan(enabled, factsFor(current), decisions) : [];
+      if (plan[0] && !plan[0].unavailable && plan[0].actions[0]?.type === "drop") {
         await tx.insert(inboundDedup).values({ inboxId: current.id, providerMessageKey: scopedKey });
         // Platform jobs survive organization deletion and retry if the immediate cleanup fails.
         await tx.insert(backgroundJobs).values(staged.map(key => ({
           jobType: STORAGE_DELETE_JOB, idempotencyKey: key, payload: { key, organizationId: current.organizationId },
           maxAttempts: 24,
         })));
-        await applyAutomation(tx, current, null, plan[0]);
+        for (const match of plan) await applyAutomation(tx, current, null, match);
         return { status: "dropped" as const, messageId: null };
       }
       const date = parsed.date ?? new Date();
@@ -174,7 +296,7 @@ export async function ingestInbound(context: MailContext, mail: InboundMail) {
       await tx.insert(messages).values({
         id, organizationId: current.organizationId, inboxId: current.id, threadId, rawStorageKey,
         inboundProviderConnectionId: mail.providerConnectionId, rawIsOriginal: mail.originalRaw ?? true,
-        subaddress, envelopeRecipient: recipient ?? current.email, rawSize: raw.sizeBytes,
+        subaddress, envelopeRecipient: recipient ?? current.email, envelopeSender: mail.envelopeSender, rawSize: raw.sizeBytes,
         messageId: parsed.messageId, inReplyTo: parsed.inReplyTo, references: parsed.references, headersJson: parsed.headers,
         fromAddress: senderAddress, fromName: sender?.name, replyTo: parsed.replyTo, subject: parsed.subject,
         textBody: parsed.text, htmlBody: parsed.html,

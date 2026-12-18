@@ -18,7 +18,7 @@ const descriptions = {
   200: "Success", 201: "Created", 202: "Queued", 204: "No content",
   400: "Invalid request", 401: "Authentication required", 403: "Permission denied",
   404: "Resource unavailable", 409: "Request conflict", 413: "Payload too large",
-  415: "Unsupported media type", 429: "Too many requests", 500: "Internal server error",
+  415: "Unsupported media type", 422: "An enabled decision model is required (decision_model_missing)", 429: "Too many requests", 500: "Internal server error",
 } as const;
 type Success = 200 | 201 | 202 | 204;
 type Method = "get" | "post" | "patch" | "put" | "delete";
@@ -217,6 +217,7 @@ export function defineRoute<
   response?: z.ZodType;
   binary?: "upload" | "download";
   idempotency?: Idempotency;
+  requiresDecisionModel?: boolean;
   guard?: Guard;
   handle(context: Context<Path, Query, Body>): Promise<unknown> | unknown;
 }): Route {
@@ -255,13 +256,18 @@ export function defineRoute<
       params: Object.keys(pathParameters).length ? paramsSchema : undefined,
       query: config.query, body, headers: headerSchema,
     },
-    responses: { ...commonErrors, [success]: {
-      description: descriptions[success],
-      ...(config.idempotency === "memo" ? {
-        headers: { "Idempotency-Replayed": { description: "Present on a successful replay", schema: { type: "boolean" } } },
-      } : {}),
-      ...response,
-    } },
+    responses: { ...commonErrors,
+      ...(config.requiresDecisionModel ? { 422: {
+        description: descriptions[422], content: { "application/json": { schema: errorSchema } },
+      } } : {}),
+      [success]: {
+        description: descriptions[success],
+        ...(config.idempotency === "memo" ? {
+          headers: { "Idempotency-Replayed": { description: "Present on a successful replay", schema: { type: "boolean" } } },
+        } : {}),
+        ...response,
+      },
+    },
   };
   return {
     path: config.path, method: config.method, definition,

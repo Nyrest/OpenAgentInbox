@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import {
-  aiProviderConfigs, createDbClient, deliveryEvents, domains, drafts, encryptSecret, inboxAliases, inboxes,
+  aiProviderConfigs, backgroundJobs, createDbClient, deliveryEvents, domains, drafts, encryptSecret, inboxAliases, inboxes,
   inboxFilters, inboxMembers, member, organization, platformSettings, providerConnections, runMigrations, scheduledMessages, setupState, user,
 } from "@openagentinbox/db";
 import {
@@ -279,8 +279,14 @@ describe("OrganizationService and UserPreferenceService", () => {
     await db.insert(deliveryEvents).values({
       providerConnectionId: provider!.id, providerEventId: "unmatched", status: "delivered", occurredAt: new Date(),
     });
+    const stageKey = `mail/${organizationId}/${inbox!.id}/automation-staging/${crypto.randomUUID()}.eml`;
+    await db.insert(backgroundJobs).values({
+      jobType: "mail.decide", organizationId, payload: { stageKey, input: { inboxId: inbox!.id } },
+    });
     await expect(organizations.remove(outsider, organizationId)).rejects.toBeInstanceOf(ForbiddenError);
     await organizations.remove(admin, organizationId);
+    expect(await db.select().from(backgroundJobs).where(eq(backgroundJobs.idempotencyKey, stageKey)))
+      .toMatchObject([{ jobType: "storage.delete", organizationId: null, payload: { key: stageKey } }]);
     expect(await db.select().from(deliveryEvents).where(eq(deliveryEvents.providerConnectionId, provider!.id))).toEqual([]);
     expect(await db.select().from(providerConnections).where(eq(providerConnections.organizationId, organizationId))).toEqual([]);
     expect(await db.select().from(inboxAliases).where(eq(inboxAliases.organizationId, organizationId))).toEqual([]);

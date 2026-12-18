@@ -1,10 +1,10 @@
 import { ValidationError } from "@openagentinbox/shared";
 
 export const aiProviderPresetIds = [
-  "openai", "google-ai-studio", "cloudflare-workers-ai", "openrouter", "vercel-ai-gateway", "cohere", "jina", "custom",
+  "openai", "google-ai-studio", "cloudflare-workers-ai", "openrouter", "vercel-ai-gateway", "cohere", "jina", "custom", "systemone", "gemini",
 ] as const;
 export type AIProviderId = typeof aiProviderPresetIds[number];
-export type AIProviderKind = "embedding" | "reranker";
+export type AIProviderKind = "embedding" | "reranker" | "decision";
 export type AICustomDriver = "openai-compatible" | "cohere" | "jina";
 
 type Preset = {
@@ -16,9 +16,17 @@ type Preset = {
 };
 
 export const AI_PROVIDER_PRESETS: Record<AIProviderId, Preset> = {
+  systemone: {
+    name: "SystemOne", baseUrl: "https://api.typesafe.ai", discoveryAuth: "optional", requiresApiKey: true,
+    kinds: { decision: { model: "jev-latest" } },
+  },
+  gemini: {
+    name: "Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta", discoveryAuth: "optional", requiresApiKey: true,
+    kinds: { decision: { model: "gemini-decision-2" } },
+  },
   openai: {
     name: "OpenAI", baseUrl: "https://api.openai.com/v1", discoveryAuth: "required", requiresApiKey: true,
-    kinds: { embedding: { model: "text-embedding-3-small", dimensions: 1536 } },
+    kinds: { embedding: { model: "text-embedding-3-small", dimensions: 1536 }, decision: { model: "gpt-6-luna" } },
   },
   "google-ai-studio": {
     name: "Google AI Studio", baseUrl: "https://generativelanguage.googleapis.com/v1beta", discoveryAuth: "required", requiresApiKey: true,
@@ -86,6 +94,11 @@ export function resolveAIProviderEndpoint(
 ): string {
   const preset = AI_PROVIDER_PRESETS[provider];
   if (!preset.kinds[kind]) throw new ValidationError("The AI provider does not support this feature");
+  if (kind === "decision") {
+    const url = parseBaseUrl(baseUrl || preset.baseUrl!);
+    if (url.protocol !== "https:") throw new ValidationError("Decision models require HTTPS");
+    return url.href.replace(/\/+$/, "");
+  }
   const suffix = kind === "embedding" ? "/embeddings" : "/rerank";
   if (provider === "cloudflare-workers-ai") {
     return `${cloudflareAccountUrl(baseUrl)}${kind === "embedding" ? "/v1/embeddings" : "/run"}`;

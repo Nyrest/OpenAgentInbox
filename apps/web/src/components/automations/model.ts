@@ -1,4 +1,4 @@
-import { automationFields, automationOperators, type AutomationAction, type AutomationDraft, type Condition, type Group } from '@openagentinbox/core/automation-input'
+import { automationFields, automationOperators, isAIEligible, type AutomationAction, type AutomationDraft, type Condition, type Group } from '@openagentinbox/core/automation-input'
 import type { createI18n } from '@openagentinbox/i18n'
 
 type Translator = ReturnType<typeof createI18n>['t']
@@ -41,21 +41,31 @@ export function draft(t: Translator, inboxId?: string, template?: Template): Aut
   return { ...draft, trigger: { match: 'conditions', root } }
 }
 
+export function operatorOptions(field: Condition['field'], available: boolean) {
+  const operators: readonly Condition['operator'][] = automationOperators[automationFields[field]]
+  return operators.filter(op => op !== 'ai' || isAIEligible(field)).map(operator => ({ operator, disabled: operator === 'ai' && !available }))
+}
+
 export function changeField(c: Condition, field: Condition['field'], operator = c.operator): Condition {
   const kind = automationFields[field]
   const options: readonly Condition['operator'][] = automationOperators[kind]
-  const compatible = options.includes(operator)
+  const compatible = options.includes(operator) && (operator !== 'ai' || isAIEligible(field))
   if (!compatible) operator = options[0]!
   const next: Condition = { type: 'condition', field, operator }
   if (field === 'header') next.header = c.header ?? ''
   if (kind === 'boolean' || operator === 'isEmpty' || operator === 'isNotEmpty') return next
-  if (compatible && typeof c.value === (kind === 'number' ? 'number' : 'string') &&
+  if (compatible && (operator === 'ai') === (c.operator === 'ai') && typeof c.value === (kind === 'number' ? 'number' : 'string') &&
     (kind !== 'number' || field === c.field)) next.value = c.value
   return next
 }
 
-export function conditionLabel(c: Condition, t: Translator, locale: string) {
+export function conditionLabel(c: Condition, t: Translator, locale: string): string {
   const field = c.field === 'header' ? t('automations.summary.header', { name: c.header ?? '' }) : t(`automations.fields.${c.field}`)
+  if (c.operator === 'ai') {
+    const chars = Array.from(String(c.value ?? '').trim())
+    const prompt = chars.length > 40 ? chars.slice(0, 40).join('') + '…' : chars.join('')
+    return c.field === 'email' ? t('automations.ai.summary', { prompt }) : t('automations.ai.fieldSummary', { field, prompt })
+  }
   const operator = t(`automations.operators.${c.operator}`)
   if (c.value === undefined) return t('automations.summary.simple', { field, operator })
   let value = String(c.value)

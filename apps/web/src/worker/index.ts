@@ -1,6 +1,6 @@
 import { hostname } from "node:os";
 import {
-  ATTACHMENT_EXTRACT_JOB, AuthzService, DomainService, DomainSetupService, MAIL_AUTOMATION_JOB, MAIL_SEND_JOB,
+  ATTACHMENT_EXTRACT_JOB, AuthzService, DomainService, DomainSetupService, MAIL_AUTOMATION_JOB, MAIL_DECIDE_JOB, MAIL_SEND_JOB,
   SEARCH_BACKFILL_JOB, SEARCH_INDEX_JOB, STORAGE_DELETE_JOB, WEBHOOK_DELIVERY_JOB, WebhookDeliveryService,
 } from "@openagentinbox/core";
 import { workerHeartbeats, type Db } from "@openagentinbox/db";
@@ -80,6 +80,7 @@ export async function runWorker({
           return createOutboundProvider(settings.driver, settings.fields, { fetch: outboundFetch });
         }, signal),
       }],
+      [1, { [MAIL_DECIDE_JOB]: (job, signal) => messages.processDecision(job, signal) }],
       [1, { [MAIL_AUTOMATION_JOB]: (job) => messages.processAutomation(job) }],
       [1, {
         [DOMAINS_RECHECK_JOB]: async () => {

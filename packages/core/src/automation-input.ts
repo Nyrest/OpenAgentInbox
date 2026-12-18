@@ -8,7 +8,7 @@ const isStorable = (value: string) => !/[\0\uD800-\uDFFF]/u.test(value);
 const storedText = z.string().refine(isStorable);
 
 export const automationFields = {
-  from: "address", to: "addressList", cc: "addressList", anyRecipient: "addressList", deliveredTo: "address",
+  email: "message", from: "address", to: "addressList", cc: "addressList", anyRecipient: "addressList", deliveredTo: "address",
   plusTag: "text", replyTo: "addressList", subject: "text", body: "text", header: "text",
   hasAttachments: "boolean", attachmentName: "textList", attachmentType: "textList",
   attachmentCount: "number", size: "number",
@@ -17,23 +17,36 @@ const common = ["equals", "notEquals", "contains", "notContains", "matchesRegex"
 const text = [...common, "startsWith", "endsWith", "notMatchesRegex"] as const;
 const domain = ["domainIs", "domainIsNot"] as const;
 export const automationOperators = {
-  text, address: [...common, ...domain], addressList: [...text, ...domain], textList: [...text, ...domain],
+  message: ["ai"], text: [...text, "ai"], address: [...common, ...domain, "ai"],
+  addressList: [...text, ...domain, "ai"], textList: [...text, ...domain, "ai"],
   number: ["eq", "neq", "gt", "gte", "lt", "lte"], boolean: ["isTrue", "isFalse"],
 } as const;
 type Field = keyof typeof automationFields;
+export const aiEligibleFields = ["email", "from", "to", "cc", "replyTo", "deliveredTo", "subject", "body", "header", "attachmentName"] as const;
+export function isAIEligible(field: Field) {
+  return (aiEligibleFields as readonly Field[]).includes(field);
+}
 type Operator = typeof automationOperators[keyof typeof automationOperators][number];
 
 export const automationConditionSchema = z.strictObject({
   type: z.literal("condition"),
   field: z.enum(Object.keys(automationFields) as Field[]),
   operator: z.enum([...new Set<Operator>(Object.values(automationOperators).flat())]),
-  value: z.union([storedText.max(1000), z.number(), z.boolean()]).optional(),
+  value: z.union([storedText, z.number(), z.boolean()]).optional(),
   header: z.string().regex(/^[!-9;-~]{1,998}$/).optional(),
-}).superRefine(({ field, operator, value, header }, ctx) => {
+}).superRefine((condition, ctx) => {
+  const { field, operator, value, header } = condition;
   const kind = automationFields[field];
   const issue = (key: string) => ctx.addIssue({ code: "custom", path: [key], message: "Invalid " + key });
   if (!(automationOperators[kind] as readonly string[]).includes(operator)) issue("operator");
   if ((field === "header") !== !!header) issue("header");
+  if (operator === "ai") {
+    if (!isAIEligible(field)) issue("operator");
+    if (typeof value !== "string" || !value.trim() || value.trim().length > 2000) issue("value");
+    else condition.value = value.trim();
+    return;
+  }
+  if (typeof value === "string" && value.length > 1000) issue("value");
   if (kind === "boolean" || operator === "isEmpty" || operator === "isNotEmpty") {
     if (value !== undefined) issue("value");
   } else if (kind === "number") {
@@ -55,9 +68,15 @@ function group(depth: number): z.ZodType<Group, Group> {
 function countNodes(node: Group | Condition): number {
   return node.type === "condition" ? 1 : 1 + node.children.reduce((n, child) => n + countNodes(child), 0);
 }
+function aiLeaves(node: Group | Condition): Condition[] {
+  return node.type === "group" ? node.children.flatMap(aiLeaves) : node.operator === "ai" ? [node] : [];
+}
+export function decisionConditions(trigger: Trigger) {
+  return trigger.match === "all" ? [] : aiLeaves(trigger.root);
+}
 export const automationTriggerSchema = z.discriminatedUnion("match", [
   z.strictObject({ match: z.literal("all") }),
-  z.strictObject({ match: z.literal("conditions"), root: group(1).refine(root => countNodes(root) <= 50) }),
+  z.strictObject({ match: z.literal("conditions"), root: group(1).refine(root => countNodes(root) <= 50 && aiLeaves(root).length <= 5) }),
 ]);
 export type Trigger = z.output<typeof automationTriggerSchema>;
 const id = mailIdSchema.refine(isStorable);

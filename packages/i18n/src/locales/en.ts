@@ -1,5 +1,26 @@
 export const en = {
   automations: {
+    ai: {
+      prompt: "Question for AI",
+      example: "Is this a sales pitch or promotional email?",
+      counter: "{{length}} / {{limit}}",
+      missing: "A decision model is needed for AI conditions.",
+      configure: "Set up in AI settings",
+      notice: "Mail checked by this automation arrives a few seconds later. Email content is sent to the configured decision model.",
+      limit: "Use up to 5 AI conditions per automation.",
+      summary: "AI: “{{prompt}}”",
+      fieldSummary: "{{field}} · AI: “{{prompt}}”",
+      probability: "{{probability}} confidence",
+      notChecked: "Not checked"
+    },
+    runs: {
+      title: "Run history",
+      empty: "No runs yet.",
+      applied: "Applied",
+      dropped: "Dropped",
+      partial: "Partially applied",
+      decisionUnavailable: "AI check unavailable"
+    },
     noMatches: "No matches yet",
     emptyInbox: "No automations apply to this inbox",
     title: "Automations",
@@ -54,6 +75,7 @@ export const en = {
     mb: "MB",
     size: "{{value}} {{unit}}",
     groups: {
+      ai: "AI",
       sender: "Sender",
       recipients: "Recipients",
       content: "Content",
@@ -61,6 +83,7 @@ export const en = {
       message: "Message"
     },
     fields: {
+      email: "Entire email",
       from: "From",
       replyTo: "Reply-To",
       to: "To",
@@ -78,6 +101,7 @@ export const en = {
       size: "Size"
     },
     operators: {
+      ai: "AI decides",
       equals: "is",
       notEquals: "is not",
       contains: "contains",
@@ -1286,6 +1310,21 @@ export const en = {
     aiSearchSubtitle: "Add an embedding model and optional reranker for semantic search.",
     aiOptionalNote: "Keyword search works out of the box without AI models.",
     embeddingTitle: "Embedding model",
+    decisionTitle: "Decision model",
+    decisionProtocol: "Protocol",
+    decisionBaseUrl: "Base URL",
+    decisionBaseHint: "Leave blank for the official API.",
+    decisionNeedsKey: "Enter an API key to load available models.",
+    decisionRefresh: "Refresh model list",
+    decisionRemove: "Remove the decision model? Automations with AI conditions will be skipped.",
+    decisionWorking: "Connected · {{probability}} confidence · {{latency}} ms",
+    decisionErrors: {
+      auth: "API key was rejected. Check the key and its permissions.",
+      model_not_found: "Model not found. Check the model name and your access.",
+      rate_limited: "Too many requests. Try again in a moment.",
+      unreachable: "Couldn’t reach the service. Check the base URL and try again.",
+      invalid_response: "The model returned an unexpected response."
+    },
     rerankerTitle: "Reranker model (optional)",
     aiDriver: "API format",
     aiEndpoint: "Endpoint URL",

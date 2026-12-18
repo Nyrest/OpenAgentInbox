@@ -1,7 +1,7 @@
-import { pruneWorkflowHistory, SEARCH_BACKFILL_JOB } from "@openagentinbox/core";
+import { MAIL_DECIDE_JOB, pruneWorkflowHistory, SEARCH_BACKFILL_JOB } from "@openagentinbox/core";
 import { backgroundJobs, type Db } from "@openagentinbox/db";
 import { STORAGE_CACHE_TTL_MS, type S3AttachmentStorage, type StorageCacheType } from "@openagentinbox/storage";
-import { and, eq, gt, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lte, sql } from "drizzle-orm";
 import type { ClaimedJob, JobHandler } from "./runner";
 
 export const WEBHOOK_DISPATCH_JOB = "webhook.dispatch";
@@ -20,6 +20,7 @@ export async function ensurePlatformJobs(db: Db): Promise<void> {
     { jobType: SEARCH_BACKFILL_JOB, idempotencyKey: "embeddings", payload: {} },
     { jobType: WORKFLOW_RETENTION_JOB, idempotencyKey: "retention", payload: {} },
     { jobType: INBOUND_STAGING_SWEEP_JOB, idempotencyKey: "staging", payload: {} },
+    { jobType: INBOUND_STAGING_SWEEP_JOB, idempotencyKey: "automation-staging", payload: {} },
     ...storageCacheTypes.map((type) => ({ jobType: STORAGE_CACHE_SWEEP_JOB, idempotencyKey: type, payload: {} })),
   ]).onConflictDoUpdate({
     target: [backgroundJobs.jobType, backgroundJobs.idempotencyKey],
@@ -58,9 +59,22 @@ export function createMaintenanceHandlers(db: Db, storage: S3AttachmentStorage):
       return { repeatAt: new Date(Date.now() + (more ? 1000 : hourMs)) };
     },
     [INBOUND_STAGING_SWEEP_JOB]: async (job, signal) => {
+      // Before enqueue commits the stage has no visible owner. The 24-hour grace
+      // protects that upload window, after which unowned stages are treated as orphans.
       const cutoff = new Date(Date.now() - 24 * hourMs);
       const { startAfter } = job.payload;
-      const { next, failures } = await storage.deleteExpiredInboundStaging(cutoff, typeof startAfter === "string" ? startAfter : undefined, signal);
+      const cursor = typeof startAfter === "string" ? startAfter : undefined;
+      const { next, failures } = job.idempotencyKey === "automation-staging"
+        ? await storage.deleteExpiredAutomationStaging(cutoff, async keys => {
+          // A failed job may own the only raw copy of acknowledged mail until replay.
+          const key = sql<string>`${backgroundJobs.payload}->>'stageKey'`;
+          const owners = await db.select({ key }).from(backgroundJobs).where(and(
+            eq(backgroundJobs.jobType, MAIL_DECIDE_JOB), inArray(backgroundJobs.status, ["pending", "running", "failed"]),
+            inArray(key, keys),
+          ));
+          return new Set(owners.map(row => row.key));
+        }, cursor, signal)
+        : await storage.deleteExpiredInboundStaging(cutoff, cursor, signal);
       signal.throwIfAborted();
       if (failures) console.error(JSON.stringify({ event: "worker.inbound_stage_cleanup_partial_failure", failures }));
       return advanceSweep(db, job, next);
