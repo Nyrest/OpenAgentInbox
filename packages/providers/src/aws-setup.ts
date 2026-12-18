@@ -82,6 +82,11 @@ export function createAwsSetupClients(credentials: AwsCredentials): AwsSetupClie
   };
 }
 
+function receiptRulePrefix(topicArn: string, suffix: string) {
+  return topicArn.endsWith(`:openagentinbox-received-email-${suffix}`)
+    ? `openagentinbox-receive-email-${suffix}` : `openagentinbox-${suffix}`;
+}
+
 function suffixFrom(id: string): string {
   const suffix = id.toLowerCase().replace(/[^a-z\d]/g, "").slice(0, 12);
   if (suffix.length < 6) throw new ValidationError("Invalid connection identifier");
@@ -171,13 +176,16 @@ export class AwsSetupClient {
 
   /** Creates the configuration set and SNS topic used for delivery, bounce, and complaint tracking. */
   async prepareSending(connectionId: string, existing: { eventsTopicArn?: string; configurationSet?: string } = {}) {
-    const previousSuffix = existing.eventsTopicArn?.match(/:openagentinbox-events-([a-z\d]{6,12})$/)?.[1];
-    if (existing.configurationSet && existing.eventsTopicArn && (!previousSuffix || existing.configurationSet !== `openagentinbox-${previousSuffix}`)) {
+    const previous = existing.eventsTopicArn?.match(/:openagentinbox-(delivery-)?events-([a-z\d]{6,12})$/);
+    const previousSuffix = previous?.[2];
+    const legacy = previous && !previous[1];
+    const suffix = previousSuffix ?? suffixFrom(connectionId);
+    const setName = legacy ? `openagentinbox-${suffix}` : `openagentinbox-send-email-${suffix}`;
+    if (existing.configurationSet && existing.eventsTopicArn && (!previousSuffix || existing.configurationSet !== setName)) {
       return { configurationSet: existing.configurationSet, topicArn: existing.eventsTopicArn };
     }
-    const suffix = previousSuffix ?? suffixFrom(connectionId);
-    const configurationSet = existing.configurationSet ?? `openagentinbox-${suffix}`;
-    const topicName = `openagentinbox-events-${suffix}`;
+    const configurationSet = existing.configurationSet ?? setName;
+    const topicName = legacy ? `openagentinbox-events-${suffix}` : `openagentinbox-delivery-events-${suffix}`;
     let topicArn = existing.eventsTopicArn ?? await this.createTopic(topicName);
     const allowEventPublishing = async (topicArn: string) => {
       const account = accountFromArn(topicArn);
@@ -234,20 +242,22 @@ export class AwsSetupClient {
     const { inboundTopicArn, inboundBucket, inboundObjectPrefix } = existing;
     if (!inboundTopicArn && (inboundBucket || inboundObjectPrefix)) throw new ValidationError("Enter the SNS topic for the existing SES storage settings");
     const active = await this.send<{ Metadata?: { Name?: string } }>(this.clients.ses, new DescribeActiveReceiptRuleSetCommand({}));
-    const ruleSetName = active.Metadata?.Name ?? "openagentinbox";
+    const ruleSetName = active.Metadata?.Name ?? "openagentinbox-receive-email";
     if (!active.Metadata?.Name) {
       await this.ignoreExists(() => this.send(this.clients.ses, new CreateReceiptRuleSetCommand({ RuleSetName: ruleSetName })));
       await this.send(this.clients.ses, new SetActiveReceiptRuleSetCommand({ RuleSetName: ruleSetName }));
     }
-    const previousSuffix = inboundTopicArn?.match(/:openagentinbox-inbound-([a-z\d]{6,12})$/)?.[1];
+    const previous = inboundTopicArn?.match(/:openagentinbox-(inbound|received-email)-([a-z\d]{6,12})$/);
+    const previousSuffix = previous?.[2];
+    const prefix = previous?.[1] === "inbound" ? "openagentinbox-inbound" : "openagentinbox-received-email";
     if (inboundTopicArn && (!previousSuffix || inboundObjectPrefix !== "inbound/"
-      || inboundBucket !== `openagentinbox-inbound-${accountFromArn(inboundTopicArn)}-${previousSuffix}`)) {
+      || inboundBucket !== `${prefix}-${accountFromArn(inboundTopicArn)}-${previousSuffix}`)) {
       // An operator owns these resources, including their storage and access policies.
       return { topicArn: inboundTopicArn, bucket: inboundBucket, objectPrefix: inboundObjectPrefix };
     }
     const suffix = previousSuffix ?? suffixFrom(connectionId);
-    const topicArn = await this.createTopic(`openagentinbox-inbound-${suffix}`);
-    const bucket = `openagentinbox-inbound-${accountFromArn(topicArn)}-${suffix}`.slice(0, 63);
+    const topicArn = await this.createTopic(`${prefix}-${suffix}`);
+    const bucket = `${prefix}-${accountFromArn(topicArn)}-${suffix}`.slice(0, 63);
     const objectPrefix = "inbound/";
     await this.ignoreExists(() => this.send(this.clients.s3, new CreateBucketCommand({
       Bucket: bucket,
@@ -263,7 +273,7 @@ export class AwsSetupClient {
     }));
     const account = accountFromArn(topicArn);
     const partition = topicArn.split(":")[1]!;
-    const ruleArn = `arn:${partition}:ses:${this.region}:${account}:receipt-rule-set/${ruleSetName}:receipt-rule/openagentinbox-${suffix}`;
+    const ruleArn = `arn:${partition}:ses:${this.region}:${account}:receipt-rule-set/${ruleSetName}:receipt-rule/${receiptRulePrefix(topicArn, suffix)}`;
     const condition = {
       StringEquals: { "AWS:SourceAccount": account },
       ArnLike: { "AWS:SourceArn": [ruleArn, `${ruleArn}-*`] },
@@ -300,10 +310,10 @@ export class AwsSetupClient {
       && rule.Actions?.some(({ S3Action, SNSAction }) =>
       target.bucket ? S3Action?.BucketName === target.bucket && S3Action.TopicArn === target.topicArn
         && (S3Action.ObjectKeyPrefix ?? "") === (target.objectPrefix ?? "") : SNSAction?.TopicArn === target.topicArn))) return;
-    const suffix = target.topicArn.match(/:openagentinbox-inbound-([a-z\d]{6,12})$/)?.[1] ?? suffixFrom(connectionId);
+    const suffix = target.topicArn.match(/:openagentinbox-(?:inbound|received-email)-([a-z\d]{6,12})$/)?.[1] ?? suffixFrom(connectionId);
     const domainSuffix = createHash("sha256").update(domain).digest("hex").slice(0, 20);
     const rule: ReceiptRule = {
-      Name: `openagentinbox-${suffix}-${domainSuffix}`, Enabled: true, ScanEnabled: true, Recipients: [domain],
+      Name: `${receiptRulePrefix(target.topicArn, suffix)}-${domainSuffix}`, Enabled: true, ScanEnabled: true, Recipients: [domain],
       Actions: [target.bucket
         ? { S3Action: { BucketName: target.bucket, ObjectKeyPrefix: target.objectPrefix, TopicArn: target.topicArn } }
         : { SNSAction: { TopicArn: target.topicArn, Encoding: "Base64" } }],

@@ -137,7 +137,8 @@ test("Cloudflare routes with a changed MX priority or duplicate SPF records requ
 
 test("Cloudflare setup uploads the Worker with a secret binding, enables routing, and points the catch-all at it", async () => {
   const workerName = cloudflareWorkerName("4f6c2a10-1111-2222-3333-444455556666");
-  expect(workerName).toBe("openagentinbox-inbound-4f6c2a101111");
+  expect(workerName).toBe("openagentinbox-receive-email-i7h4kdtra");
+  expect(cloudflareWorkerName("4f6c2a10-1111-2222-3333-444455556667")).not.toBe(workerName);
   let uploaded: FormData | undefined;
   const { fetcher, calls } = cloudflareFake({
     [`PUT /accounts/acct1/workers/scripts/${workerName}`]: (call) => {
@@ -168,7 +169,7 @@ test("Cloudflare setup uploads the Worker with a secret binding, enables routing
     "PUT /zones/zone1/email/routing/rules/catch_all",
   ]);
   expect(calls.at(-1)!.body).toEqual({
-    name: "OpenAgentInbox", enabled: true, matchers: [{ type: "all" }], actions: [{ type: "worker", value: [workerName] }],
+    name: "OpenAgentInbox catch-all", enabled: true, matchers: [{ type: "all" }], actions: [{ type: "worker", value: [workerName] }],
   });
 });
 
@@ -269,8 +270,10 @@ function awsFake(handlers: Record<string, (input: Record<string, unknown>) => un
 const credentials = { region: "us-west-2", accessKeyId: "AKIAEXAMPLEKEY123456", secretAccessKey: "secret/example/key/abcdefghij" };
 
 test("SES account setup prepares policies and activates a receipt rule set only when none exists", async () => {
-  const topicArn = "arn:aws:sns:us-west-2:123456789012:openagentinbox-inbound-abcdef123456";
-  for (const activeName of [undefined, "existing-set"]) {
+  for (const activeName of [undefined, "existing-set", "reconnected"]) {
+    const legacy = activeName === "existing-set";
+    const prefix = legacy ? "openagentinbox-inbound" : "openagentinbox-received-email";
+    const topicArn = `arn:aws:sns:us-west-2:123456789012:${prefix}-abcdef123456`;
     const { clients, calls } = awsFake({
       CreateTopicCommand: () => ({ TopicArn: topicArn }),
       CreateBucketCommand: () => ({}), PutPublicAccessBlockCommand: () => ({}), PutBucketLifecycleConfigurationCommand: () => ({}),
@@ -279,11 +282,11 @@ test("SES account setup prepares policies and activates a receipt rule set only 
       PutBucketPolicyCommand: () => ({}), SetTopicAttributesCommand: () => ({}), SubscribeCommand: () => ({}),
     });
     const client = new AwsSetupClient(credentials, clients);
-    const inboundBucket = "openagentinbox-inbound-123456789012-abcdef123456";
+    const inboundBucket = `${prefix}-123456789012-abcdef123456`;
     const target = activeName ? await client.prepareReceiving("new-provider-id", { inboundTopicArn: topicArn, inboundBucket, inboundObjectPrefix: "inbound/" })
       : await client.prepareReceiving("abcdef123456");
-    expect(calls.find((call) => call.name === "CreateTopicCommand")!.input.Name).toBe("openagentinbox-inbound-abcdef123456");
-    expect(target).toEqual({ topicArn, bucket: "openagentinbox-inbound-123456789012-abcdef123456", objectPrefix: "inbound/" });
+    expect(calls.find((call) => call.name === "CreateTopicCommand")!.input.Name).toBe(`${prefix}-abcdef123456`);
+    expect(target).toEqual({ topicArn, bucket: `${prefix}-123456789012-abcdef123456`, objectPrefix: "inbound/" });
     await client.subscribe(topicArn, "https://mail.example.com/webhooks/providers/conn1");
     const names = calls.map((call) => call.name);
     expect(names.includes("CreateReceiptRuleSetCommand")).toBe(!activeName);
@@ -292,8 +295,17 @@ test("SES account setup prepares policies and activates a receipt rule set only 
     const s3 = JSON.parse(String(calls.find((call) => call.name === "PutBucketPolicyCommand")!.input.Policy));
     const sns = JSON.parse(String(calls.find((call) => call.name === "SetTopicAttributesCommand")!.input.AttributeValue));
     expect(s3.Statement[0].Condition).toEqual(sns.Statement[0].Condition);
-    const oldRule = `arn:aws:ses:us-west-2:123456789012:receipt-rule-set/${activeName ?? "openagentinbox"}:receipt-rule/openagentinbox-abcdef123456`;
-    expect(s3.Statement[0].Condition.ArnLike["AWS:SourceArn"]).toEqual([oldRule, `${oldRule}-*`]);
+    const ruleSet = activeName ?? "openagentinbox-receive-email";
+    const rulePrefix = legacy ? "openagentinbox" : "openagentinbox-receive-email";
+    const ruleArn = `arn:aws:ses:us-west-2:123456789012:receipt-rule-set/${ruleSet}:receipt-rule/${rulePrefix}-abcdef123456`;
+    expect(s3.Statement[0].Condition.ArnLike["AWS:SourceArn"]).toEqual([ruleArn, `${ruleArn}-*`]);
+    const receiving = awsFake({
+      DescribeActiveReceiptRuleSetCommand: () => ({ Metadata: { Name: ruleSet } }),
+      CreateReceiptRuleCommand: () => ({}),
+    });
+    await new AwsSetupClient(credentials, receiving.clients).activateReceiving("new-provider-id", "example.com", target);
+    const rule = receiving.calls.find(call => call.name === "CreateReceiptRuleCommand")!.input.Rule as { Name: string };
+    expect(rule.Name).toStartWith(`${rulePrefix}-abcdef123456-`);
   }
 });
 
@@ -314,7 +326,7 @@ test("SES account repair reuses operator-supplied topics, storage and configurat
     topicArn, configurationSet: "custom",
   });
   expect(await client.prepareSending("123456", { eventsTopicArn: topicArn })).toEqual({
-    topicArn, configurationSet: "openagentinbox-123456",
+    topicArn, configurationSet: "openagentinbox-send-email-123456",
   });
   expect(calls.map(({ name }) => name)).toEqual([
     "DescribeActiveReceiptRuleSetCommand", "DescribeActiveReceiptRuleSetCommand",
@@ -345,7 +357,7 @@ test("SES domain setup creates independent rules and repeated checks reuse a mat
 });
 
 test("SES sending setup publishes delivery events through a topic SES is allowed to use", async () => {
-  const topicArn = "arn:aws:sns:us-west-2:123456789012:openagentinbox-events-abcdef123456";
+  const topicArn = "arn:aws:sns:us-west-2:123456789012:openagentinbox-delivery-events-abcdef123456";
   const { clients, calls } = awsFake({
     CreateTopicCommand: () => ({ TopicArn: topicArn }),
     SetTopicAttributesCommand: () => ({}),
@@ -353,10 +365,11 @@ test("SES sending setup publishes delivery events through a topic SES is allowed
     CreateConfigurationSetEventDestinationCommand: () => ({}),
   });
   const result = await new AwsSetupClient(credentials, clients).prepareSending("abcdef123456");
-  expect(result).toEqual({ configurationSet: "openagentinbox-abcdef123456", topicArn });
+  expect(calls.find(call => call.name === "CreateTopicCommand")!.input.Name).toBe("openagentinbox-delivery-events-abcdef123456");
+  expect(result).toEqual({ configurationSet: "openagentinbox-send-email-abcdef123456", topicArn });
   const policy = JSON.parse(String(calls.find((call) => call.name === "SetTopicAttributesCommand")!.input.AttributeValue));
   expect(policy.Statement[0].Condition.StringEquals["AWS:SourceArn"])
-    .toBe("arn:aws:ses:us-west-2:123456789012:configuration-set/openagentinbox-abcdef123456");
+    .toBe("arn:aws:ses:us-west-2:123456789012:configuration-set/openagentinbox-send-email-abcdef123456");
   const destination = calls.find((call) => call.name === "CreateConfigurationSetEventDestinationCommand")!.input.EventDestination as Record<string, unknown>;
   expect(destination.MatchingEventTypes).toContain("DELIVERY");
   expect(destination.MatchingEventTypes).toContain("BOUNCE");

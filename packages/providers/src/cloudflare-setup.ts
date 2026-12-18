@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { ValidationError } from "@openagentinbox/shared";
 import { normalizedDomain, parseJson, parseObject, ProviderError, readBytes, textField, timeoutMs, type ProviderFetch } from "./common";
 import { isSpf, matchesDnsRecord, normalizeDnsHost } from "./dns-records";
@@ -18,7 +19,7 @@ export const cloudflareSetupPermissions = [
 export type CloudflarePermissionId = (typeof cloudflareSetupPermissions)[number]["id"];
 
 /** Prefilled Cloudflare "Create API token" page (documented token template URL format). */
-export function cloudflareTokenTemplateUrl(name = "OpenAgentInbox"): string {
+export function cloudflareTokenTemplateUrl(name = "OpenAgentInbox Email"): string {
   return tokenTemplate(name, cloudflareSetupPermissions.map(({ templateKey, type }) => ({ key: templateKey, type })));
 }
 
@@ -115,9 +116,10 @@ function identifier(value: string): string {
 }
 
 export function cloudflareWorkerName(connectionId: string): string {
-  const suffix = connectionId.toLowerCase().replace(/[^a-z\d]/g, "").slice(0, 12);
-  if (!suffix) throw new ValidationError("Invalid connection identifier");
-  return `openagentinbox-inbound-${suffix}`;
+  if (!/[a-z\d]/i.test(connectionId)) throw new ValidationError("Invalid connection identifier");
+  // One Worker can receive mail for several domains. Keep the connection tag stable and compact.
+  const tag = createHash("sha256").update(connectionId).digest().readUIntBE(0, 6).toString(36);
+  return `openagentinbox-receive-email-${tag}`;
 }
 
 function routesToWorker(rule: Record<string, unknown>, workerName: string) {
@@ -477,7 +479,7 @@ export class CloudflareSetupClient {
     await this.call(`/zones/${identifier(zoneId)}/email/routing/rules/catch_all`, {
       method: "PUT",
       body: JSON.stringify({
-        name: "OpenAgentInbox", enabled: true,
+        name: "OpenAgentInbox catch-all", enabled: true,
         matchers: [{ type: "all" }],
         actions: [{ type: "worker", value: [workerName] }],
       }),
