@@ -137,6 +137,16 @@ function literalAddresses(rule: Record<string, unknown>): string[] {
   });
 }
 
+// Only remove the exact single-recipient rules emitted by routeAddresses.
+function managedLiteral(rule: Record<string, unknown>, worker: string, domain: string) {
+  if (!Array.isArray(rule.matchers) || rule.matchers.length !== 1
+    || !Array.isArray(rule.actions) || rule.actions.length !== 1) return;
+  const [email] = literalAddresses(rule);
+  const action = parseObject(rule.actions[0]);
+  if (email?.endsWith(`@${domain}`) && rule.name === `OpenAgentInbox ${email}`
+    && action.type === "worker" && Array.isArray(action.value) && action.value.length === 1 && action.value[0] === worker) return email;
+}
+
 function sendingRecords(list: unknown, domain: string): CloudflareDnsEntry[] {
   if (!Array.isArray(list)) throw new ProviderError("Cloudflare returned an invalid sending DNS record list", "temporary");
   return list.map((item) => {
@@ -453,7 +463,7 @@ export class CloudflareSetupClient {
 
   /** Conflicting DNS records must first be reviewed and applied via the domain DNS preview. */
   async enableRouting(plan: CloudflareInboundPlan): Promise<void> {
-    if (plan.catchAllConflict || plan.dnsConflict || plan.missingPermissions.length) throw new ValidationError("Review the Cloudflare DNS configuration before enabling Email Routing");
+    if (plan.dnsConflict || plan.missingPermissions.length) throw new ValidationError("Review the Cloudflare DNS configuration before enabling Email Routing");
     await this.call(`/zones/${identifier(plan.zone.id)}/email/routing/dns`, { method: "POST", body: JSON.stringify({ name: plan.domain }) });
   }
 
@@ -487,21 +497,30 @@ export class CloudflareSetupClient {
     return true;
   }
 
-  async routeAddresses(zoneId: string, workerName: string, addresses: string[]) {
+  async routeAddresses(zoneId: string, workerName: string, addresses: string[], reconcileDomain?: string) {
     const zone = identifier(zoneId);
     const rules = await this.addressRules(zone);
-    const domain = addresses[0]?.split("@").at(-1)?.toLowerCase();
+    const domain = reconcileDomain ?? addresses[0]?.split("@").at(-1)?.toLowerCase();
     if (!domain || addresses.some((email) => !email.toLowerCase().endsWith(`@${domain}`))) {
       throw new ValidationError("Expected addresses for one domain");
     }
+    const wanted = new Set(addresses.map(email => email.toLowerCase()));
+    const stale = reconcileDomain ? rules.filter(rule => {
+      const email = managedLiteral(rule, workerName, domain);
+      return email && !wanted.has(email) && rule.id && rule.id !== "catch_all";
+    }) : [];
+    // A replacement needs a free slot while the old rule still delivers mail.
     const needed = requiredRuleCount(domainRules(rules, domain), addresses);
     if (needed > cloudflareRuleLimit) throw new ProviderError("Cloudflare routing rule limit exceeded", "permanent", "cloudflareRuleLimit");
+    const path = `/zones/${zone}/email/routing/rules`;
     for (const address of addresses) {
-      const existing = rules.find((rule) => literalAddresses(rule).includes(address.toLowerCase()));
-      if (existing && !routesToWorker(existing, workerName)) throw new ValidationError(`A Cloudflare rule already handles ${address}`);
-      if (existing?.enabled === true) continue;
+      const matches = rules.filter(rule => literalAddresses(rule).includes(address.toLowerCase()));
+      if (matches.some(rule => rule.enabled === true && routesToWorker(rule, workerName))) continue;
+      const existing = matches[0];
       const id = existing && textField(existing.id);
-      const path = `/zones/${zone}/email/routing/rules`;
+      if (existing && (!id || id === "catch_all" || matches.length !== 1 || !managedLiteral(existing, workerName, domain))) {
+        throw new ValidationError(`A Cloudflare rule already handles ${address}`);
+      }
       await this.call(id ? `${path}/${identifier(id)}` : path, {
         method: id ? "PUT" : "POST",
         body: JSON.stringify({
@@ -510,7 +529,10 @@ export class CloudflareSetupClient {
         }),
       });
     }
-    return needed;
+    for (const rule of stale) {
+      await this.call(`${path}/${identifier(textField(rule.id) ?? "")}`, { method: "DELETE" });
+    }
+    return needed - stale.length;
   }
 
   private async addressRules(zoneId: string): Promise<Record<string, unknown>[]> {

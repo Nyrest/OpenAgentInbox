@@ -59,7 +59,7 @@ function NativeRow({ row, onAuto, onPick, busy, actionLabel }: {
   const label = t(`domains.native.${settingKeys.find(key => key === row.key) ?? 'other'}`)
   const verifiedOnly = row.key === 'recipientMode' && row.value === 'verified_only'
   const { value } = row
-  const detail = row.state === 'notNeeded' ? null
+  const detail = row.state === 'notNeeded' && value !== 'conflict' ? null
     : typeof value === 'number' ? t('domains.native.ruleUsage', { count: value })
     : typeof value === 'boolean' && row.key !== 'dmarc' ? t(value ? 'common.enabled' : 'common.disabled')
     : value === 'addresses' || value === 'catchAll' || value === 'worker' || value === 'conflict' || value === 'arbitrary'
@@ -113,7 +113,7 @@ function ServiceGuidance({ service, view, onSuggestSubdomain, onRoute, busy, man
   const provider = t(`providers.drivers.${service.driver}`)
   const routingChoice = reason === 'cloudflareRoutingChoice'
   const message = reason === 'vendorError'
-    ? t('domains.service.vendorError', { provider, message: service.message ?? '' })
+    ? service.message ? t('domains.service.vendorError', { provider, message: service.message }) : t('onboarding.connect.stepFailed')
     : manual && (reason === 'resendNotAdded' || reason === 'sesNotAdded') ? t('onboarding.connect.manualHint')
     : reason === 'cloudflareCatchAllConflict' ? t('providerSetup.cloudflare.catchAllTitle')
     : reason === 'cloudflareRoutingChoice' ? t('providerSetup.cloudflare.routingTitle')
@@ -136,7 +136,7 @@ function ServiceGuidance({ service, view, onSuggestSubdomain, onRoute, busy, man
           <TechnicalDetails codes={service.previewErrors} />
         </>
       )}
-      {(routingChoice || reason === 'cloudflareSubdomainLiteralOnly') && (
+      {(routingChoice || reason === 'cloudflareSubdomainLiteralOnly' || service.canUseAddresses) && (
         <>
           {routingChoice && <p>{t('providerSetup.cloudflare.reviewRule', { domain })}</p>}
           {!view.native.some(row => row.key === 'routingMode' && row.fix === 'auto') && (

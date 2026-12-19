@@ -234,6 +234,12 @@ export const es: TranslationCatalog = {
       pasteToken: "Pega tu token API",
       pasteKey: "Pega tu clave API",
       permissionsIncluded: "Permisos incluidos",
+      checkLabels: {
+        zoneSettings: "Ajustes de Email Routing",
+        routingRules: "Reglas de Email Routing",
+        workers: "Workers",
+        sending: "Email Sending",
+      },
       checks: {
         token: "El token está activo",
         zones: "Puede ver tus dominios",
@@ -261,6 +267,9 @@ export const es: TranslationCatalog = {
       instructionsUnavailable: "No pudimos cargar las instrucciones de configuración.",
       automaticHint: "Introduce las credenciales de tu proveedor y OpenAgentInbox configurará el correo automáticamente.",
       manualHint: "Configura el correo en tu proveedor y OpenAgentInbox lo verificará.",
+      endpointRejected: "Resend rechazó nuestra dirección de webhook. Comprueba tu dirección pública HTTPS en Ajustes y vuelve a intentarlo.",
+      invalidWebhook: "Resend devolvió datos del webhook que no pudimos usar. Revisa el webhook en Resend y vuelve a intentarlo.",
+      webhookSaveFailed: "El webhook se creó en Resend, pero no pudimos guardarlo aquí. Vuelve a intentarlo.",
       permissions: {
         workersScripts: "Account · Workers Scripts: Edit",
         zone: "Zone · Zone: Read",
@@ -1076,6 +1085,8 @@ export const es: TranslationCatalog = {
       askAdmin: "Pide a un administrador del sistema que configure la dirección pública en Ajustes.",
     },
     results: {
+      storage: "Almacenamiento privado para correo entrante",
+      subscription: "Suscripción a notificaciones",
       done: "Hecho",
       failed: "No funcionó",
       steps: {

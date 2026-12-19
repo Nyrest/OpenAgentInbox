@@ -1,6 +1,7 @@
 import { composeMimeBytes } from "@openagentinbox/mail-engine";
 import { ValidationError, type DeliveryStatus } from "@openagentinbox/shared";
 import { Webhook } from "standardwebhooks";
+import { resendSetupRequest } from "./resend-setup";
 import {
   address, downloadPinned, emptyWebhook, encodeAttachments, maxMessageBytes, parseObject, ProviderError,
   readBytes, readWebhookBody, recipients, requestJson, required, strings, textField, timestamp,
@@ -179,7 +180,8 @@ export function createResendOutbound(fields: ProviderFields, options: ProviderOp
   return {
     async testConnection() {
       // Resend requires a full-access key for read-only verification.
-      await call("/domains?limit=1");
+      const response = await resendSetupRequest(options.fetch ?? fetch, "/domains?limit=1", required(fields, "apiKey"));
+      if (!Array.isArray(response.data)) throw new ProviderError("Resend returned an invalid domain list", "temporary");
     },
     async send(message) {
       const result = await call("/emails", {

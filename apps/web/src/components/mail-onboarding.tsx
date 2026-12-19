@@ -510,6 +510,10 @@ function InlineConnectError({ children }: { children: ReactNode }) {
 export function ConnectAccountFeedback({ result, domain }: { result: ConnectionProblem; domain?: string }) {
   const { t } = useTranslation()
   switch (result.problem) {
+    case 'rateLimited':
+      return <InlineConnectError>{t('settings.decisionErrors.rate_limited')}</InlineConnectError>
+    case 'permission':
+      return <InlineConnectError>{t('onboarding.connect.resendInstructions')}</InlineConnectError>
     case 'invalidCredentials':
       return <InlineConnectError>{t('onboarding.connect.invalidCredentials')}</InlineConnectError>
     case 'missingPermissions':
@@ -539,6 +543,16 @@ const checkPermissions = {
   routingRules: 'emailRoutingRules', workers: 'workersScripts', sending: 'emailSending',
 } as const satisfies typeof import('@openagentinbox/providers').cloudflareChecks
 
+const checkLabels = {
+  token: 'providers.fields.apiToken',
+  zones: 'nav.domains',
+  dns: 'domains.steps.records',
+  zoneSettings: 'onboarding.connect.checkLabels.zoneSettings',
+  routingRules: 'onboarding.connect.checkLabels.routingRules',
+  workers: 'onboarding.connect.checkLabels.workers',
+  sending: 'onboarding.connect.checkLabels.sending',
+} as const
+
 export function CloudflareChecklist({ result, retry }: { result?: CloudflareTokenResult; retry: () => void }) {
   const { t } = useTranslation()
   if (result?.status === 'invalid') return <InlineConnectError>{t('onboarding.connect.invalidToken')}</InlineConnectError>
@@ -551,7 +565,7 @@ export function CloudflareChecklist({ result, retry }: { result?: CloudflareToke
         state === 'unavailable' && 'text-warning-soft-foreground', (!state || state === 'skipped') && 'text-muted-foreground')}>
         <Icon className={cn('mt-0.5 size-4 shrink-0', state === 'pass' && 'text-success', !state && 'animate-spin')} />
         <div>
-          {t(`onboarding.connect.checks.${key}`)}
+          {state === 'pass' ? t(`onboarding.connect.checks.${key}`) : t(checkLabels[key])}
           {permission && state === 'missing' && <p className="text-xs">{t('onboarding.connect.addPermission', { permission: t(permissionKeys[permission]) })}</p>}
           {state === 'unavailable' && <p className="text-xs">{t('onboarding.connect.sendingUnavailable')}</p>}
         </div>
@@ -690,7 +704,7 @@ export function ConnectAccountCard({
   const publicProblem = env?.publicOriginProblem
   const policy = env?.sesPolicy
   const checklist = Object.values(checkPermissions).filter(permission => permission !== null)
-  const retry = failedSteps || (result?.ok === false && result.problem === 'vendor') || connect.isError
+  const retry = partial || (result?.ok === false && (result.problem === 'vendor' || result.problem === 'rateLimited')) || connect.isError
   const hasCredential = driver === 'ses' ? Boolean(accessKeyId.trim() || secretAccessKey.trim() || sessionToken.trim()) : Boolean(input)
   const unavailable = !env && (driver === 'cloudflare' || driver === 'ses')
 
@@ -814,12 +828,12 @@ export function ConnectAccountCard({
       {result?.ok && (
         <div className="space-y-2" aria-live="polite">
           <p className="flex items-center gap-2 text-sm font-medium">
-            <CheckCircle2 className="size-4 shrink-0 text-success" />{t('onboarding.connect.connected')}
+            {partial ? t('providerSetup.results.partialTitle') : (
+              <><CheckCircle2 className="size-4 shrink-0 text-success" />{t('onboarding.connect.connected')}</>
+            )}
           </p>
-          {result.steps.length > 0 && <StepResults steps={result.steps.map((step) => ({
-            ...step, message: step.message ?? (step.status === 'failed' ? t('onboarding.connect.stepFailed') : undefined),
-          }))} />}
-          {partial && <p className={mutedText}>{t('providerSetup.results.partialHint')}</p>}
+          {result.steps.length > 0 && <StepResults steps={result.steps} region={region} />}
+          {partial && !failedSteps && <InlineConnectError>{t('onboarding.connect.vendorError')}</InlineConnectError>}
         </div>
       )}
       {publicAddressProblem && publicProblem && (
@@ -1008,7 +1022,7 @@ function SendTest({
       {send.isError && <FlowError>{errorText(send.error, t('common.unexpectedError'))}</FlowError>}
       {test && (
         <div className="divide-y rounded-xl border border-border/80" aria-live="polite">
-          <TestRow label={t('onboarding.test.sent')}>
+          <TestRow label={t(outcome === 'accepted' || outcome === 'delivered' ? 'onboarding.test.sent' : 'providers.cap.sending')}>
             {outcome === 'accepted' ? t('onboarding.test.accepted', { provider })
               : outcome === 'delivered' || outcome === 'bounced' || outcome === 'failed'
                 ? t(`inbox.status.${outcome}`) : t('onboarding.test.waiting')}
@@ -1100,7 +1114,7 @@ function ReceivedRow({ receivedAt, timedOut }: { receivedAt?: string | Date | nu
   const format = new Intl.RelativeTimeFormat(i18n.resolvedLanguage, { numeric: 'auto' })
   const relativeTime = minutes >= 60 ? format.format(-Math.floor(minutes / 60), 'hour') : format.format(-minutes, 'minute')
   return (
-    <TestRow label={t('onboarding.test.received')}>
+    <TestRow label={t(receivedAt ? 'onboarding.test.received' : 'providers.cap.receiving')}>
       {receivedAt ? t('onboarding.test.arrived', { relativeTime }) : timedOut ? (
         <>
           <p>{t('onboarding.test.notReceived')}</p>

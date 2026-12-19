@@ -232,6 +232,12 @@ export const en = {
       pasteToken: "Paste your API token",
       pasteKey: "Paste your API key",
       permissionsIncluded: "Permissions included",
+      checkLabels: {
+        zoneSettings: "Email Routing settings",
+        routingRules: "Email Routing rules",
+        workers: "Workers",
+        sending: "Email Sending",
+      },
       checks: {
         token: "Token is active",
         zones: "Can see your domains",
@@ -259,6 +265,9 @@ export const en = {
       instructionsUnavailable: "We couldn't load the setup instructions.",
       automaticHint: "Use your provider credentials and OpenAgentInbox will set up email automatically.",
       manualHint: "Set up email at your provider and OpenAgentInbox will verify it.",
+      endpointRejected: "Resend rejected our webhook address. Check your public HTTPS address in Settings, then try again.",
+      invalidWebhook: "Resend returned webhook details we couldn't use. Check the webhook in Resend, then try again.",
+      webhookSaveFailed: "The webhook was created in Resend, but we couldn't save it here. Try again.",
       permissions: {
         workersScripts: "Account · Workers Scripts: Edit",
         zone: "Zone · Zone: Read",
@@ -1074,6 +1083,8 @@ export const en = {
       askAdmin: "Ask a system administrator to set the public address in Settings.",
     },
     results: {
+      storage: "Private storage for incoming mail",
+      subscription: "Notification subscription",
       done: "Done",
       failed: "Didn't work",
       steps: {

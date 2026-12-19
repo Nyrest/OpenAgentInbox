@@ -234,6 +234,12 @@ export const ja: TranslationCatalog = {
       pasteToken: "API トークンを貼り付け",
       pasteKey: "API キーを貼り付け",
       permissionsIncluded: "含まれる権限",
+      checkLabels: {
+        zoneSettings: "Email Routing の設定",
+        routingRules: "Email Routing のルール",
+        workers: "Workers",
+        sending: "Email Sending",
+      },
       checks: {
         token: "トークンが有効",
         zones: "ドメインを参照できる",
@@ -261,6 +267,9 @@ export const ja: TranslationCatalog = {
       instructionsUnavailable: "設定手順を読み込めませんでした。",
       automaticHint: "プロバイダーの認証情報を入力すると、OpenAgentInbox がメール設定を自動で行います。",
       manualHint: "プロバイダー側でメールを設定し、OpenAgentInbox で動作を確認します。",
+      endpointRejected: "Resend が Webhook アドレスを受け付けませんでした。設定画面で公開 HTTPS アドレスを確認してから、もう一度お試しください。",
+      invalidWebhook: "Resend から返された Webhook 情報を使用できませんでした。Resend 側で Webhook を確認してから、もう一度お試しください。",
+      webhookSaveFailed: "Resend で Webhook は作成されましたが、こちらに保存できませんでした。もう一度お試しください。",
       permissions: {
         workersScripts: "Account · Workers Scripts: Edit",
         zone: "Zone · Zone: Read",
@@ -1076,6 +1085,8 @@ export const ja: TranslationCatalog = {
       askAdmin: "システム管理者に、設定画面で公開アドレスを入力するよう依頼してください。",
     },
     results: {
+      storage: "受信メール用の非公開ストレージ",
+      subscription: "通知の購読",
       done: "完了",
       failed: "失敗",
       steps: {

@@ -47,6 +47,8 @@ const inboxSettings = {
 export const createInboxSchema = z.strictObject({ domainId: id, ...inboxSettings });
 export const updateInboxSchema = z.strictObject(inboxSettings).partial().refine((data) => Object.keys(data).length > 0);
 export const inboxAliasSchema = z.strictObject({ domainId: id, localPart });
+export const updateInboxAliasSchema = inboxAliasSchema.extend({ active: z.boolean() }).partial()
+  .refine(data => Object.keys(data).length > 0);
 export const inboxMemberSchema = z.strictObject({ userId: id, permission: inboxPermissionSchema });
 export const inboxAccessRuleSchema = z.strictObject({
   action: z.enum(["allow", "block"]),
@@ -157,13 +159,13 @@ export class InboxService {
       if (!inbox) throw new ConflictError("Email address is already assigned");
       return inbox;
     });
-    if (inbox.active) await this.domainSetup?.syncCloudflareAddresses(organizationId, domainId);
+    if (inbox.active || inbox.isCatchAll) await this.domainSetup?.syncCloudflareAddresses(organizationId, domainId, inbox.isCatchAll);
     return inbox;
   }
 
   async update(actor: ActorContext, inboxId: string, input: z.input<typeof updateInboxSchema>) {
     const { localPart, ...settings } = parseInput(updateInboxSchema, input);
-    const { updated, activatedDomains } = await this.withInbox(actor, inboxId, async (tx, current) => {
+    const { updated, affected, refreshReady } = await this.withInbox(actor, inboxId, async (tx, current) => {
       const domain = await this.requireVerifiedDomain(tx, actor, current.organizationId, current.domainId);
       const email = localPart === undefined ? current.email : inboxAddress(localPart, domain.name);
       if (email !== current.email) await this.reserveEmail(tx, email);
@@ -174,23 +176,20 @@ export class InboxService {
       const [updated] = await tx.update(inboxes).set({ ...settings, email, updatedAt: new Date() })
         .where(and(eq(inboxes.organizationId, current.organizationId), eq(inboxes.id, inboxId))).returning();
       if (!updated) throw new NotFoundError();
-      const activatedDomains = new Set<string>();
-      if (this.domainSetup && !current.active && updated.active) {
-        activatedDomains.add(updated.domainId);
-        const aliases = await tx.selectDistinct({ domainId: inboxAliases.domainId }).from(inboxAliases).where(and(
-          eq(inboxAliases.organizationId, updated.organizationId), eq(inboxAliases.inboxId, inboxId), eq(inboxAliases.active, true),
-        ));
-        for (const alias of aliases) activatedDomains.add(alias.domainId);
-      }
-      return { updated, activatedDomains };
+      const refreshReady = current.isCatchAll !== updated.isCatchAll || (updated.isCatchAll && current.active !== updated.active);
+      const affected = current.active !== updated.active ? await this.routingDomains(tx, current) : new Set<string>();
+      if (current.email !== email || refreshReady) affected.add(updated.domainId);
+      return { updated, affected, refreshReady };
     });
-    await Promise.all([...activatedDomains].map((domainId) => this.domainSetup?.syncCloudflareAddresses(updated.organizationId, domainId)));
+    await Promise.all([...affected].map(domainId =>
+      this.domainSetup?.syncCloudflareAddresses(updated.organizationId, domainId, refreshReady && domainId === updated.domainId)));
     return updated;
   }
 
   async remove(actor: ActorContext, inboxId: string): Promise<void> {
-    await this.withInbox(actor, inboxId, async (tx, inbox) => {
+    const { inbox, affected } = await this.withInbox(actor, inboxId, async (tx, inbox) => {
       await this.requireAliasAccess(tx, actor, inbox);
+      const affected = await this.routingDomains(tx, inbox);
       await queueInboxStorageCleanup(tx, inbox.organizationId, inboxId);
       const scoped = and(eq(automations.organizationId, inbox.organizationId), sql`${inboxId} = any(${automations.inboxIds})`);
       await tx.delete(automations).where(and(scoped, sql`cardinality(${automations.inboxIds}) = 1`));
@@ -199,7 +198,10 @@ export class InboxService {
       }).where(scoped);
       await compactPositions(tx, inbox.organizationId);
       await tx.delete(inboxes).where(eq(inboxes.id, inboxId));
+      return { inbox, affected };
     });
+    await Promise.all([...affected].map(domainId =>
+      this.domainSetup?.syncCloudflareAddresses(inbox.organizationId, domainId, inbox.isCatchAll && domainId === inbox.domainId)));
   }
 
   async listAliases(actor: ActorContext, inboxId: string) {
@@ -225,14 +227,37 @@ export class InboxService {
     return alias;
   }
 
+  async updateAlias(actor: ActorContext, inboxId: string, aliasId: string, input: z.input<typeof updateInboxAliasSchema>) {
+    const changes = parseInput(updateInboxAliasSchema, input);
+    const { alias, previous, organizationId } = await this.withInbox(actor, inboxId, async (tx, { organizationId }) => {
+      const scope = and(eq(inboxAliases.organizationId, organizationId), eq(inboxAliases.inboxId, inboxId),
+        eq(inboxAliases.id, aliasId), domainRestriction(actor, inboxAliases.domainId));
+      const [previous] = await tx.select(aliasSelection).from(inboxAliases).where(scope).for("update");
+      if (!previous) throw new NotFoundError();
+      const domainId = changes.domainId ?? previous.domainId;
+      const domain = await this.requireVerifiedDomain(tx, actor, organizationId, domainId);
+      const email = inboxAddress(changes.localPart ?? previous.email.slice(0, previous.email.lastIndexOf("@")), domain.name);
+      if (email !== previous.email) await this.reserveEmail(tx, email);
+      const [alias] = await tx.update(inboxAliases).set({ domainId, email, active: changes.active })
+        .where(scope).returning(aliasSelection);
+      if (!alias) throw new NotFoundError();
+      return { alias, previous, organizationId };
+    });
+    await this.domainSetup?.syncCloudflareAddresses(organizationId, alias.domainId);
+    if (previous.domainId !== alias.domainId) await this.domainSetup?.syncCloudflareAddresses(organizationId, previous.domainId);
+    return alias;
+  }
+
   async removeAlias(actor: ActorContext, inboxId: string, aliasId: string): Promise<void> {
-    await this.withInbox(actor, inboxId, async (tx, { organizationId }) => {
+    const alias = await this.withInbox(actor, inboxId, async (tx, { organizationId }) => {
       const removed = await tx.delete(inboxAliases)
         .where(and(eq(inboxAliases.organizationId, organizationId), eq(inboxAliases.inboxId, inboxId),
           eq(inboxAliases.id, aliasId), domainRestriction(actor, inboxAliases.domainId)))
         .returning();
-      if (!removed.length) throw new NotFoundError();
+      if (!removed[0]) throw new NotFoundError();
+      return removed[0];
     });
+    await this.domainSetup?.syncCloudflareAddresses(alias.organizationId, alias.domainId);
   }
 
   async listMembers(actor: ActorContext, inboxId: string) {
@@ -328,6 +353,13 @@ export class InboxService {
     if (!domain && actor.credential === "apiKey") throw new DomainNotAllowedError();
     if (!domain) throw new ValidationError("Select a verified domain");
     return domain;
+  }
+
+  private async routingDomains(tx: Transaction, inbox: typeof inboxes.$inferSelect) {
+    const aliases = await tx.selectDistinct({ domainId: inboxAliases.domainId }).from(inboxAliases).where(and(
+      eq(inboxAliases.organizationId, inbox.organizationId), eq(inboxAliases.inboxId, inbox.id), eq(inboxAliases.active, true),
+    ));
+    return new Set([inbox.domainId, ...aliases.map(alias => alias.domainId)]);
   }
 
   // Deletion cascades to aliases and changing active status changes routing for them.

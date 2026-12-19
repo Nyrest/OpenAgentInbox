@@ -16,6 +16,7 @@ export * from "./dns-hosts";
 export * from "./dns-records";
 export * from "./resend-domains";
 export * from "./resend-webhooks";
+export { ResendSetupError, type ResendSetupProblem } from "./resend-setup";
 
 export function createInboundProvider(driver: ProviderDriver, fields: ProviderFields, options?: SesOptions): InboundProvider {
   switch (driver) {

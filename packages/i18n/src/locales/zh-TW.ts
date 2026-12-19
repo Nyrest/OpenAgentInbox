@@ -234,6 +234,12 @@ export const zhTW: TranslationCatalog = {
       pasteToken: "貼上 API 權杖",
       pasteKey: "貼上 API 金鑰",
       permissionsIncluded: "包含的權限",
+      checkLabels: {
+        zoneSettings: "Email Routing 設定",
+        routingRules: "Email Routing 規則",
+        workers: "Workers",
+        sending: "Email Sending",
+      },
       checks: {
         token: "權杖有效",
         zones: "可檢視你的網域",
@@ -261,6 +267,9 @@ export const zhTW: TranslationCatalog = {
       instructionsUnavailable: "暫時無法載入設定說明。",
       automaticHint: "填寫服務商憑證後，OpenAgentInbox 會自動完成郵件設定。",
       manualHint: "你在服務商處完成郵件設定後，由 OpenAgentInbox 進行驗證。",
+      endpointRejected: "Resend 拒絕了我們的 Webhook 網址。請在設定中檢查公開 HTTPS 網址，然後重試。",
+      invalidWebhook: "Resend 回傳的 Webhook 資訊無法使用。請在 Resend 中檢查該 Webhook，然後重試。",
+      webhookSaveFailed: "Webhook 已在 Resend 建立，但未能在此處儲存，請重試。",
       permissions: {
         workersScripts: "Account · Workers Scripts: Edit",
         zone: "Zone · Zone: Read",
@@ -1076,6 +1085,8 @@ export const zhTW: TranslationCatalog = {
       askAdmin: "請聯絡系統管理員在設定中填寫公開網址。",
     },
     results: {
+      storage: "來信私有儲存空間",
+      subscription: "通知訂閱",
       done: "已完成",
       failed: "未成功",
       steps: {

@@ -234,6 +234,12 @@ export const zhCN: TranslationCatalog = {
       pasteToken: "粘贴 API 令牌",
       pasteKey: "粘贴 API 密钥",
       permissionsIncluded: "包含的权限",
+      checkLabels: {
+        zoneSettings: "Email Routing 设置",
+        routingRules: "Email Routing 规则",
+        workers: "Workers",
+        sending: "Email Sending",
+      },
       checks: {
         token: "令牌有效",
         zones: "可查看你的域名",
@@ -261,6 +267,9 @@ export const zhCN: TranslationCatalog = {
       instructionsUnavailable: "暂时无法加载配置说明。",
       automaticHint: "填写服务商凭据后，OpenAgentInbox 会自动完成邮件配置。",
       manualHint: "你在服务商处完成邮件配置后，由 OpenAgentInbox 进行验证。",
+      endpointRejected: "Resend 拒绝了我们的 Webhook 地址。请在设置中检查公网 HTTPS 地址，然后重试。",
+      invalidWebhook: "Resend 返回的 Webhook 信息无法使用。请在 Resend 中检查该 Webhook，然后重试。",
+      webhookSaveFailed: "Webhook 已在 Resend 创建，但未能在此处保存，请重试。",
       permissions: {
         workersScripts: "Account · Workers Scripts: Edit",
         zone: "Zone · Zone: Read",
@@ -1076,6 +1085,8 @@ export const zhCN: TranslationCatalog = {
       askAdmin: "请联系系统管理员在设置中填写公网地址。",
     },
     results: {
+      storage: "来信私有存储",
+      subscription: "通知订阅",
       done: "已完成",
       failed: "未成功",
       steps: {

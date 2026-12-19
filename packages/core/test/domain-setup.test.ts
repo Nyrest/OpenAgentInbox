@@ -50,7 +50,7 @@ let routingError: { code: number; message: string } | undefined;
 const cloudflareWrites: string[] = [];
 const routeZone = { id: "zone-mail", name: "example.com", status: "active", account: { id: "acct-1", name: "Acme" } };
 const enabledRoutingNames: string[] = [];
-const addressRules: { enabled: boolean; matchers: { type: string; field: string; value: string }[]; actions: unknown[] }[] = [];
+const addressRules: { id: string; enabled: boolean; matchers: { type: string; field: string; value: string }[]; actions: unknown[] }[] = [];
 let failingAddress: string | undefined;
 const cloudflareRecords: { id: string; type: string; name: string; content: string; priority?: number; ttl: number }[] = [];
 const cloudflareBatches: { deletes: { id: string }[]; patches: unknown[]; posts: { type: string; name: string; content: string }[] }[] = [];
@@ -176,9 +176,14 @@ async function fakeFetch(input: string | URL, init?: RequestInit): Promise<Respo
       if (method === "POST") {
         const rule = JSON.parse(String(init?.body));
         if (rule.matchers[0]?.value === failingAddress) throw new Error("Cloudflare is unavailable");
-        addressRules.push(rule);
+        addressRules.push({ ...rule, id: "rule-" + nextRecord++ });
       }
       return json({ success: true, result: addressRules });
+    }
+    if (routePath.startsWith("/rules/rule-") && method === "DELETE") {
+      const index = addressRules.findIndex(rule => routePath === "/rules/" + rule.id);
+      if (index < 0) return json({ success: false }, 404);
+      return json({ success: true, result: addressRules.splice(index, 1)[0] });
     }
     if (routePath === "/rules/catch_all") {
       if (method === "PUT") {
@@ -771,7 +776,7 @@ describe("DomainSetupService", () => {
     await providers.remove(owner, "dom-a", provider.id);
   });
 
-  test("foreign forward and Worker catch-alls block both lanes, even with stale routing choices", async () => {
+  test("foreign forward and Worker catch-alls only block setup when catch-all routing is needed", async () => {
     const name = "protected.example";
     const domain = await domainService.create(owner, "dom-a", { name });
     const provider = await providers.create(owner, "dom-a", {
@@ -792,35 +797,177 @@ describe("DomainSetupService", () => {
       },
     });
     routing.enabled = true;
+    plusEnabled = true;
     const before = cloudflareWrites.length;
-    await service.link(owner, "dom-a", domain.id, { providerId: provider.id, sendProviderId: provider.id });
-    await connection.db.update(domains).set({ setupDetails: { cloudflareAddressProvider: provider.id } }).where(eq(domains.id, domain.id));
+    await service.link(owner, "dom-a", domain.id, { providerId: provider.id, sendProviderId: null });
     for (action of [action, { type: "worker", value: ["other-worker"] }]) {
-      const view = await service.view(owner, "dom-a", domain.id);
-      expect(view.services.sending?.reason).toBe("cloudflareManagesSending");
-      expect(view.cloudflareRecords).toEqual([]);
-      for (const choice of [undefined, "all", "addresses"] as const) {
+      for (const choice of [undefined, "addresses"] as const) {
         const checked = await service.check(owner, "dom-a", domain.id, choice);
-        expect(checked.services.receiving).toMatchObject({
-          status: "action", reason: "cloudflareCatchAllConflict", requiresDashboard: true,
-        });
+        expect(checked.ready).toBe(true);
+        expect(checked.services.receiving).toMatchObject({ status: "ready", reason: "cloudflareAwaitingAddresses" });
+        expect(checked.native.some(row => row.state === "unknown")).toBe(false);
+        expect(checked.native).toContainEqual(expect.objectContaining({ key: "routingMode", value: "addresses" }));
+        expect(checked.native).toContainEqual(expect.objectContaining({ key: "catchAllTarget", state: "notNeeded", value: "conflict" }));
       }
-      expect((await service.autoConfigure(owner, "dom-a", domain.id, {})).status).toBe("changed");
-      cfSending.name = name;
-      await service.check(owner, "dom-a", domain.id);
-      cfSending.name = "";
+      const blocked = await service.check(owner, "dom-a", domain.id, "all");
+      expect(blocked.ready).toBe(false);
+      expect(blocked.services.receiving).toMatchObject({
+        status: "action", reason: "cloudflareCatchAllConflict", requiresDashboard: true,
+      });
+      expect(blocked.native.some(row => row.state === "unknown")).toBe(false);
+      expect(blocked.native).toContainEqual(expect.objectContaining({ key: "routingMode", value: "catchAll" }));
+      expect(blocked.native).toContainEqual(expect.objectContaining({ key: "catchAllTarget", state: "action", fix: "dashboard" }));
+      expect(blocked.services.receiving?.canUseAddresses).toBe(true);
+      for (const refreshed of [
+        await service.view(owner, "dom-a", domain.id),
+        await service.check(owner, "dom-a", domain.id, undefined, false),
+        await service.check(owner, "dom-a", domain.id),
+      ]) {
+        expect(refreshed.ready).toBe(false);
+        expect(refreshed.services.receiving?.reason).toBe("cloudflareCatchAllConflict");
+      }
+      expect((await service.check(owner, "dom-a", domain.id, "addresses")).ready).toBe(true);
+      expect((await service.check(owner, "dom-a", domain.id)).ready).toBe(true);
       expect(cloudflareWrites.slice(before)).toEqual([]);
     }
+    // A first inbox must sync even without a saved routing choice or an existing literal rule.
+    await connection.db.update(domains).set({ setupDetails: {} }).where(eq(domains.id, domain.id));
+    const local = new InboxService(connection.db, authz, service);
+    const inbox = await local.create(owner, "dom-a", { domainId: domain.id, localPart: "sales" });
+    const alias = await local.addAlias(owner, inbox.id, { domainId: domain.id, localPart: "help" });
+    expect(addressRules.slice(-2).map(rule => rule.matchers[0])).toEqual([inbox.email, "help@" + name].map(value => ({
+      type: "literal", field: "to", value,
+    })));
+    expect((await service.check(owner, "dom-a", domain.id)).ready).toBe(true);
+    const savedReady = async () => (await service.summaries(owner, "dom-a")).find(row => row.id === domain.id)?.setupReady;
+    expect(await savedReady()).toBe(true);
+    await local.update(owner, inbox.id, { isCatchAll: true });
+    expect(await savedReady()).toBe(false);
+    await local.update(owner, inbox.id, { isCatchAll: false });
+    expect(await savedReady()).toBe(true);
+    const routed = () => addressRules.flatMap(rule => rule.matchers.map(m => m.value))
+      .filter(email => email.endsWith("@" + name)).sort();
+    await local.update(owner, inbox.id, { localPart: "billing" });
+    expect(routed()).toEqual(["billing@" + name, "help@" + name]);
+    await local.updateAlias(owner, inbox.id, alias.id, { localPart: "contact" });
+    expect(routed()).toEqual(["billing@" + name, "contact@" + name]);
+    await local.updateAlias(owner, inbox.id, alias.id, { active: false });
+    expect(routed()).toEqual(["billing@" + name]);
+    await local.updateAlias(owner, inbox.id, alias.id, { active: true });
+    expect(routed()).toEqual(["billing@" + name, "contact@" + name]);
+    await local.update(owner, inbox.id, { active: false });
+    expect(routed()).toEqual([]);
+    await local.update(owner, inbox.id, { active: true });
+    expect(routed()).toEqual(["billing@" + name, "contact@" + name]);
+    await local.removeAlias(owner, inbox.id, alias.id);
+    expect(routed()).toEqual(["billing@" + name]);
+    await local.addAlias(owner, inbox.id, { domainId: domain.id, localPart: "help" });
+    await local.update(owner, inbox.id, { isCatchAll: true });
+    const both = await service.link(owner, "dom-a", domain.id, { providerId: provider.id, sendProviderId: provider.id });
+    expect(both.services.sending?.reason).toBe("cloudflareManagesSending");
+    expect(both.cloudflareRecords).toEqual([]);
+    expect((await service.check(owner, "dom-a", domain.id)).services.receiving?.reason).toBe("cloudflareCatchAllConflict");
+    await local.remove(owner, inbox.id);
+    expect(routed()).toEqual([]);
+    expect(cloudflareWrites.slice(before).every(write => /^(POST .*\/rules|DELETE .*\/rules\/rule-\d+)$/.test(write))).toBe(true);
     action = { type: "drop", value: [] };
+    const beforeReverse = cloudflareWrites.length;
     cloudflareRecords.push({ type: "CNAME", name: "cf-bounce." + name, content: "other.net", id: "clash", ttl: 1 });
     const reverse = await service.check(owner, "dom-a", domain.id, "all");
     expect(reverse.services.sending?.requiresDashboard).toBe(true);
-    expect(cloudflareWrites.slice(before)).toEqual([]);
+    expect(cloudflareWrites.slice(beforeReverse)).toEqual([]);
     cloudflareRecords.pop();
+    plusEnabled = false;
     routing.enabled = false;
     await domainService.remove(owner, "dom-a", domain.id);
     await providers.remove(owner, "dom-a", provider.id);
   });
+
+  for (const scenario of ["concurrent renames", "403 during rename", "503 on create", "200 rules"] as const) {
+    test(`Cloudflare address sync preserves routing and readiness under ${scenario}`, async () => {
+      const name = "sync-" + scenario.replaceAll(" ", "-") + ".example";
+      const domain = await domainService.create(owner, "dom-a", { name });
+      const provider = await providers.create(owner, "dom-a", {
+        driver: "cloudflare", name, fields: {
+          accountId: routeZone.account.id, apiToken: cloudflareToken, workerName: "sync-worker", webhookSecret: "cf".repeat(32),
+        },
+      });
+      let failed = false;
+      let pause = false;
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const service = new DomainSetupService(connection.db, authz, providers, domainService, {
+        confirmationSecret: "sync", encryptionKey, dns, createAwsClient: () => fakeAws,
+        async fetch(input, init) {
+          const path = new URL(input).pathname;
+          const ok = (result: unknown) => json({ success: true, result, result_info: { total_pages: 1 } });
+          if (path.endsWith("/zones")) {
+            if (pause) {
+              pause = false;
+              entered.resolve();
+              await resume.promise;
+            }
+            return ok([{ ...routeZone, name }]);
+          }
+          if (path.endsWith("/email/routing")) return ok({ enabled: true, status: "ready", support_subaddress: true });
+          if (path.endsWith("/rules/catch_all")) {
+            if (failed && scenario === "403 during rename") return json({ success: false, errors: [{ code: 10000 }] }, 403);
+            return ok({ enabled: true, actions: [{ type: "forward", value: ["external@example.net"] }] });
+          }
+          if (failed && path.endsWith("/rules")) {
+            if (scenario === "503 on create" && init?.method === "POST") return json({ success: false }, 503);
+            if (scenario === "200 rules" && (init?.method ?? "GET") === "GET") {
+              return ok([...addressRules, ...Array.from({ length: 199 }, (_, i) => ({
+                id: "manual-" + i, enabled: true, matchers: [{ type: "literal", field: "to", value: `user${i}@${name}` }],
+                actions: [{ type: "forward", value: ["external@example.net"] }],
+              }))]);
+            }
+          }
+          return fakeFetch(input, init);
+        },
+      });
+      const local = new InboxService(connection.db, authz, service);
+      const routed = () => addressRules.flatMap(rule => rule.matchers.map(m => m.value)).filter(email => email.endsWith("@" + name));
+      const details = async () => (await connection.db.select().from(domains).where(eq(domains.id, domain.id)))[0]!.setupDetails;
+      expect((await service.link(owner, "dom-a", domain.id, { providerId: provider.id, sendProviderId: null })).ready).toBe(true);
+      failed = scenario === "503 on create";
+      const inbox = await local.create(owner, "dom-a", { domainId: domain.id, localPart: "original" });
+      if (scenario === "concurrent renames") {
+        pause = true;
+        const first = local.update(owner, inbox.id, { localPart: "intermediate" });
+        await entered.promise;
+        const second = local.update(owner, inbox.id, { localPart: "final" });
+        // PGlite has one connection. Let the second request queue without waiting for it to commit.
+        const overtook = await Promise.race([second.then(() => true), Bun.sleep(50).then(() => false)]);
+        resume.resolve();
+        await Promise.all([first, second]);
+        expect(overtook).toBe(false);
+        expect((await local.get(owner, inbox.id)).email).toBe("final@" + name);
+        expect(routed()).toEqual(["final@" + name]);
+      } else {
+        if (!failed) {
+          failed = true;
+          await local.update(owner, inbox.id, { localPart: "renamed" });
+        }
+        const reason = scenario === "200 rules" ? "cloudflareRuleLimit" : "vendorError";
+        expect(await details()).toMatchObject({ setupReady: false, cloudflareAddressRetry: reason });
+        expect(routed()).toEqual(scenario === "503 on create" ? [] : [inbox.email]);
+        const view = await service.view(owner, "dom-a", domain.id);
+        expect(view.ready).toBe(false);
+        expect(view.services.receiving?.reason).toBe(reason);
+        await service.recheckPending();
+        expect(await details()).toMatchObject({ setupReady: false, cloudflareAddressRetry: reason });
+        failed = false;
+        await service.recheckPending();
+        expect(routed()).toEqual([scenario === "503 on create" ? inbox.email : "renamed@" + name]);
+      }
+      expect((await details()).cloudflareAddressRetry).toBeUndefined();
+      expect((await details()).setupReady).toBe(true);
+      await local.remove(owner, inbox.id);
+      await domainService.remove(owner, "dom-a", domain.id);
+      await providers.remove(owner, "dom-a", provider.id);
+    });
+  }
 
   test("leaves existing MX and SPF untouched and verifies routing after Cloudflare resolves conflicts", async () => {
     const domain = await domainService.create(owner, "dom-a", { name: routeZone.name });
@@ -862,7 +1009,7 @@ describe("DomainSetupService", () => {
     expect(routing.ruleWrites).toBe(1);
 
     routing.worker = "existing-worker";
-    expect((await setup.check(owner, "dom-a", domain.id)).services.receiving?.reason).toBe("cloudflareCatchAllConflict");
+    expect((await setup.check(owner, "dom-a", domain.id, "all")).services.receiving?.reason).toBe("cloudflareCatchAllConflict");
     expect(routing.worker).toBe("existing-worker");
     routing.worker = "";
     expect((await setup.check(owner, "dom-a", domain.id, "addresses")).services.receiving).toMatchObject({

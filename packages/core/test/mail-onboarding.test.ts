@@ -27,6 +27,7 @@ const incomingDomains = new Map<string, unknown>();
 const hooks = new Map<string, { id: string; events: string[]; endpoint: string }>();
 const vendorCalls: string[] = [];
 const awsCalls: string[] = [];
+let resendFailure: { path: string; response: Response } | undefined;
 let problem: "cfSending" | "cfPermission" | "resendWebhook" | "awsCredentials" | "awsPermission" | "awsProvisioning" | undefined;
 
 const dns: LiveDnsResolver = {
@@ -43,6 +44,7 @@ async function fakeFetch(input: string | URL, init?: RequestInit): Promise<Respo
   const path = url.pathname.replace(/^\/client\/v4/, "");
   vendorCalls.push(`${method} ${path}`);
   if (url.hostname === "api.resend.com") {
+    if (resendFailure?.path === method + " " + path) return resendFailure.response.clone();
     if (!auth?.startsWith("Bearer re_valid")) return Response.json({ message: "Invalid API key" }, { status: 401 });
     if (path === "/domains" && method === "GET") return Response.json({ data: [...incomingDomains.values()] });
     if (path === "/domains" && method === "POST") {
@@ -139,6 +141,7 @@ beforeAll(async () => {
 beforeEach(() => {
   publicOrigin = origin;
   problem = undefined;
+  resendFailure = undefined;
   ns.clear();
   mx.clear();
   hooks.clear();
@@ -318,6 +321,40 @@ test("keeps a Resend connection with a failed vendor step and retries with the s
   expect(await service.connectAccount(actor, org, input)).toMatchObject({
     ok: true, reused: true, connection: { id: failed.connection.id }, steps: [{ id: "events", status: "done" }],
   });
+});
+
+test("Resend surfaces access and throttling failures before saving credentials", async () => {
+  const org = await createOrg();
+  const input = { driver: "resend", apiKey: resendKey, roles } as const;
+  resendFailure = { path: "GET /domains", response: Response.json({ name: "restricted_api_key",
+    message: "This API key is restricted to only send emails." }, { status: 401 }) };
+  expect(await service.connectAccount(actor, org, input)).toMatchObject({ ok: false, problem: "permission" });
+  resendFailure = { path: "GET /domains", response: Response.json({ name: "rate_limit_exceeded" },
+    { status: 429, headers: { "retry-after": "30" } }) };
+  expect(await service.connectAccount(actor, org, input)).toMatchObject({ ok: false, problem: "rateLimited" });
+  resendFailure = { path: "GET /domains", response: new Response("<html>Bad gateway</html>") };
+  expect(await service.connectAccount(actor, org, input)).toMatchObject({ ok: false, problem: "vendor", message: "Provider returned an invalid response" });
+  expect(await providers.list(actor, org)).toEqual([]);
+});
+
+test("Resend step failures retain actionable details and redact both credentials", async () => {
+  const org = await createOrg();
+  const input = { driver: "resend", apiKey: resendKey, roles } as const;
+  for (const [response, expected] of [
+    [Response.json({ object: "webhook", id: "hook" }), { problem: "invalidResponse" }],
+    [Response.json({ id: "hook", signing_secret: "malformed" }), { problem: "invalidResponse" }],
+    [Response.json({ name: "invalid_permission" }, { status: 403 }), { problem: "permission" }],
+    [Response.json({ name: "validation_error", message: "Invalid endpoint URL" }, { status: 422 }),
+      { problem: "endpoint", message: "Invalid endpoint URL" }],
+    [Response.json({ name: "invalid_parameter", message: `Invalid events ${resendKey} ${signingSecret}` }, { status: 422 }),
+      { problem: "vendor", message: "Invalid events [redacted] [redacted]" }],
+  ] as const) {
+    resendFailure = { path: "POST /webhooks", response };
+    const result = await service.connectAccount(actor, org, input);
+    expect(result).toMatchObject({ ok: true, steps: [{ id: "events", status: "failed", ...expected }] });
+    expect(JSON.stringify(result)).not.toContain(resendKey);
+    expect(JSON.stringify(result)).not.toContain(signingSecret);
+  }
 });
 
 test("connects SES and reuses exact credentials when repeating provisioning", async () => {

@@ -1,64 +1,92 @@
 import { ValidationError } from "@openagentinbox/shared";
-import { parseObject, ProviderError, requestJson, textField, type ProviderFetch } from "./common";
+import { parseObject, textField, type ProviderFetch } from "./common";
+import { ResendSetupError, resendSetupAttempt, resendSetupRequest, retryResendSetup } from "./resend-setup";
 
 export const RESEND_WEBHOOK_EVENTS = [
   "email.received", "email.sent", "email.delivered", "email.delivery_delayed", "email.bounced", "email.complained", "email.failed", "email.suppressed",
 ];
 
 export class ResendWebhooksClient {
-  private readonly authorization: string;
+  private readonly apiKey: string;
 
   constructor(apiKey: string, private readonly fetcher: ProviderFetch = fetch) {
     if (!/^[\x21-\x7e]{8,512}$/.test(apiKey.trim())) throw new ValidationError("This doesn't look like a Resend API key");
-    this.authorization = `Bearer ${apiKey.trim()}`;
+    this.apiKey = apiKey.trim();
   }
 
   async ensure(endpoint: string, events: string[]): Promise<{ id: string; signingSecret: string; created: boolean }> {
-    const existing = await this.find(endpoint);
+    const candidates = await this.find(endpoint);
     const wanted = [...new Set(events)];
-    let webhook: Record<string, unknown>;
-    if (existing) {
-      const id = textField(existing.id);
-      if (!id) throw new ProviderError("Resend returned a webhook without an ID", "temporary");
-      const path = `/webhooks/${encodeURIComponent(id)}`;
-      const current = Array.isArray(existing.events) ? new Set(existing.events) : new Set();
-      const eventsChanged = current.size !== wanted.length || wanted.some((event) => !current.has(event));
-      if (eventsChanged || existing.status === "disabled") {
-        await this.call(path, { method: "PATCH", body: JSON.stringify({
-          events: eventsChanged ? wanted : undefined,
-          status: existing.status === "disabled" ? "enabled" : undefined,
-        }) });
-      }
-      webhook = await this.call(path);
-    } else {
-      webhook = await this.call("/webhooks", { method: "POST", body: JSON.stringify({ endpoint, events: wanted }) });
+    let verified: Record<string, unknown> | undefined;
+    for (const id of candidates) {
+      verified = await this.reconcile(id, endpoint, wanted);
+      if (verified) break;
     }
+    const webhook = verified ?? await this.call("/webhooks", { method: "POST", body: JSON.stringify({ endpoint, events: wanted }) });
     const id = textField(webhook.id);
     const signingSecret = textField(webhook.signing_secret);
-    if (!id || !signingSecret) throw new ProviderError("Resend returned incomplete webhook details", "temporary");
-    return { id, signingSecret, created: !existing };
+    if (!id || !signingSecret) throw new ResendSetupError("invalidResponse", "Resend returned incomplete webhook details");
+    return { id, signingSecret, created: !verified };
   }
 
-  private async find(endpoint: string): Promise<Record<string, unknown> | undefined> {
+  private reconcile(id: string, endpoint: string, wanted: string[]) {
+    const path = `/webhooks/${encodeURIComponent(id)}`;
+    const retrieve = async (attempt: number) => {
+      try {
+        const current = await resendSetupAttempt(this.fetcher, path, this.apiKey, {}, attempt);
+        return current.id === id && current.endpoint === endpoint ? current : undefined;
+      } catch (error) {
+        if (error instanceof ResendSetupError && error.responseCode === "404") return undefined;
+        throw error;
+      }
+    };
+    // A list entry can be stale. Repeat the ownership check after any throttled write, too.
+    return retryResendSetup(async attempt => {
+      let webhook = await retrieve(attempt);
+      if (!webhook) return undefined;
+      const current = new Set(Array.isArray(webhook.events) ? webhook.events : []);
+      const eventsChanged = current.size !== wanted.length || wanted.some(event => !current.has(event));
+      if (eventsChanged || webhook.status === "disabled") {
+        await resendSetupAttempt(this.fetcher, path, this.apiKey, { method: "PATCH", body: JSON.stringify({
+          events: eventsChanged ? wanted : undefined,
+          status: webhook.status === "disabled" ? "enabled" : undefined,
+        }) }, attempt);
+        if (!webhook.signing_secret) {
+          webhook = await retrieve(attempt);
+          if (!webhook) return undefined;
+        }
+      }
+      if (webhook.signing_secret == null || webhook.signing_secret === "") {
+        webhook = await resendSetupAttempt(this.fetcher, path + "/signing-secret/rotate", this.apiKey, { method: "POST" }, attempt);
+        if (webhook.id !== id) throw new ResendSetupError("invalidResponse", "Unexpected rotated webhook ID");
+      }
+      return webhook;
+    });
+  }
+
+  private async find(endpoint: string): Promise<Set<string>> {
     let path = "/webhooks";
+    const matches = new Set<string>();
     const cursors = new Set<string>();
     for (;;) {
       const list = await this.call(path);
-      if (!Array.isArray(list.data)) throw new ProviderError("Resend returned an invalid webhook list", "temporary");
+      if (!Array.isArray(list.data)) throw new ResendSetupError("invalidResponse", "Resend returned an invalid webhook list");
       const entries = list.data.map(parseObject);
-      const match = entries.find((entry) => entry.endpoint === endpoint);
-      if (match || list.has_more !== true) return match;
+      for (const entry of entries) {
+        if (entry.endpoint !== endpoint) continue;
+        const id = textField(entry.id);
+        if (!id || !/^[\w-]+$/.test(id)) throw new ResendSetupError("invalidResponse", "Invalid webhook ID");
+        matches.add(id);
+      }
+      if (list.has_more !== true) return matches;
       const after = textField(entries.at(-1)?.id);
-      if (!after || cursors.has(after)) throw new ProviderError("Resend returned an invalid webhook cursor", "temporary");
+      if (!after || cursors.has(after)) throw new ResendSetupError("invalidResponse", "Resend returned an invalid webhook cursor");
       cursors.add(after);
       path = `/webhooks?${new URLSearchParams({ limit: "100", after })}`;
     }
   }
 
   private call(path: string, init: RequestInit = {}) {
-    return requestJson(this.fetcher, `https://api.resend.com${path}`, {
-      ...init,
-      headers: { authorization: this.authorization, "content-type": "application/json" },
-    });
+    return resendSetupRequest(this.fetcher, path, this.apiKey, init);
   }
 }

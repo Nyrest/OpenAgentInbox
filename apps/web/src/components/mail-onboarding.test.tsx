@@ -4,6 +4,7 @@ import { createI18n } from '@openagentinbox/i18n'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nextProvider } from 'react-i18next'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { StepResults } from './provider-setup'
 import { CloudflareChecklist, ConnectAccountFeedback, createReceiveChallenge, MailPlanStep, SetupModeChoice } from './mail-onboarding'
 
 test('mail onboarding plan recommends a subdomain for existing mail and disables Cloudflare on other DNS hosts', () => {
@@ -63,6 +64,51 @@ test('ConnectAccountCard feedback renders the missing Cloudflare permissions by 
   expect(markup).not.toContain(i18n.t('onboarding.connect.permissions.zoneSettings'))
 })
 
+test('provider steps reserve completion labels for successful steps', () => {
+  const i18n = createI18n('en')
+  const ids = ['events', 'worker', 'storage', 'subscription'] as const
+  const render = (status: 'done' | 'failed' | 'pending') => renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <StepResults steps={ids.map(id => ({ id, status }))} />
+    </I18nextProvider>,
+  )
+  const done = render('done')
+  for (const markup of [render('pending'), render('failed')]) {
+    for (const id of ids) {
+      const label = i18n.t(`providerSetup.results.steps.${id}`)
+      expect(done).toContain(label)
+      expect(markup).not.toContain(label)
+    }
+    expect(markup).toContain('Delivery tracking')
+    expect(markup).toContain('Email Worker')
+    expect(markup).toContain('Private storage for incoming mail')
+    expect(markup).toContain('Notification subscription')
+  }
+})
+
+test('failed setup steps explain invalid webhook details and always show a reason', () => {
+  const i18n = createI18n('en')
+  const markup = renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <StepResults steps={[
+        { id: 'events', status: 'failed', problem: 'invalidResponse' },
+        { id: 'events', status: 'failed', problem: 'rateLimited' },
+        { id: 'events', status: 'failed', problem: 'permission' },
+        { id: 'events', status: 'failed', problem: 'endpoint', message: 'Invalid endpoint' },
+        { id: 'worker', status: 'failed', message: 'Worker upload denied' },
+        { id: 'storage', status: 'failed', message: '  ' },
+      ]} />
+    </I18nextProvider>,
+  ).replaceAll('&#x27;', "'")
+  expect(markup).toContain(i18n.t('onboarding.connect.invalidWebhook'))
+  expect(markup).toContain(i18n.t('settings.decisionErrors.rate_limited'))
+  expect(markup).toContain(i18n.t('onboarding.connect.resendInstructions'))
+  expect(markup).toContain(i18n.t('onboarding.connect.endpointRejected'))
+  expect(markup).toContain('Invalid endpoint')
+  expect(markup).toContain('Worker upload denied')
+  expect(markup).toContain(i18n.t('onboarding.connect.vendorError'))
+})
+
 test('Cloudflare has no manual setup choice', () => {
   expect(renderToStaticMarkup(
     <I18nextProvider i18n={createI18n('en')}>
@@ -103,6 +149,15 @@ test('Cloudflare checklist distinguishes missing access, unavailable sending and
     </I18nextProvider>,
   )
   const markup = render('incomplete')
+  expect(markup).toContain('DNS records')
+  expect(markup).not.toContain('Can read DNS records')
+  expect(markup).not.toContain('Can use Email Sending')
+  const pending = renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}><CloudflareChecklist retry={() => {}} /></I18nextProvider>,
+  )
+  expect(pending).toContain('API token')
+  expect(pending).not.toContain('Token is active')
+  expect(pending).not.toContain('Can ')
   expect(markup).toContain('Add Zone · DNS: Read to this token')
   expect(markup).toContain('available on this Cloudflare account yet')
   expect(markup).toContain('https://dash.cloudflare.com/profile/api-tokens')

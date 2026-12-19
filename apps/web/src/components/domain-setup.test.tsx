@@ -229,10 +229,17 @@ test('managed routing exposes both address choices only when the catch-all is av
   expect(conflict).toContain(i18n.t('providerSetup.cloudflare.catchAllTitle'))
   expect(conflict).not.toContain(i18n.t('providerSetup.cloudflare.routingAddresses'))
   expect(conflict).not.toContain(i18n.t('providerSetup.cloudflare.routingAll'))
+  view.native[0]!.state = 'ok'
+  view.native[0]!.fix = undefined
+  view.services.receiving!.canUseAddresses = true
+  expect(render()).toContain(i18n.t('providerSetup.cloudflare.routingAddresses'))
+  expect(render()).not.toContain(i18n.t('providerSetup.cloudflare.routingAll'))
 })
 
 test('specific routing and sending reasons show actionable guidance and preview codes', () => {
   const { render, view } = setupFixture()
+  view.services.receiving!.reason = 'vendorError'
+  expect(render()).toContain(renderToStaticMarkup(i18n.t('onboarding.connect.stepFailed')))
   for (const reason of ['cloudflareSubdomainLiteralOnly', 'cloudflareRuleLimit', 'cloudflareNonCloudflareMx', 'cloudflareDomainLimit'] as const) {
     view.services.receiving!.reason = reason
     const html = render()
@@ -257,6 +264,7 @@ test('Cloudflare apex with two address rules can continue before the first inbox
   view.native = [
     { role: 'receive', provider: 'cloudflare', key: 'addressRules', state: 'ok', value: 2, dashboardUrl },
     { role: 'receive', provider: 'cloudflare', key: 'routingMode', state: 'ok', value: 'addresses', dashboardUrl },
+    { role: 'receive', provider: 'cloudflare', key: 'catchAllTarget', state: 'notNeeded', value: 'conflict', dashboardUrl },
   ]
   const base = view.records[0]!
   view.records = (['receiving', 'sending'] as const).flatMap(group => {
@@ -270,6 +278,9 @@ test('Cloudflare apex with two address rules can continue before the first inbox
   const button = new RegExp(`<button[^>]*>${i18n.t('common.continue')}</button>`)
   view.ready = true
   const ready = render()
+  expect(ready).toContain(i18n.t('domains.native.conflict'))
+  expect(ready).toContain(i18n.t('domains.native.notNeeded'))
+  expect(ready).not.toContain(i18n.t('providerSetup.cloudflare.catchAllTitle'))
   expect(ready).toContain(i18n.t('domains.records.readyTitle', { domain: name }))
   expect(ready.match(button)?.[0]).toBeDefined()
   expect(ready.match(button)?.[0]).not.toContain(' disabled=""')

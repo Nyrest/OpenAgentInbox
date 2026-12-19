@@ -100,26 +100,53 @@ export function NumberedStep({ n, children }: { n: number; children: ReactNode }
   )
 }
 
-export function StepResults({ steps }: { steps: SetupStepResult[] }) {
+const stepLabels = {
+  worker: 'domains.native.worker',
+  events: 'providers.cap.deliveryEvents',
+  storage: 'providerSetup.results.storage',
+  subscription: 'providerSetup.results.subscription',
+} as const
+
+type DisplayStep = SetupStepResult | { id: SetupStepResult['id']; status: 'pending'; message?: string }
+
+export function StepResults({ steps, region }: { steps: DisplayStep[]; region?: string }) {
   const { t } = useTranslation()
+  function failureReason(step: SetupStepResult) {
+    switch (step.problem) {
+      case 'permission': return t('onboarding.connect.resendInstructions')
+      case 'rateLimited': return t('settings.decisionErrors.rate_limited')
+      case 'endpoint': return t('onboarding.connect.endpointRejected')
+      case 'invalidResponse': return t('onboarding.connect.invalidWebhook')
+      case 'saveFailed': return t('onboarding.connect.webhookSaveFailed')
+      case 'receivingUnavailable': return region ? t('providerSetup.ses.receiveUnavailable', { region }) : t('onboarding.connect.vendorError')
+      default: return step.message?.trim() ? null : t('onboarding.connect.vendorError')
+    }
+  }
   return (
     <ul className="divide-y divide-border/70 rounded-xl border border-border/80">
       {steps.map((step, index) => {
-        const Icon = step.status === 'done' ? CheckCircle2 : XCircle
+        const Icon = step.status === 'done' ? CheckCircle2 : step.status === 'pending' ? Loader2 : XCircle
+        const reason = step.status === 'failed' && failureReason(step)
         return (
           <li key={`${step.id}-${index}`} className="flex items-start gap-3 px-4 py-3">
             <Icon
               className={cn(
                 'mt-0.5 size-4 shrink-0',
                 step.status === 'done' && 'text-success',
+                step.status === 'pending' && 'animate-spin text-muted-foreground',
                 step.status === 'failed' && 'text-destructive',
               )}
             />
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium">{t(`providerSetup.results.steps.${step.id}`)}</p>
-              {step.message && <p className="mt-0.5 text-xs text-muted-foreground break-words">{step.message}</p>}
+              <p className="text-sm font-medium">
+                {step.status === 'done' ? t(`providerSetup.results.steps.${step.id}`) : t(stepLabels[step.id])}
+              </p>
+              {reason && <p className="mt-0.5 text-xs text-destructive break-words">{reason}</p>}
+              {step.message?.trim() && <p className="mt-0.5 text-xs text-muted-foreground break-words">{step.message}</p>}
             </div>
-            <span className="text-2xs text-muted-foreground shrink-0">{t(`providerSetup.results.${step.status}`)}</span>
+            <span className="text-2xs text-muted-foreground shrink-0">
+              {step.status === 'pending' ? t('common.pending') : t(`providerSetup.results.${step.status}`)}
+            </span>
           </li>
         )
       })}

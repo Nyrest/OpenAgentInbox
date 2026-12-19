@@ -95,6 +95,31 @@ test("Cloudflare plan flags MX that would be replaced, SPF changes, a foreign ca
   await expect(new CloudflareSetupClient(token, fetcher).enableRouting(plan)).rejects.toThrow("Review");
 });
 
+test("enabling routing preserves an external catch-all and still checks DNS and permissions", async () => {
+  const { fetcher, calls } = cloudflareFake({
+    "GET /zones/zone1/email/routing": () => ok({ enabled: false }),
+    "GET /zones/zone1/email/routing/dns": () => ok([
+      { type: "MX", name: "@", content: "route1.mx.cloudflare.net", priority: 10 },
+      { type: "TXT", name: "@", content: "v=spf1 include:_spf.mx.cloudflare.net ~all" },
+    ]),
+    "GET /zones/zone1/dns_records": () => ok([]),
+    "GET /zones/zone1/email/routing/rules": () => ok([]),
+    "GET /zones/zone1/email/routing/rules/catch_all": () => ok({
+      enabled: true, actions: [{ type: "forward", value: ["owner@elsewhere.net"] }],
+    }),
+    "POST /zones/zone1/email/routing/dns": () => ok({ enabled: true }),
+  });
+  const client = new CloudflareSetupClient(token, fetcher);
+  const plan = await client.plan(zone, "worker");
+  expect(plan.catchAllConflict).toBe(true);
+  await expect(client.enableRouting({ ...plan, dnsConflict: true })).rejects.toThrow("Review");
+  await expect(client.enableRouting({ ...plan, missingPermissions: ["emailRoutingRules"] })).rejects.toThrow("Review");
+  await client.enableRouting(plan);
+  expect(calls.filter(call => call.method !== "GET")).toEqual([
+    { method: "POST", path: "/zones/zone1/email/routing/dns", body: { name: zone.name } },
+  ]);
+});
+
 test("Cloudflare subdomain plans use the closest zone and ignore routing rules for neighboring domains", async () => {
   const domain = "agents.example.com";
   const zones = [zone, { ...zone, id: "child", name: domain }, { ...zone, id: "foreign", name: domain, accountId: "other" }];
@@ -194,6 +219,60 @@ test("address routing respects foreign rules and finds this Worker beyond the fi
   const writes = calls.filter((call) => call.method !== "GET");
   expect(writes.map((call) => call.method)).toEqual(["POST"]);
   expect(writes[0]!.body).toMatchObject({ matchers: literal("new@example.com") });
+});
+
+test("manual rules targeting our Worker are never adopted, enabled or removed", async () => {
+  const address = "manual@example.com";
+  const rule = { id: "manual", name: "Customer rule", enabled: false,
+    matchers: [{ type: "literal", field: "to", value: address }], actions: [{ type: "worker", value: ["ours"] }] };
+  const { calls, fetcher } = cloudflareFake({ "GET /zones/zone1/email/routing/rules": () => ok([rule]) });
+  const client = new CloudflareSetupClient(token, fetcher);
+  await expect(client.routeAddresses(zone.id, "ours", [address], zone.name)).rejects.toThrow("already handles");
+  await client.routeAddresses(zone.id, "ours", [], zone.name);
+  rule.enabled = true;
+  expect(await client.routeAddresses(zone.id, "ours", [address], zone.name)).toBe(1);
+  await client.routeAddresses(zone.id, "ours", [], zone.name);
+  expect(calls.filter(call => call.method !== "GET")).toEqual([]);
+});
+
+test("at the 200-rule limit a replacement fails without freeing the old address", async () => {
+  const rules = Array.from({ length: 200 }, (_, n) => ({
+    id: "rule-" + n, name: "OpenAgentInbox old" + n + "@example.com", enabled: true,
+    matchers: [{ type: "literal", field: "to", value: "old" + n + "@example.com" }],
+    actions: [{ type: "worker", value: ["ours"] }],
+  }));
+  const { calls, fetcher } = cloudflareFake({
+    "GET /zones/zone1/email/routing/rules": () => ok(rules, { result_info: { total_pages: 1 } }),
+  });
+  const client = new CloudflareSetupClient(token, fetcher);
+  await expect(client.routeAddresses(zone.id, "ours", ["new@example.com"], zone.name)).rejects.toMatchObject({
+    responseCode: "cloudflareRuleLimit",
+  });
+  expect(calls.filter(call => call.method !== "GET")).toEqual([]);
+});
+
+test("literal reconciliation adds the replacement before deleting only our stale single-address rule", async () => {
+  const literal = (value: string) => ({ type: "literal", field: "to", value });
+  const worker = { type: "worker", value: ["ours"] };
+  const old = { id: "old", name: "OpenAgentInbox old@example.com", enabled: true, matchers: [literal("old@example.com")], actions: [worker] };
+  const { calls, fetcher } = cloudflareFake({
+    "GET /zones/zone1/email/routing/rules": () => ok([
+      old,
+      { ...old, id: "manual", name: "Customer rule" },
+      { ...old, id: "other", actions: [{ type: "worker", value: ["another"] }] },
+      { ...old, id: "shared", actions: [worker, { type: "forward" }] },
+      { ...old, id: "multi", matchers: [...old.matchers, literal("second@example.com")] },
+      { ...old, id: "sub", name: "OpenAgentInbox old@sub.example.com", matchers: [literal("old@sub.example.com")] },
+      { ...old, id: "catch_all", matchers: [{ type: "all" }] },
+    ]),
+    "POST /zones/zone1/email/routing/rules": () => ok({}),
+    "DELETE /zones/zone1/email/routing/rules/old": () => ok(old),
+  });
+  await new CloudflareSetupClient(token, fetcher).routeAddresses(zone.id, "ours", ["new@example.com"], zone.name);
+  expect(calls.filter(call => call.method !== "GET").map(call => `${call.method} ${call.path}`)).toEqual([
+    "POST /zones/zone1/email/routing/rules",
+    "DELETE /zones/zone1/email/routing/rules/old",
+  ]);
 });
 
 test("Cloudflare API errors keep the vendor message so the user knows what to fix", async () => {

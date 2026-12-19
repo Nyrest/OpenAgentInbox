@@ -2,7 +2,7 @@ import { domains, providerConnections, type Db } from "@openagentinbox/db";
 import {
   cloudflareChecks, CloudflareApiError, CloudflareSetupClient, cloudflareWorkerName, createLiveDnsResolver, detectDnsHost, detectMailHost,
   lookupNameservers, matchingCloudflareZone, ResendDomainsClient, ResendWebhooksClient, RESEND_WEBHOOK_EVENTS, sesInboundMxRecord, validateAwsCredentials,
-  type AwsCredentials, type AwsSetupClient, type CloudflareZone, type DnsHost, type LiveDnsResolver, type MailHost,
+  ProviderError, ResendSetupError, type AwsCredentials, type AwsSetupClient, type CloudflareZone, type DnsHost, type LiveDnsResolver, type MailHost,
   type ProviderDriver, type ProviderFetch,
 } from "@openagentinbox/providers";
 import { ConflictError, NotFoundError, ValidationError, type ActorContext, type ProviderCapabilities } from "@openagentinbox/shared";
@@ -16,6 +16,7 @@ import type { MessageService } from "./message-service";
 import type { NotificationService } from "./notification-service";
 import { providerWebhookUrl, type ProviderService } from "./provider-service";
 import { publicOriginProblem, type ProviderSetupService, type SetupStepResult } from "./provider-setup";
+import { vendorMessage } from "./vendor-message";
 
 const managers = ["owner", "admin"] as const;
 const domainName = z.string().trim().refine((name) => !/[\s:/\\@?#]/.test(name)).pipe(createDomainSchema.shape.name);
@@ -53,7 +54,7 @@ export type MailDomainDetection = {
 };
 export type ConnectMailAccountResult =
   | ({ ok: true; steps: SetupStepResult[] } & SavedConnection)
-  | { ok: false; problem: "invalidCredentials" | "missingPermissions" | "zoneNotFound" | "publicAddress" | "vendor";
+  | { ok: false; problem: "invalidCredentials" | "missingPermissions" | "zoneNotFound" | "publicAddress" | "vendor" | "rateLimited" | "permission";
     missingPermissions?: string[]; message?: string };
 export type MailOnboardingOptions = {
   publicOrigin: () => Promise<string>;
@@ -77,8 +78,8 @@ function publicConnection({ id, name, driver, capabilities }: Connection): Conne
 }
 
 function completed(saved: SavedConnection, steps: SetupStepResult[]): ConnectMailAccountResult {
-  // Vendor errors can contain request data, including credentials. Return only the step and its outcome.
-  return { ok: true, ...saved, steps: steps.map(({ id, status }) => ({ id, status })) };
+  // Only pass through messages sanitized by vendorMessage at the point where credentials are available.
+  return { ok: true, ...saved, steps };
 }
 
 export class MailOnboardingService {
@@ -269,15 +270,25 @@ export class MailOnboardingService {
   private async connectResend(actor: ActorContext, organizationId: string, apiKey: string, origin: string): Promise<ConnectMailAccountResult> {
     const fields = { apiKey };
     const result = await this.providers.testConnection(actor, organizationId, { driver: "resend", fields });
+    if (result.status === "failed" && result.problem) return { ok: false, problem: result.problem, message: result.message };
     if (result.status !== "passed") return { ok: false, problem: "invalidCredentials" };
     const saved = await this.saveConnection(actor, organizationId, "resend", "Resend", fields, fields);
+    const { id } = saved.connection;
+    let signingSecret: string;
     try {
-      const { id } = saved.connection;
       const webhook = await new ResendWebhooksClient(apiKey, this.options.fetch).ensure(providerWebhookUrl(origin, id), RESEND_WEBHOOK_EVENTS);
-      const updated = await this.providers.update(actor, organizationId, id, { fields: { webhookSecret: webhook.signingSecret } });
+      signingSecret = webhook.signingSecret;
+    } catch (error) {
+      const problem = error instanceof ResendSetupError ? error.problem : error instanceof ValidationError ? "invalidResponse" : "vendor";
+      const message = error instanceof ProviderError && (problem === "vendor" || problem === "endpoint")
+        ? vendorMessage(error, [apiKey]) : undefined;
+      return completed(saved, [{ id: "events", status: "failed", problem, message }]);
+    }
+    try {
+      const updated = await this.providers.update(actor, organizationId, id, { fields: { webhookSecret: signingSecret } });
       return completed({ ...saved, connection: publicConnection(updated) }, [{ id: "events", status: "done" }]);
-    } catch {
-      return completed(saved, [{ id: "events", status: "failed" }]);
+    } catch (error) {
+      return completed(saved, [{ id: "events", status: "failed", problem: error instanceof ValidationError ? "invalidResponse" : "saveFailed" }]);
     }
   }
 
@@ -300,15 +311,15 @@ export class MailOnboardingService {
       if (!inspected.ok) {
         if (inspected.problem === "invalidKeys") return { ok: false, problem: "invalidCredentials" };
         if (inspected.problem === "accessDenied") return { ok: false, problem: "missingPermissions", missingPermissions: ["ses:GetAccount"] };
-        return completed(saved, [failedStep]);
+        return completed(saved, [{ ...failedStep, message: inspected.message }]);
       }
       const updated = await this.providers.update(actor, organizationId, connectionId, { enabled: true });
       saved = { ...saved, connection: publicConnection(updated) };
       const receiving = roles.receive && inspected.receivingSupported;
-      if (!roles.send && !receiving) return completed(saved, [{ id: "storage", status: "failed" }]);
+      if (!roles.send && !receiving) return completed(saved, [{ id: "storage", status: "failed", problem: "receivingUnavailable" }]);
       const result = await this.providerSetup.awsConnect(actor, organizationId, { connectionId, sending: roles.send, receiving }, this.options.createAwsClient);
       const steps = result.steps;
-      if (roles.receive && !receiving) steps.push({ id: "storage", status: "failed" });
+      if (roles.receive && !receiving) steps.push({ id: "storage", status: "failed", problem: "receivingUnavailable" });
       saved = { ...saved, connection: publicConnection(await this.providers.get(actor, organizationId, connectionId)) };
       return completed(saved, steps);
     } catch {

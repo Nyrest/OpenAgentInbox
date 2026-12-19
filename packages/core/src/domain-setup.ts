@@ -67,6 +67,7 @@ type MailPlan = {
 };
 type CloudflareRouting = "all" | "addresses";
 type SetupCheck = {
+  readOnlyProviders?: boolean;
   actor?: ActorContext;
   routing?: CloudflareRouting;
   notify?: boolean;
@@ -83,6 +84,7 @@ export type ServiceLink = {
   previewErrors?: string[];
   message?: string;
   requiresDashboard?: boolean;
+  canUseAddresses?: boolean;
 };
 export type DomainAutomation = {
   provider: "cloudflare";
@@ -317,60 +319,69 @@ export class DomainSetupService {
     return (await this.checkDomain(organizationId, await this.load(organizationId, domainId), { actor, routing, prepareNative })).view;
   }
 
-  /** Trusted entry point for inbox changes and background checks. */
-  async syncCloudflareAddresses(organizationId: string, domainId: string): Promise<void> {
-    let domain: DomainRow | undefined;
+  /** Inbox writes are already committed. Provider failures are retried by recheckPending. */
+  async syncCloudflareAddresses(organizationId: string, domainId: string, refreshReady = false): Promise<void> {
     try {
-      domain = await this.load(organizationId, domainId);
-      const previousRetry = domain.setupDetails.cloudflareAddressRetry;
-      await this.syncAddressRules(domain, domain.setupDetails.cloudflareAddressProvider);
-      if (typeof previousRetry === "string") {
-        // A concurrent failure may have recorded another retry while this attempt was running.
-        await this.db.update(domains).set({ setupDetails: sql`${domains.setupDetails} - 'cloudflareAddressRetry'` })
-          .where(and(eq(domains.id, domain.id), sql`${domains.setupDetails}->>'cloudflareAddressRetry' = ${previousRetry}`));
+      const result = await this.reconcileAddresses(organizationId, domainId);
+      if (result.cloudflare && (refreshReady || result.recovered)) {
+        await this.checkDomain(organizationId, await this.load(organizationId, domainId), { readOnlyProviders: true });
       }
     } catch (error) {
-      if (error instanceof NotFoundError) return;
-      console.warn(JSON.stringify({ event: "domain.cloudflare_address_sync_failed", organizationId, domainId }));
-      if (domain) {
-        try {
-          await this.db.update(domains).set({
-            setupDetails: sql`${domains.setupDetails} || ${JSON.stringify({ cloudflareAddressRetry: crypto.randomUUID() })}::jsonb`,
-          }).where(eq(domains.id, domain.id));
-        } catch {
-          console.warn(JSON.stringify({ event: "domain.cloudflare_address_retry_failed", organizationId, domainId }));
-        }
+      if (!(error instanceof NotFoundError)) {
+        console.warn(JSON.stringify({ event: "domain.cloudflare_address_sync_failed", organizationId, domainId }));
       }
     }
   }
 
-  private async syncAddressRules(domain: DomainRow, addressProvider: unknown) {
-    if (!domain.receiveProviderId) return;
-    const connection = await this.providers.readConnectionSettings(domain.organizationId, domain.receiveProviderId).catch((error: unknown) => {
-      if (error instanceof NotFoundError) return null;
-      throw error;
+  private async reconcileAddresses(organizationId: string, domainId: string) {
+    const result = await this.db.transaction(async tx => {
+      // Web and worker processes share this lock. Never use a caller's pre-lock address snapshot.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"cloudflare-addresses:" + domainId}, 0))`);
+      const scope = this.scope(organizationId, domainId);
+      const [domain] = await tx.select().from(domains).where(scope);
+      if (!domain?.receiveProviderId) return { cloudflare: false };
+      const connection = await this.providers.readConnectionSettings(organizationId, domain.receiveProviderId, tx);
+      if (connection.driver !== "cloudflare") return { cloudflare: false };
+      const current = and(scope, eq(domains.receiveProviderId, connection.id));
+      const recovered = !!domain.setupDetails.cloudflareAddressRetry;
+      try {
+        const used = await this.syncAddressRules(tx, domain, connection);
+        if (recovered) {
+          await tx.update(domains).set({ setupDetails: sql`${domains.setupDetails} - 'cloudflareAddressRetry'` }).where(current);
+        }
+        return { cloudflare: true, used, recovered };
+      } catch (error) {
+        const reason = error instanceof ProviderError && error.responseCode === "cloudflareRuleLimit" ? "cloudflareRuleLimit" : "vendorError";
+        const failure = { setupReady: false, cloudflareAddressRetry: reason };
+        await tx.update(domains).set({
+          setupCheckedAt: sql`now()`, setupDetails: sql`${domains.setupDetails} || ${JSON.stringify(failure)}::jsonb`,
+        }).where(current);
+        // Commit the retry marker before reporting the failure to the setup UI.
+        return { error };
+      }
     });
-    if (!connection) return;
-    const { id, driver, enabled, capabilities, fields } = connection;
+    if ("error" in result) throw result.error;
+    return result;
+  }
+
+  private async syncAddressRules(tx: Pick<Db, "select">, domain: DomainRow, connection: RuntimeSettings) {
+    const { id, enabled, capabilities, fields } = connection;
     const { apiToken, accountId } = fields;
-    if (driver !== "cloudflare" || !enabled || !capabilities.receive || !apiToken || !accountId) return;
-    const emails = await this.addressesFor(domain);
-    if (!emails.length || emails.length > cloudflareRuleLimit) return;
+    if (!enabled || !capabilities.receive || !apiToken || !accountId) throw new ValidationError("This provider is disabled");
+    if (domain.setupDetails.cloudflareAllProvider === id) return;
+    const { emails, hasCatchAll } = await this.addressesFor(domain, tx);
     const client = new CloudflareSetupClient(apiToken, this.options.fetch);
     const zone = matchingCloudflareZone(await client.listZones(), domain.name, accountId);
-    if (!zone) return;
+    if (!zone) throw new ValidationError("No matching Cloudflare zone");
     const worker = fields.workerName ?? cloudflareWorkerName(id);
     if (domain.name === zone.name) {
       const plan = await client.plan(zone, worker, { domain: domain.name });
-      if (plan.catchAllConflict || plan.missingPermissions.length) return;
-      if (addressProvider !== id && (!plan.routesAddresses || (plan.catchAll?.enabled && plan.catchAll.action === "worker"))) return;
+      if (plan.missingPermissions.length) throw new ValidationError("This Cloudflare token lacks the permissions needed to configure Email Routing");
+      if (plan.catchAllConflict) {
+        if (hasCatchAll) return;
+      } else if (domain.setupDetails.cloudflareAddressProvider !== id && (!plan.routesAddresses || (plan.catchAll?.enabled && plan.catchAll.action === "worker"))) return;
     }
-    try {
-      await client.routeAddresses(zone.id, worker, emails);
-    } catch (error) {
-      // The setup view reports exhausted capacity. Retrying the same addresses cannot free rules.
-      if (!(error instanceof ProviderError && error.responseCode === "cloudflareRuleLimit")) throw error;
-    }
+    return client.routeAddresses(zone.id, worker, emails, domain.name);
   }
 
   async recheckPending(limit = 50): Promise<{ checked: number; becameReady: string[] }> {
@@ -387,9 +398,11 @@ export class DomainSetupService {
     )).orderBy(sql`${domains.setupCheckedAt} ASC NULLS FIRST`, domains.createdAt, domains.id).limit(limit);
     const becameReady: string[] = [];
     for (const row of rows) {
-      await this.syncCloudflareAddresses(row.organizationId, row.id);
       try {
-        const { transitioned } = await this.checkDomain(row.organizationId, row, { notify: true });
+        const retry = !!row.setupDetails.cloudflareAddressRetry;
+        if (retry) await this.reconcileAddresses(row.organizationId, row.id);
+        const domain = retry ? await this.load(row.organizationId, row.id) : row;
+        const { transitioned } = await this.checkDomain(row.organizationId, domain, { notify: true, readOnlyProviders: retry });
         if (transitioned) becameReady.push(row.id);
       } catch (error) {
         if (!(error instanceof NotFoundError || error instanceof ConflictError)) {
@@ -403,15 +416,19 @@ export class DomainSetupService {
   private async checkDomain(organizationId: string, domain: DomainRow, options: SetupCheck) {
     // Record attempts independently of DNS availability and the later verification transaction.
     await this.db.update(domains).set({ setupCheckedAt: sql`now()` }).where(this.scope(organizationId, domain.id));
-    const { view: prepared, zoneOwnership } = await this.compute(organizationId, domain, true, options);
+    const { view: prepared, zoneOwnership } = await this.compute(organizationId, domain, !options.readOnlyProviders, options);
     let transitioned = false;
     try {
       const { dnsRecords: _records, observedMx: _mx, ...verified } = await this.domainService.verifyForSetup(
         domain, options.actor, zoneOwnership, async (tx, verified) => {
           await this.saveRecords(tx, prepared);
-          prepared.ready &&= verified.status === "verified";
+          const receiving = prepared.services.receiving;
+          const failedProbe = receiving?.driver === "cloudflare"
+            && (receiving.status === "error" || receiving.reason === "cloudflareRuleLimit");
+          prepared.ready &&= verified.status === "verified" && !verified.setupDetails.cloudflareAddressRetry;
           transitioned = prepared.ready && verified.setupDetails.setupReady !== true;
-          const snapshot = { setupReady: prepared.ready, progress: prepared.progress };
+          const snapshot = { setupReady: prepared.ready, progress: prepared.progress,
+            ...(failedProbe ? { cloudflareAddressRetry: receiving.reason ?? "vendorError" } : {}) };
           await tx.update(domains).set({ setupDetails: sql`${domains.setupDetails} || ${JSON.stringify(snapshot)}::jsonb` })
             .where(this.scope(organizationId, domain.id));
           if (transitioned && options.notify) {
@@ -669,7 +686,11 @@ export class DomainSetupService {
       await tx.update(domains).set({
         receiveProviderId, sendProviderId,
         status: (cloudflare && !unchanged) || (!cloudflare && !ownership) ? "pending" : undefined,
-        setupDetails: reset ? { manual, setupReady: false, inboundTestSince: new Date().toISOString() } : undefined,
+        setupDetails: reset ? {
+          manual, setupReady: false, inboundTestSince: new Date().toISOString(),
+          ...(receiveProviderId && row.setupDetails.cloudflareAllProvider === receiveProviderId ? { cloudflareAllProvider: receiveProviderId } : {}),
+          ...(receiveProviderId && row.setupDetails.cloudflareAddressProvider === receiveProviderId ? { cloudflareAddressProvider: receiveProviderId } : {}),
+        } : undefined,
         updatedAt: new Date(),
       }).where(this.scope(organizationId, domainId));
     });
@@ -777,6 +798,14 @@ export class DomainSetupService {
     for (const update of updates) {
       if (blocked()) break;
       await update();
+    }
+    // A successful read alone cannot establish that a failed write was repaired.
+    if (!prepare && domain.setupDetails.cloudflareAddressRetry && services.receiving?.status === "ready") {
+      const limit = domain.setupDetails.cloudflareAddressRetry === "cloudflareRuleLimit";
+      services.receiving.status = limit ? "action" : "error";
+      services.receiving.reason = limit ? "cloudflareRuleLimit" : "vendorError";
+      const rules = native.find(row => row.key === "addressRules");
+      if (rules) Object.assign(rules, { state: "action", fix: "dashboard" });
     }
     mail.blocked = blocked();
     const routingRecords = mail.routing?.plan.requiredRecords.map(({ confirmed: _confirmed, ...record }) => record) ?? [];
@@ -886,6 +915,13 @@ export class DomainSetupService {
           return;
         }
         const worker = fields.workerName ?? cloudflareWorkerName(connection.id);
+        const subdomain = domain.name !== zone.name;
+        if (!subdomain && routing) {
+          const choice = routing === "all" ? { cloudflareAllProvider: connection.id } : { cloudflareAddressProvider: connection.id };
+          await this.db.update(domains).set({
+            setupDetails: sql`(${domains.setupDetails} - 'cloudflareAllProvider' - 'cloudflareAddressProvider') || ${JSON.stringify(choice)}::jsonb`,
+          }).where(and(this.scope(domain.organizationId, domain.id), eq(domains.receiveProviderId, connection.id)));
+        }
         const plan = await client.plan(zone, worker, { domain: domain.name });
         if (plan.missingPermissions.length) throw new ValidationError("This Cloudflare token lacks the permissions needed to configure Email Routing");
         for (const record of plan.requiredRecords) {
@@ -898,22 +934,26 @@ export class DomainSetupService {
           link.status = "action";
           link.reason = "cloudflareCatchAllConflict";
           link.requiresDashboard = true;
+          link.canUseAddresses = !targets?.hasCatchAll;
           setting("catchAllTarget", "action", "conflict", "dashboard");
         };
-        if (plan.catchAllConflict) return catchAllConflict();
-        const subdomain = domain.name !== zone.name;
-        const ourCatchAll = plan.catchAll?.enabled && plan.catchAll.action === "worker" && plan.catchAll.targets.includes(worker);
-        const addresses = subdomain || routing === "addresses" || (routing === undefined && (selectedAddresses || (!ourCatchAll && plan.routesAddresses)));
-        const mode = addresses ? "addresses" : ourCatchAll || routing === "all" ? "catchAll" : undefined;
+        const ourCatchAll = !plan.catchAllConflict && plan.catchAll?.enabled && plan.catchAll.action === "worker" && plan.catchAll.targets.includes(worker);
+        // Cloudflare evaluates named rules before forwarding unmatched mail to the catch-all.
+        const targets = plan.catchAllConflict ? await this.addressesFor(domain) : undefined;
+        const needsCatchAll = routing === "all" || (!routing && domain.setupDetails.cloudflareAllProvider === connection.id) || targets?.hasCatchAll;
+        const addresses = subdomain || (!needsCatchAll && (plan.catchAllConflict || routing === "addresses"
+          || selectedAddresses || (!ourCatchAll && plan.routesAddresses)));
+        const mode = addresses ? "addresses" : ourCatchAll || needsCatchAll ? "catchAll" : undefined;
         setting("routingEnabled", plan.routingEnabled ? "ok" : "action", plan.routingEnabled, plan.dnsConflict ? "dashboard" : "auto");
         setting("routingMode", mode ? "ok" : "action", mode);
         setting("catchAllTarget", addresses ? "notNeeded" : ourCatchAll ? "ok" : "action",
-          subdomain ? undefined : ourCatchAll ? "worker" : "off");
+          subdomain ? undefined : plan.catchAllConflict ? "conflict" : ourCatchAll ? "worker" : "off");
         setting("addressRules", addresses ? "ok" : "notNeeded", plan.addressRulesUsed ?? undefined);
         const needsPlus = addresses && domain.subaddressing;
         setting("subaddressing", !needsPlus ? "notNeeded"
           : plan.supportSubaddress === null ? "unknown" : plan.supportSubaddress ? "ok" : "action",
           plan.supportSubaddress ?? undefined, options.restricted ? "dashboard" : "auto");
+        if (plan.catchAllConflict && needsCatchAll) return catchAllConflict();
         if (needsPlus && !options.restricted && plan.routingEnabled && plan.supportSubaddress === false) {
           mail.plus = { client, zoneId: zone.id, providerId: connection.id };
         }
@@ -922,17 +962,12 @@ export class DomainSetupService {
           link.reason = "cloudflareSubdomainLiteralOnly";
           return;
         }
-        const emails = addresses ? await this.addressesFor(domain) : [];
+        const emails = addresses ? (targets ?? await this.addressesFor(domain)).emails : [];
         if (addresses && (emails.length > cloudflareRuleLimit || requiredRuleCount(plan, emails) > cloudflareRuleLimit)) {
           setting("addressRules", "action", plan.addressRulesUsed ?? undefined, "dashboard");
           link.status = "action";
           link.reason = "cloudflareRuleLimit";
           return;
-        }
-        if (!subdomain && routing === "addresses" && !selectedAddresses) {
-          await this.db.update(domains).set({
-            setupDetails: sql`${domains.setupDetails} || ${JSON.stringify({ cloudflareAddressProvider: connection.id })}::jsonb`,
-          }).where(eq(domains.id, domain.id));
         }
         if (!plan.routingEnabled) {
           const conflict = plan.dnsConflict || (await live.mx(domain.name)).length > 0
@@ -951,28 +986,28 @@ export class DomainSetupService {
           setting("routingEnabled", "action", true, "dashboard");
           return;
         }
-        if (!routing && !ourCatchAll && !addresses) {
+        if (!needsCatchAll && !ourCatchAll && !addresses) {
           link.status = "action";
           link.reason = "cloudflareRoutingChoice";
           return;
         }
         if (addresses) {
-          if (!emails.length) {
-            link.reason = "cloudflareAwaitingAddresses";
-          } else if (prepare) {
+          if (!emails.length) link.reason = "cloudflareAwaitingAddresses";
+          if (prepare) {
             options.defer(async () => {
-              const used = await client.routeAddresses(zone.id, worker, emails);
-              setting("addressRules", "ok", used);
+              try {
+                const { used } = await this.reconcileAddresses(domain.organizationId, domain.id);
+                if (used !== undefined) setting("addressRules", "ok", used);
+              } catch (error) {
+                setting("addressRules", "action", plan.addressRulesUsed ?? undefined, "dashboard");
+                throw error;
+              }
             });
           }
         } else if (prepare) {
           options.defer(async () => {
             if (!ourCatchAll && !await client.routeCatchAll(zone.id, worker)) return catchAllConflict();
             setting("catchAllTarget", "ok", "worker");
-            if (routing === "all" && selectedAddresses) {
-              await this.db.update(domains).set({ setupDetails: sql`${domains.setupDetails} - 'cloudflareAddressProvider'` })
-                .where(and(eq(domains.id, domain.id), sql`${domains.setupDetails}->>'cloudflareAddressProvider' = ${connection.id}`));
-            }
           });
         }
         return;
@@ -1065,18 +1100,21 @@ export class DomainSetupService {
     }
   }
 
-  private async addressesFor(domain: DomainRow) {
+  private async addressesFor(domain: DomainRow, db: Pick<Db, "select"> = this.db) {
     const [addresses, aliases] = await Promise.all([
-      this.db.select({ email: inboxes.email }).from(inboxes).where(and(
+      db.select({ email: inboxes.email, isCatchAll: inboxes.isCatchAll }).from(inboxes).where(and(
         eq(inboxes.organizationId, domain.organizationId), eq(inboxes.domainId, domain.id), eq(inboxes.active, true),
       )),
-      this.db.select({ email: inboxAliases.email }).from(inboxAliases).innerJoin(inboxes, and(
+      db.select({ email: inboxAliases.email }).from(inboxAliases).innerJoin(inboxes, and(
         eq(inboxes.organizationId, inboxAliases.organizationId), eq(inboxes.id, inboxAliases.inboxId), eq(inboxes.active, true),
       )).where(and(
         eq(inboxAliases.organizationId, domain.organizationId), eq(inboxAliases.domainId, domain.id), eq(inboxAliases.active, true),
       )),
     ]);
-    return [...new Set([...addresses, ...aliases].map(({ email }) => email.toLowerCase()))];
+    return {
+      emails: [...new Set([...addresses, ...aliases].map(({ email }) => email.toLowerCase()))],
+      hasCatchAll: addresses.some(({ isCatchAll }) => isCatchAll),
+    };
   }
 
   private async evaluate({ providerReady, ...record }: PlannedRecord, domain: string, live: Lookups,

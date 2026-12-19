@@ -2,7 +2,7 @@ import { isIP } from "node:net";
 import {
   AwsSetupClient, AwsSetupError, CloudflareSetupClient, cloudflareTokenTemplateUrl,
   generateCloudflareEmailWorker, sesSetupPolicy, validateAwsCredentials,
-  type AwsCredentials, type ProviderFetch,
+  type AwsCredentials, type ProviderFetch, type ResendSetupProblem,
 } from "@openagentinbox/providers";
 import { NotFoundError, ValidationError, type ActorContext } from "@openagentinbox/shared";
 import { z } from "zod";
@@ -18,6 +18,7 @@ const awsSetup = connection.extend({ sending: z.boolean(), receiving: z.boolean(
 export type SetupStepResult = {
   id: "worker" | "events" | "storage" | "subscription";
   status: "done" | "failed";
+  problem?: ResendSetupProblem | "saveFailed" | "receivingUnavailable";
   message?: string;
 };
 

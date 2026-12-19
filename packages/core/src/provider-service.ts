@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 ﻿import { decryptSecret, domains, encryptSecret, organization, providerConnections, type Db } from "@openagentinbox/db";
 import {
   CloudflareSetupClient, cloudflareWorkerName, createInboundProvider, createOutboundProvider, getProviderCapabilities,
-  type CloudflareTokenResult, type ProviderFetch, type ProviderDriver,
+  ProviderError, ResendSetupError, type CloudflareTokenResult, type ProviderFetch, type ProviderDriver,
 } from "@openagentinbox/providers";
 import {
   ConflictError, NotFoundError, providerDriverSchema, providerSettingsInputSchema,
@@ -12,6 +12,7 @@ import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { domainRestriction, type AuthzService } from "./authz";
 import { resolveMailProviderSettings } from "./provider-settings";
+import { connectionSecrets, vendorMessage } from "./vendor-message";
 
 const fieldValues = providerSettingsInputSchema.shape.fields.unwrap();
 const name = z.string().trim().min(1).max(120);
@@ -21,7 +22,8 @@ type StoredProvider = typeof providerConnections.$inferSelect;
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type ProviderReader = Pick<Db, "select">;
 type ProviderAdapter = { testConnection(): Promise<void> };
-type ProviderTestResult = { cloudflare?: CloudflareTokenResult } & ({ status: "passed" | "unavailable" } | { status: "failed"; failed: Role[] });
+type ProviderTestResult = { cloudflare?: CloudflareTokenResult } & ({ status: "passed" | "unavailable" }
+  | { status: "failed"; failed: Role[]; problem?: "permission" | "rateLimited" | "vendor"; message?: string });
 type DomainLink = { id: string; name: string; role: Role };
 
 export const createProviderConnectionSchema = z.strictObject({
@@ -83,6 +85,15 @@ async function testMailProvider(
   if (!tests.length) return { status: "unavailable" };
   const results = await Promise.allSettled(tests.map(async ({ run }) => run()));
   const failed = tests.filter((_, index) => results[index]?.status === "rejected").map(({ role }) => role);
+  const error = results.find(result => result.status === "rejected")?.reason;
+  if (driver === "resend" && error instanceof ProviderError) {
+    if (error instanceof ResendSetupError && (error.problem === "permission" || error.problem === "rateLimited")) {
+      return { status: "failed", failed, problem: error.problem };
+    }
+    if (error.responseCode !== "401" && error.responseCode !== "400") {
+      return { status: "failed", failed, problem: "vendor", message: vendorMessage(error, connectionSecrets(driver, fields)) };
+    }
+  }
   return failed.length ? { status: "failed", failed } : { status: "passed" };
 }
 
