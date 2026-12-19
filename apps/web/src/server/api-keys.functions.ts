@@ -32,7 +32,8 @@ const permissions = z.record(z.string(), scopeSchema.array())
 export const listApiKeys = createServerFn().validator(organization).handler(async ({ data }) => {
   const { actor, authz, db } = await requireWebSession()
   await authz.requireOrganization(actor, data.organizationId, managers)
-  const rows = await db.select(fields).from(apikey).where(keyScope(data.organizationId)).orderBy(desc(apikey.createdAt), apikey.id)
+  // Revoked keys stay in the database for audit but leave the list.
+  const rows = await db.select(fields).from(apikey).where(and(keyScope(data.organizationId), eq(apikey.enabled, true))).orderBy(desc(apikey.createdAt), apikey.id)
   return rows.map(({ permissions: stored, metadata: info, ...row }) => {
     const restrictions = apiKeyRestrictionsSchema.safeParse(decode(info)).data
     return {

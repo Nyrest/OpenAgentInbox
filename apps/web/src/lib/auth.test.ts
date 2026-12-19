@@ -2,13 +2,19 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createHash, randomBytes } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
 import { authenticateMachine, MachineRateLimiter, transportErrorResponse } from '@openagentinbox/api-mcp/auth'
-import { allowSignUpKey, AuthzService, NotificationService, OrganizationService, organizationInvitationToken } from '@openagentinbox/core'
+import { createMcpHandler } from '@openagentinbox/api-mcp/mcp'
+import {
+  allowSignUpKey, AttachmentService, AuthzService, AutomationService, DomainService, DomainSetupService,
+  DraftService, EventService, InboxService, LabelService, MessageService, MetricsService, NotificationService,
+  OrganizationService, organizationInvitationToken, ProviderService, SearchService,
+} from '@openagentinbox/core'
+import { MemoryStreamingStorage } from '@openagentinbox/storage'
 import { apikey, createDbClient, domains, inboxes, invitation, oauthAccessToken, oauthClient, oauthConsent, oauthRefreshToken, platformSettings, runMigrations, user, verification } from '@openagentinbox/db'
 import { ForbiddenError, NotFoundError, UnauthorizedError, type ActorContext } from '@openagentinbox/shared'
 import { eq } from 'drizzle-orm'
 import { createOrganizationApiKeySchema, issueOrganizationApiKey } from './api-keys.server'
 import { createAuth, hasPasswordCredential, issuePasswordResetLink, type Auth } from './auth'
-import { API_KEY_CONFIG_ID, API_KEY_PERMISSIONS_NAMESPACE } from './auth-constants'
+import { API_KEY_CONFIG_ID, API_KEY_PERMISSIONS_NAMESPACE, CLIENT_IP_HEADER } from './auth-constants'
 import { createCredentialVerifier } from './credentials.server'
 import { revokeAccountOAuthGrant } from './oauth-grants.server'
 
@@ -339,6 +345,122 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     expect(await verifier.verifyApiKey(issued.key)).toBeNull()
   })
 
+  const connector = {
+    redirect_uris: ['https://connector.example.test/callback'],
+    token_endpoint_auth_method: 'none',
+    grant_types: ['authorization_code', 'refresh_token'],
+  }
+
+  test('restricts open registration to public clients and safe redirects', async () => {
+    for (const override of [
+      { skip_consent: true }, { grant_types: ['client_credentials'] }, { scope: 'unlisted' },
+      { resources: [`${origin}/api/v1`] },
+      { token_endpoint_auth_method: 'private_key_jwt' },
+      ...['http://example.test', 'http://localhost.example.test', 'http://[::1]', 'com.example:/callback']
+        .map((uri) => ({ application_type: 'native', redirect_uris: [...connector.redirect_uris, uri] })),
+    ]) {
+      const response = await authPost(auth, 'oauth2/register', { ...connector, ...override })
+      expect(response.status).toBe(400)
+    }
+    for (const host of ['localhost', '127.0.0.1']) {
+      const response = await authPost(auth, 'oauth2/register', {
+        ...connector, redirect_uris: [`http://${host}:8080/callback`],
+      })
+      expect(response.status).toBe(201)
+    }
+    const omitted = await authPost(auth, 'oauth2/register', { ...connector, token_endpoint_auth_method: undefined })
+    expect(omitted.status).toBe(201)
+    expect(await omitted.json()).toMatchObject({ token_endpoint_auth_method: 'none' })
+    const confidential = await authPost(auth, 'oauth2/register', { ...connector, token_endpoint_auth_method: 'client_secret_post' })
+    expect(confidential.status).toBe(201)
+    expect(await confidential.json()).toMatchObject({
+      token_endpoint_auth_method: 'client_secret_post', client_secret: expect.any(String),
+    })
+  })
+
+  test('limits registration to ten requests per client IP', async () => {
+    const limited = createAuth(connection.db, environment)
+    const context = await limited.$context
+    context.rateLimit.enabled = true // Better Auth disables limits outside production.
+    const register = (ip: string) => authPost(limited, 'oauth2/register', connector, new Headers({ [CLIENT_IP_HEADER]: ip }))
+    for (let i = 0; i < 10; i++) expect((await register('192.0.2.1')).status).toBe(201)
+    expect((await register('192.0.2.1')).status).toBe(429)
+    expect((await register('192.0.2.2')).status).toBe(201)
+  })
+
+  test('discovers and registers a public connector, then lists MCP tools after consent and S256', async () => {
+    const metadata = await auth.api.getOAuthServerConfig()
+    expect(metadata.registration_endpoint).toBe(`${origin}/api/auth/oauth2/register`)
+    expect(metadata.token_endpoint_auth_methods_supported).toContain('none')
+    const registration = await auth.handler(new Request(metadata.registration_endpoint!, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...connector, trusted: true, require_pkce: false, client_secret: 'ignored' }),
+    }))
+    expect(registration.status).toBe(201)
+    const client = await registration.json() as { client_id: string }
+    expect(client).not.toHaveProperty('client_secret')
+    expect(client).not.toHaveProperty('trusted')
+    const [stored] = await connection.db.select().from(oauthClient).where(eq(oauthClient.clientId, client.client_id))
+    expect(stored?.skipConsent).toBeFalsy()
+    expect(stored?.clientSecret).toBeNull()
+
+    const { headers } = await createIdentity('connector-user')
+    const resource = `${origin}/mcp`
+    const redirect_uri = connector.redirect_uris[0]!
+    const query = new URLSearchParams({
+      response_type: 'code', client_id: client.client_id, redirect_uri, resource, scope: 'messages:read',
+    })
+    const authorize = () => auth.handler(new Request(`${metadata.authorization_endpoint}?${query}`, { headers }))
+    expect((await authorize()).headers.get('location')).toContain('error=')
+    const verifier = randomBytes(32).toString('base64url')
+    query.set('code_challenge', createHash('sha256').update(verifier).digest('base64url'))
+    query.set('code_challenge_method', 'plain')
+    expect((await authorize()).headers.get('location')).toContain('error=')
+    query.set('code_challenge_method', 'S256')
+    const consentUrl = new URL((await authorize()).headers.get('location')!, origin)
+    expect(consentUrl.pathname).toBe('/oauth/consent')
+    const consent = await auth.api.oauth2Consent({
+      headers, body: { accept: true, oauth_query: consentUrl.search.slice(1) },
+    })
+    const code = new URL(consent.url).searchParams.get('code')
+    if (!code) throw new Error('Missing authorization code')
+    const exchange = await auth.handler(new Request(metadata.token_endpoint!, {
+      method: 'POST', body: new URLSearchParams({
+        grant_type: 'authorization_code', client_id: client.client_id, redirect_uri, resource, code, code_verifier: verifier,
+      }),
+    }))
+    expect(exchange.status).toBe(200)
+    const { access_token } = await exchange.json() as { access_token: string }
+    const { db } = connection
+    const authz = new AuthzService(db, createCredentialVerifier(auth))
+    const storage = new MemoryStreamingStorage()
+    const encryptionKey = environment.BETTER_AUTH_SECRET
+    const providers = new ProviderService(db, authz, { encryptionKey })
+    const domains = new DomainService(db, authz)
+    const messages = new MessageService(db, authz, storage)
+    const handle = createMcpHandler({
+      db, authz, providers, domains, messages,
+      domainSetup: new DomainSetupService(db, authz, providers, domains, { confirmationSecret: encryptionKey }),
+      attachments: new AttachmentService(db, authz, storage),
+      events: new EventService(db, authz, { encryptionKey }),
+      automations: new AutomationService(db, authz),
+      drafts: new DraftService(db, authz, messages),
+      inboxes: new InboxService(db, authz),
+      labels: new LabelService(db, authz),
+      metrics: new MetricsService(db, authz),
+      search: new SearchService(db, authz),
+    }, { resourceUrl: resource })
+    const response = await handle(new Request(resource, {
+      method: 'POST', headers: {
+        authorization: `Bearer ${access_token}`, accept: 'application/json, text/event-stream', 'content-type': 'application/json',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    }))
+    expect(response.status).toBe(200)
+    const { result } = await response.json() as { result: { tools: unknown[] } }
+    expect(result.tools.length).toBeGreaterThan(0)
+  })
+
   test('verifies S256 PKCE, signed consent, resource-bound OAuth and grant revocation', async () => {
     const identity = await createIdentity('oauth-user')
     const redirectUri = 'https://client.example.test/callback'
@@ -358,6 +480,8 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     expect(metadata.status).toBe(200)
     expect(await metadata.json()).toMatchObject({
       issuer: `${origin}/api/auth`,
+      registration_endpoint: `${origin}/api/auth/oauth2/register`,
+      token_endpoint_auth_methods_supported: expect.arrayContaining(['none']),
       code_challenge_methods_supported: ['S256'],
     })
 

@@ -45,6 +45,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { PanelPending, Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useToast } from '@/components/ui/toast'
@@ -148,16 +149,19 @@ function OAuthRegistration() {
             <Label htmlFor="oauth-redirect-uri">redirect_uri</Label>
             <Input id="oauth-redirect-uri" name="redirect_uri" type="url" required maxLength={2048} />
           </div>
-          <fieldset className="flex flex-wrap gap-3 text-sm">
+          <fieldset className="text-sm">
             <legend className="mb-2 text-xs font-medium">resource</legend>
-            <label className="flex items-center gap-2">
-              <input type="radio" name="resource" checked={resource === '/mcp'} onChange={() => setResource('/mcp')} />
-              {t('developer.tabs.mcp')}
-            </label>
-            <label className="flex items-center gap-2">
-              <input type="radio" name="resource" checked={resource === '/api/v1'} onChange={() => setResource('/api/v1')} />
-              {t('developer.restDocsTitle')}
-            </label>
+            <RadioGroup name="resource" value={resource} onValueChange={(value) => setResource(value as typeof resource)}
+              className="flex flex-wrap gap-3">
+              <label className="flex cursor-pointer items-center gap-2">
+                <RadioGroupItem value="/mcp" />
+                {t('developer.tabs.mcp')}
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <RadioGroupItem value="/api/v1" />
+                {t('developer.restDocsTitle')}
+              </label>
+            </RadioGroup>
           </fieldset>
           <fieldset>
             <legend className="mb-2 text-xs font-medium">{t('developer.keyScopes')}</legend>
@@ -199,19 +203,21 @@ function KeyAccessSelector({ kind, options, ids, onChange, status }: {
   return (
     <fieldset className="space-y-2">
       <legend className="text-xs font-medium">{t(domains ? 'nav.domains' : 'nav.inboxes')}</legend>
-      <div className="flex flex-wrap items-start gap-x-4 gap-y-2 text-sm">
-        <label className="flex items-start gap-2">
-          <input type="radio" name={kind} className="mt-1" checked={ids === null} onChange={() => onChange(null)} />
+      <RadioGroup name={kind} value={ids === null ? 'all' : 'selected'}
+        onValueChange={(value) => onChange(value === 'all' ? null : [])}
+        className="flex flex-wrap items-start gap-x-4 gap-y-2 text-sm">
+        <label className="flex cursor-pointer items-start gap-2">
+          <RadioGroupItem value="all" className="mt-0.5" />
           <span>
             {t(domains ? 'developer.keyAllDomains' : 'developer.keyAllDomainInboxes')}
             {domains && <span className="block text-xs text-muted-foreground">{t('developer.keyAllDomainsHint')}</span>}
           </span>
         </label>
-        <label className="flex items-center gap-2">
-          <input type="radio" name={kind} checked={ids !== null} onChange={() => onChange([])} />
+        <label className="flex cursor-pointer items-center gap-2">
+          <RadioGroupItem value="selected" />
           {t(domains ? 'developer.keySelectedDomains' : 'developer.keySelectedInboxes')}
         </label>
-      </div>
+      </RadioGroup>
       {ids !== null && (
         <div className="flex max-h-40 flex-wrap gap-2 overflow-y-auto">
           {options.length === 0 && (

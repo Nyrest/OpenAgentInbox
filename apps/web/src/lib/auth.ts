@@ -86,7 +86,11 @@ export function createAuth(db: Db, env: Pick<ServerEnv, 'BETTER_AUTH_URL' | 'BET
     grantTypes: ['authorization_code', 'refresh_token'],
     disableJwtPlugin: true,
     clientRegistrationRequirePKCE: true,
-    allowDynamicClientRegistration: false,
+    allowDynamicClientRegistration: true,
+    allowUnauthenticatedClientRegistration: true,
+    clientRegistrationDefaultApplicationType: 'infer',
+    clientRegistrationAllowedResources: [`${resource}/mcp`],
+    rateLimit: { register: { window: 60, max: 10 } },
     clientPrivileges: ({ user }) => isOAuthOperator(user),
     resourcePrivileges: ({ user }) => isOAuthOperator(user),
     async customTokenResponseFields({ grantType, user, verificationValue }) {
@@ -164,6 +168,24 @@ export function createAuth(db: Db, env: Pick<ServerEnv, 'BETTER_AUTH_URL' | 'BET
     },
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path === oauthEndpoints.registerOAuthClient.path) {
+          // MCP clients that omit the method are public PKCE clients; RFC 7591 would otherwise make them confidential.
+          ctx.body ??= {}
+          ctx.body.token_endpoint_auth_method ??= 'none'
+          if (!['none', 'client_secret_post', 'client_secret_basic'].includes(ctx.body.token_endpoint_auth_method)) {
+            throw new APIError('BAD_REQUEST', { error: 'invalid_client_metadata' })
+          }
+          // Native registration also permits private schemes and IPv6 loopback.
+          for (const redirects of [ctx.body.redirect_uris, ctx.body.post_logout_redirect_uris]) {
+            if (Array.isArray(redirects) && redirects.some((uri) =>
+              typeof uri !== 'string' || !/^(?:https:\/\/|http:\/\/(?:localhost|127\.0\.0\.1)(?=[:/?#]|$))/i.test(uri))) {
+              throw new APIError('BAD_REQUEST', { error: 'invalid_redirect_uri' })
+            }
+          }
+          // Default only DCR clients to MCP. Global defaults also affect operator-created clients.
+          ctx.body.resources ??= [`${resource}/mcp`]
+          return
+        }
         if (ctx.path !== '/sign-up/email') return
         const [setting] = await db.select({ value: platformSettings.value }).from(platformSettings)
           .where(eq(platformSettings.key, allowSignUpKey))

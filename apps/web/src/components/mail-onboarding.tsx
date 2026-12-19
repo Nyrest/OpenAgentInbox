@@ -4,7 +4,7 @@ import type { MailProviderDriver } from '@openagentinbox/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { CheckCircle2, ExternalLink, Globe, Loader2, Minus, XCircle } from 'lucide-react'
-import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ProviderBrandIcon } from '@/components/brand-icons'
 import { PlusAddressingHint } from '@/components/plus-addressing-hint'
@@ -19,6 +19,7 @@ import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card'
 import { DialogBody, DialogFooter } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
@@ -376,17 +377,12 @@ export function MailPlanStep({
   onAccountChange: (id: string) => void
 }) {
   const { t } = useTranslation()
-  const addressGroup = useId()
+
   const { domain, dnsHost, mailHost, hasExistingMail } = detection
   const sub = `${prefix}.${domain}`
   const cfDisabled = dnsHost?.id !== 'cloudflare'
 
-  function selectOnEnter(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === 'Enter') {
-      event.preventDefault()
-      event.currentTarget.click()
-    }
-  }
+
 
   return (
     <div className="space-y-4">
@@ -406,10 +402,11 @@ export function MailPlanStep({
       {hasExistingMail && (
         <fieldset className="space-y-2">
           <legend className="text-sm font-semibold">{t('onboarding.plan.addressChoice')}</legend>
+          <RadioGroup value={useSubdomain ? 'subdomain' : 'apex'} onValueChange={(value) => onAddressChange(value === 'subdomain')}
+            className="gap-2">
           <div className={cn(panelClass, useSubdomain && selectedClass)}>
             <label className="flex cursor-pointer items-start gap-2">
-              <input className="mt-1 shrink-0 accent-primary" name={addressGroup} type="radio" role="radio" checked={useSubdomain}
-                onChange={() => onAddressChange(true)} onKeyDown={selectOnEnter} />
+              <RadioGroupItem value="subdomain" className="mt-0.5" />
               <span className="min-w-0 space-y-1">
                 <span className="flex flex-wrap items-center gap-2 text-sm font-semibold">
                   <span className="break-all">{t('onboarding.plan.useAddress', { domain: sub })}</span>
@@ -431,8 +428,7 @@ export function MailPlanStep({
             )}
           </div>
           <label className={cn(panelClass, 'flex cursor-pointer items-start gap-2', !useSubdomain && selectedClass)}>
-            <input className="mt-1 shrink-0 accent-primary" name={addressGroup} type="radio" role="radio" checked={!useSubdomain}
-              onChange={() => onAddressChange(false)} onKeyDown={selectOnEnter} />
+            <RadioGroupItem value="apex" className="mt-0.5" />
             <span className="min-w-0 space-y-1">
               <span className="flex flex-wrap items-center gap-2 text-sm font-semibold">
                 <span className="break-all">{t('onboarding.plan.useAddress', { domain })}</span>
@@ -441,6 +437,7 @@ export function MailPlanStep({
               <span className={cn('block', mutedText)}>{t('onboarding.plan.apexHint')}</span>
             </span>
           </label>
+          </RadioGroup>
         </fieldset>
       )}
       <section className="space-y-3">

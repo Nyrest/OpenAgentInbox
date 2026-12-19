@@ -15,6 +15,7 @@ import { Card, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Switch } from '@/components/ui/switch'
 import { useToast } from '@/components/ui/toast'
 import { usePreferences } from '@/lib/preferences'
@@ -184,13 +185,15 @@ function Form({ organizationId, id, initial, inboxes }: { organizationId: string
         <Scope inboxes={inboxes} ids={value.inboxIds} change={ids => form.setFieldValue('inboxIds', ids)} global={canManage(activeOrganization)} />
         {!scopeExists && <p className={errorClass}>{t('automations.invalid')}</p>}
         {restricted && <p className={errorClass}>{t('automations.restricted')}</p>}
-        <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
-          <label className="flex gap-2 items-center"><input type="radio" name="match" checked={!conditional} onChange={() => {
+        <RadioGroup name="match" value={conditional ? 'conditions' : 'all'} className="flex flex-wrap gap-x-6 gap-y-2 text-sm"
+          onValueChange={(match) => {
+            if (match === 'conditions') return setTrigger({ match: 'conditions', root: previous.current ?? group() })
             if (value.trigger.match === 'conditions') previous.current = value.trigger.root
             setTrigger({ match: 'all' })
-          }} />{t('automations.incoming')}</label>
-          <label className="flex gap-2 items-center"><input type="radio" name="match" checked={conditional} onChange={() => setTrigger({ match: 'conditions', root: previous.current ?? group() })} />{t('automations.conditional')}</label>
-        </div>
+          }}>
+          <label className="flex cursor-pointer items-center gap-2"><RadioGroupItem value="all" />{t('automations.incoming')}</label>
+          <label className="flex cursor-pointer items-center gap-2"><RadioGroupItem value="conditions" />{t('automations.conditional')}</label>
+        </RadioGroup>
         {value.trigger.match === 'conditions' && <Conditions decisionAvailable={decision.data} isPlatformAdmin={isPlatformAdmin} node={value.trigger.root} change={root => setTrigger({ match: 'conditions', root })} />}
         {count > 0 && <p className="text-xs text-muted-foreground">{t('automations.ai.notice')}</p>}
         {missing && !decision.isLoading && <p className={errorClass}>{t(decision.isError ? 'common.unexpectedError' : 'automations.ai.missing')}</p>}
