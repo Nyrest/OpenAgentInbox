@@ -12,7 +12,8 @@ import { domainRestriction, type AuthzService } from "./authz";
 import { enqueueCloudflareWorkers } from "./cloudflare-worker";
 import { DomainDnsUnavailableError, publicDomain, type DomainService, type PublicDomain } from "./domain-service";
 import { NotificationService } from "./notification-service";
-import type { ProviderService } from "./provider-service";
+import { providerWebhookUrl, type ProviderService } from "./provider-service";
+import { probeWebhookEndpoint } from "./webhook-probe";
 import { connectionSecrets, vendorMessage } from "./vendor-message";
 
 const managers = ["owner", "admin"] as const;
@@ -98,12 +99,14 @@ export type NativeSetting = {
   provider: ProviderDriver;
   role: ProviderRole;
   state: "ok" | "action" | "notNeeded" | "unknown";
+  issue?: "challenged" | "unreachable";
+  host?: string;
   value?: string | boolean | number;
   fix?: "auto" | "dashboard";
   dashboardUrl?: string;
 };
 const cloudflareKeys = {
-  receive: ["routingEnabled", "routingMode", "catchAllTarget", "addressRules", "subaddressing"],
+  receive: ["routingEnabled", "routingMode", "catchAllTarget", "addressRules", "subaddressing", "webhookEndpoint"],
   send: ["sendingDomain", "dropSuppressedRecipients", "previewEnabled", "dmarc", "recipientMode"],
 } as const;
 const cloudflareDashboard = {
@@ -133,6 +136,7 @@ export type DomainSetupView = {
 export type DomainSetupOptions = {
   /** Secret that signs DNS change previews so only the reviewed changes can be applied. */
   confirmationSecret: string;
+  publicOrigin?: () => Promise<string>;
   encryptionKey?: string;
   dns?: LiveDnsResolver;
   fetch?: ProviderFetch;
@@ -788,6 +792,24 @@ export class DomainSetupService {
         }
       } catch (error) {
         fail(error);
+      }
+      if (role === "receive" && connection.driver === "cloudflare" && this.options.publicOrigin) {
+        const row = native.find(item => item.key === "webhookEndpoint")!;
+        let result: Awaited<ReturnType<typeof probeWebhookEndpoint>>;
+        try {
+          const endpoint = providerWebhookUrl(await this.options.publicOrigin(), connection.id);
+          row.host = new URL(endpoint).hostname;
+          result = await probeWebhookEndpoint(endpoint, this.options.fetch);
+        } catch {
+          // Origin lookup or URL construction can fail before the request starts.
+          result = "unreachable";
+        }
+        if (result === "reachable") row.state = "ok";
+        else {
+          row.state = "action";
+          row.issue = result;
+          if (link.status === "ready") link.status = "action";
+        }
       }
       services[role === "receive" ? "receiving" : "sending"] = link;
     }

@@ -678,9 +678,21 @@ describe("DomainSetupService", () => {
     txt.set("_dmarc." + name, [["v=DMARC1; p=reject"]]);
     let status = "ready";
     let enabled = true;
+    const probes: string[] = [];
+    let webhookStatus = 401;
+    let originUnavailable = false;
     const service = new DomainSetupService(connection.db, authz, providers, domainService, {
       confirmationSecret: "apex", encryptionKey, dns,
+      publicOrigin: async () => {
+        if (originUnavailable) throw new Error("Origin unavailable");
+        return "https://app.example.org";
+      },
       async fetch(input, init) {
+        if (new URL(input).hostname === "app.example.org") {
+          probes.push(String(input));
+          return new Response(null, { status: webhookStatus,
+            headers: webhookStatus === 403 ? { "cf-mitigated": "challenge" } : { server: "cloudflare" } });
+        }
         const path = new URL(input).pathname;
         const ok = (result: unknown) => json({ success: true, result });
         if (path.endsWith("/zones")) return ok([{ ...routeZone, name }]);
@@ -710,6 +722,33 @@ describe("DomainSetupService", () => {
     expect({ missing: view.records.filter(r => r.state !== "ok").map(r => r.name), counts: (await summary()).records, ready: view.ready })
       .toEqual({ missing: [], counts: { total: 10, verified: 10 }, ready: true });
     expect((await summary()).setupReady).toBe(true);
+    expect(view.native).toContainEqual(expect.objectContaining({ key: "webhookEndpoint", role: "receive", state: "ok" }));
+    for (const [code, issue] of [[403, "challenged"], [522, "unreachable"]] as const) {
+      probes.length = 0;
+      webhookStatus = code;
+      const blocked = await service.check(owner, "dom-a", domain.id);
+      expect(probes).toEqual(["https://app.example.org/webhooks/providers/" + provider.id]);
+      expect(blocked.native).toContainEqual(expect.objectContaining({
+        key: "webhookEndpoint", role: "receive", host: "app.example.org", state: "action", issue,
+      }));
+      expect(blocked.services.receiving?.status).toBe("action");
+      expect(blocked.services.sending?.status).toBe("ready");
+      expect(blocked.ready).toBe(false);
+      expect((await summary()).setupReady).toBe(false);
+    }
+    originUnavailable = true;
+    probes.length = 0;
+    const unavailable = await service.check(owner, "dom-a", domain.id);
+    expect(probes).toHaveLength(0);
+    expect(unavailable.native).toContainEqual(expect.objectContaining({
+      key: "webhookEndpoint", state: "action", issue: "unreachable",
+    }));
+    expect(unavailable.services.receiving?.status).toBe("action");
+    expect(unavailable.services.sending?.status).toBe("ready");
+    expect(unavailable.ready).toBe(false);
+    originUnavailable = false;
+    webhookStatus = 401;
+    expect((await service.check(owner, "dom-a", domain.id)).ready).toBe(true);
     status = "misconfigured";
     expect((await service.check(owner, "dom-a", domain.id)).ready).toBe(false);
     expect((await summary()).setupReady).toBe(false);
@@ -787,8 +826,10 @@ describe("DomainSetupService", () => {
     let action = { type: "forward", value: ["someone@example.net"] };
     const service = new DomainSetupService(connection.db, authz, providers, domainService, {
       confirmationSecret: "protected", encryptionKey, dns,
+      publicOrigin: async () => "https://app.example.org",
       async fetch(input, init) {
         const path = new URL(input).pathname;
+        if (path.startsWith("/webhooks/providers/")) return new Response(null, { status: 401 });
         if (path.endsWith("/zones")) return json({ success: true, result: [{ ...routeZone, name }] });
         if (path.endsWith("/rules/catch_all") && (init?.method ?? "GET") === "GET") {
           return json({ success: true, result: { enabled: true, actions: [action] } });

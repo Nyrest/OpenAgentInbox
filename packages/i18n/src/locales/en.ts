@@ -795,6 +795,13 @@ export const en = {
   },
   domains: {
     native: {
+      webhookEndpoint: "Incoming mail endpoint",
+      webhookIssues: {
+        challenged: "Cloudflare security on {{host}} is blocking incoming mail delivery. Add a WAF custom rule with the Skip action using the expression below, or on the Free plan turn off Bot Fight Mode for {{host}} in Cloudflare (Security → Settings). Sending mail servers will retry automatically, so messages sent in the meantime won't be lost.",
+        unreachable: "{{host}} can't be reached from the internet, so incoming mail can't be delivered. Check that the public address in Administration is correct and that this server is online.",
+        copyRule: "Rule expression",
+        docs: "How to create a Skip rule",
+      },
       routingEnabled: "Email Routing",
       routingMode: "Routing method",
       catchAllTarget: "Catch-all destination",

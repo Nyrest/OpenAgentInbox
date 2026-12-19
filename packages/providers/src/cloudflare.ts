@@ -289,7 +289,10 @@ export function createCloudflareInbound(fields: ProviderFields, options: Provide
   };
 }
 
+export const cloudflareWorkerUserAgent = "Mozilla/5.0 (compatible; OpenAgentInbox-EmailWorker/1.0; +https://github.com/openagentinbox)";
+
 const workerTemplate = `const encoder = new TextEncoder();
+const userAgent = ${JSON.stringify(cloudflareWorkerUserAgent)};
 const hex = (value) => Array.from(new Uint8Array(value), (byte) => byte.toString(16).padStart(2, '0')).join('');
 
 export default {
@@ -304,19 +307,34 @@ export default {
     const signature = hex(await crypto.subtle.sign('HMAC', key, encoder.encode(signed)));
     const headers = {
       'content-type': 'message/rfc822',
+      'user-agent': userAgent,
       '${timestampHeader}': timestamp,
       '${senderHeader}': message.from,
       '${recipientHeader}': message.to,
       '${signatureHeader}': signature,
     };
+    let reportedBlock = false;
     for (const delay of [150, 300, 0]) {
       const response = await fetch(endpoint, {
         method: "POST", headers, body: raw, redirect: "manual", signal: AbortSignal.timeout(10000),
       }).catch(() => null);
       await response?.body?.cancel().catch(() => {});
       if (response?.ok) return;
-      if (response && response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status)) {
-        return message.setReject("Recipient server rejected the message");
+      const status = response?.status ?? null;
+      const mitigated = response?.headers.get("cf-mitigated") ?? null;
+      const blocked = mitigated !== null || ((status === 403 || status === 503)
+        && response?.headers.get("server")?.toLowerCase() === "cloudflare"
+        && response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() === "text/html");
+      if (blocked) {
+        if (!reportedBlock) {
+          console.error(JSON.stringify({ event: "webhook_blocked", status, mitigated, ray: response?.headers.get("cf-ray") ?? null }));
+          reportedBlock = true;
+        }
+      } else if (status !== null && status >= 400 && status < 500 && ![408, 425, 429].includes(status)) {
+        console.error(JSON.stringify({ event: "webhook_rejected", status }));
+        return message.setReject("Recipient server rejected the message (HTTP " + status + ")");
+      } else if (!delay) {
+        console.error(JSON.stringify({ event: "webhook_unavailable", status }));
       }
       if (delay) await new Promise(resolve => setTimeout(resolve, delay));
     }
@@ -333,7 +351,8 @@ export const WORKER_VERSION = workerDigest(workerTemplate);
 // Append each released template digest here. Older processes must never replace an unknown release.
 export const managedWorkerVersions: readonly string[] = [
   "103373ef138a75b91bad57826601237cb9cf208cccec935b6827686e8a419a7b", // 4cc97d4, no marker
-  "17288ec128928bae4393902e347c61cb458fd20925533ae77549d8fb61d32538",
+  "17288ec128928bae4393902e347c61cb458fd20925533ae77549d8fb61d32538", // 2101a4e
+  "13b8fa073223ec00887f6fdfb94860f8b1416a652f53a4df71f923e43dfa3e9f",
 ];
 
 export function generateCloudflareEmailWorker(options: { endpoint: string }): string {

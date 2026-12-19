@@ -1,7 +1,7 @@
 import { request } from "node:https";
 import { Readable } from "node:stream";
 import { nodeReadable } from "@openagentinbox/mail-engine";
-import { ValidationError } from "@openagentinbox/shared";
+import { PayloadTooLargeError, ValidationError } from "@openagentinbox/shared";
 import { assertSafeExternalUrl, type HostResolver } from "@openagentinbox/shared/ssrf";
 import type { BinarySource, OutboundMessage, ProviderFields, WebhookResult } from "./contracts";
 
@@ -111,16 +111,17 @@ export async function readBytes(source: BinarySource, limit = maxMessageBytes, o
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     length += bytes.length;
     if (outbound) checkSize(length, limit);
-    if (length > limit) throw new ValidationError("Provider message exceeds the byte limit");
+    if (length > limit) throw new PayloadTooLargeError("Provider message exceeds the byte limit");
     output.push(bytes);
   }
   return Buffer.concat(output, length);
 }
 
 export async function readWebhookBody(request: Request, limit = webhookJsonLimit): Promise<Buffer> {
-  if (!request.body || Number(request.headers.get("content-length")) > limit) {
-    throw new ValidationError("Invalid provider webhook body");
+  if (Number(request.headers.get("content-length")) > limit) {
+    throw new PayloadTooLargeError("Invalid provider webhook body");
   }
+  if (!request.body) throw new ValidationError("Invalid provider webhook body");
   return readBytes(request.body, limit);
 }
 

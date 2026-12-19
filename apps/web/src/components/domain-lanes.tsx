@@ -7,6 +7,7 @@ import {
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ProviderBrandIcon } from '@/components/brand-icons'
+import { Field } from '@/components/dns-records-table'
 import { DomainAccountPicker } from '@/components/domain-account-picker'
 import { PlusAddressingHint } from '@/components/plus-addressing-hint'
 import { WorkerIssueDetails } from '@/components/provider-status'
@@ -34,7 +35,7 @@ type LaneProps = {
 }
 
 const settingKeys = [
-  'routingEnabled', 'routingMode', 'catchAllTarget', 'addressRules', 'subaddressing',
+  'routingEnabled', 'routingMode', 'catchAllTarget', 'addressRules', 'subaddressing', 'webhookEndpoint',
   'sendingDomain', 'dropSuppressedRecipients', 'previewEnabled', 'dmarc', 'recipientMode',
 ] as const
 
@@ -86,6 +87,20 @@ function NativeRow({ row, onAuto, onPick, busy, actionLabel }: {
           )}
         </div>
       </div>
+      {row.key === 'webhookEndpoint' && row.issue && row.host && (
+        <div className="mt-2 space-y-2 rounded-lg border border-warning-border bg-warning-soft p-3 text-warning-soft-foreground [overflow-wrap:anywhere]">
+          <p className="leading-relaxed">{t(`domains.native.webhookIssues.${row.issue}`, { host: row.host })}</p>
+          {row.issue === 'challenged' && (
+            <>
+              <Field label={t('domains.native.webhookIssues.copyRule')} value={'starts_with(http.request.uri.path, "/webhooks/providers/")'} />
+              <a className="inline-flex items-center gap-1 underline underline-offset-4" target="_blank" rel="noreferrer"
+                href="https://developers.cloudflare.com/waf/custom-rules/skip/">
+                {t('domains.native.webhookIssues.docs')}<ExternalLink className="size-3" />
+              </a>
+            </>
+          )}
+        </div>
+      )}
       {verifiedOnly ? (
         <div className="mt-2 space-y-2 rounded-lg border border-warning-border bg-warning-soft p-3 text-warning-soft-foreground">
           <p className="leading-relaxed">{t('domains.service.verifiedOnly')}</p>

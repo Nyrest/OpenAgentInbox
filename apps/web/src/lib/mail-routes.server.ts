@@ -1,20 +1,23 @@
-import { draftAttachmentSchema, type AttachmentService, type AuthzService, type ProviderIngressService } from '@openagentinbox/core'
+import { draftAttachmentSchema, webhookRejectionReason, type AttachmentService, type AuthzService, type ProviderIngressService } from '@openagentinbox/core'
 import { WebhookVerificationError } from '@openagentinbox/providers'
 import { AppError, NotFoundError, RateLimitedError, UnauthorizedError, ValidationError, type ActorContext } from '@openagentinbox/shared'
+import { z } from 'zod'
 import { getWebRuntime } from './runtime.server'
 
-function endpointError(error: unknown, event: string, fallbackStatus = 500): Response {
+function endpointError(error: unknown, event: string | null, fallbackStatus = 500): Response {
   if (error instanceof AppError) {
     const safe = error.status === 403 ? new NotFoundError() : error
     const headers = new Headers({ 'Cache-Control': 'no-store' })
     if (safe instanceof RateLimitedError) headers.set('Retry-After', String(safe.retryAfter))
     return Response.json(safe.toEnvelope(), { status: safe.status, headers })
   }
-  console.error(JSON.stringify({ event }))
+  if (event) console.error(JSON.stringify({ event }))
   return Response.json({ error: { code: 'internal_error', message: 'Request failed' } }, {
     status: fallbackStatus, headers: { 'Cache-Control': 'no-store' },
   })
 }
+
+const providerIdSchema = z.uuid()
 
 export function createWebhookHandler(
   getServices: () => Promise<{ providerIngress: Pick<ProviderIngressService, 'receive'> }> = getWebRuntime,
@@ -26,8 +29,17 @@ export function createWebhookHandler(
       await providerIngress.receive(params.providerId, request)
       return new Response(null, { status: 204 })
     } catch (error) {
-      if (error instanceof WebhookVerificationError) return new Response(null, { status: 401 })
-      return endpointError(error, 'provider_webhook_failed', 503)
+      const response = error instanceof WebhookVerificationError
+        ? new Response(null, { status: 401 })
+        : endpointError(error, null, 503)
+      const reason = webhookRejectionReason(error)
+      // The path segment is untrusted. Only log IDs in the format generated for provider connections.
+      console.warn(JSON.stringify({
+        event: 'provider_webhook_rejected', providerId: providerIdSchema.safeParse(params.providerId).data ?? null,
+        status: response.status, reason,
+        ...(reason === 'processing_error' && { errorName: error instanceof Error ? error.constructor.name : 'Unknown' }),
+      }))
+      return response
     }
   }
 }

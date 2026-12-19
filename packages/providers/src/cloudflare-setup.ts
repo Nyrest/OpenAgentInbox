@@ -478,6 +478,7 @@ export class CloudflareSetupClient {
     form.set("metadata", new Blob([JSON.stringify({
       main_module: "worker.js",
       compatibility_date: workerCompatibilityDate,
+      observability: { enabled: true, head_sampling_rate: 1 },
       bindings: [{ type: "secret_text", name: "OAI_WEBHOOK_SECRET", text: secret }],
     })], { type: "application/json" }), "metadata.json");
     form.set("worker.js", new Blob([source], { type: "application/javascript+module" }), "worker.js");

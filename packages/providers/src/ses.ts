@@ -6,7 +6,7 @@ import {
   GetAccountCommand, SendEmailCommand, SESv2Client, type Attachment, type EmailContent, type SendEmailCommandInput, type SESv2ClientConfig,
 } from "@aws-sdk/client-sesv2";
 import { ConfirmSubscriptionCommand, SNSClient } from "@aws-sdk/client-sns";
-import { ValidationError, type DeliveryStatus } from "@openagentinbox/shared";
+import { PayloadTooLargeError, ValidationError, type DeliveryStatus } from "@openagentinbox/shared";
 import {
   address, checkRecipients, checkSize, connectionFailure, emptyWebhook, maxMessageBytes, outboundLimit, parseJson, parseObject,
   ProviderError, readBytes, readWebhookBody, recipients, required, sendErrorDetail, strings, textField, timestamp,
@@ -159,7 +159,7 @@ function createSesReceiptHandler(fields: ProviderFields, options: SesOptions) {
     const item = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }), { abortSignal: AbortSignal.timeout(timeoutMs) });
     if (!item.Body) throw new ProviderError("SES source object is empty", "temporary");
     if (typeof item.ContentLength === "number" && item.ContentLength > maxMessageBytes) {
-      throw new ValidationError("SES message exceeds the byte limit");
+      throw new PayloadTooLargeError("SES message exceeds the byte limit");
     }
     return item.Body.transformToWebStream() as ReadableStream<Uint8Array>;
   });

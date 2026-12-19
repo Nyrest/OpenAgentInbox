@@ -169,6 +169,26 @@ for (const locale of ['en', 'zh-CN'] as const) {
   })
 }
 
+test('receiving lane identifies the app host and offers the WAF rule only for challenges', () => {
+  const host = 'app.example.org'
+  const rule = renderToStaticMarkup('starts_with(http.request.uri.path, "/webhooks/providers/")')
+  const docs = 'https://developers.cloudflare.com/waf/custom-rules/skip/'
+  for (const locale of ['en', 'zh-CN', 'zh-TW', 'ja', 'es'] as const) {
+    const { view, render, translations } = setupFixture(locale)
+    view.services.receiving!.status = 'action'
+    for (const issue of ['challenged', 'unreachable'] as const) {
+      view.native = [{ key: 'webhookEndpoint', role: 'receive', provider: 'cloudflare', state: 'action', issue, host }]
+      const html = render()
+      expect(html).toContain(translations.t('domains.native.webhookEndpoint'))
+      expect(html).toContain(renderToStaticMarkup(translations.t(`domains.native.webhookIssues.${issue}`, { host })))
+      expect(html.includes(rule)).toBe(issue === 'challenged')
+      expect(html.includes(docs)).toBe(issue === 'challenged')
+      const continueButton = new RegExp(`<button[^>]*>${translations.t('common.continue')}</button>`)
+      expect(html.match(continueButton)?.[0]).toContain(' disabled=""')
+    }
+  }
+})
+
 test('unknown Worker codes keep generic guidance and collapsed diagnostics', () => {
   const { view, render } = setupFixture()
   const workerIssue = 'worker_future_issue' as NonNullable<typeof view.services.receiving>['workerIssue']

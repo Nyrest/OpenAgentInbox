@@ -21,6 +21,7 @@ type WorkerOptions = {
   db: Db;
   storage: S3AttachmentStorage;
   encryptionKey: string;
+  appUrl: string;
   signal: AbortSignal;
   jobSignal?: AbortSignal;
   outboundFetch?: ProviderOptions["fetch"];
@@ -28,12 +29,13 @@ type WorkerOptions = {
 };
 
 export async function runWorker({
-  db, storage, encryptionKey, signal, jobSignal = new AbortController().signal, outboundFetch, webhooks: webhookOptions,
+  db, storage, encryptionKey, appUrl, signal, jobSignal = new AbortController().signal, outboundFetch, webhooks: webhookOptions,
 }: WorkerOptions) {
   const authz = new AuthzService(db, noExternalCredentials);
   const { config, providers, messages, attachments, metrics, search } = createServices({ db, storage, authz, encryptionKey });
   const domainSetup = new DomainSetupService(db, authz, providers, new DomainService(db, authz), {
     confirmationSecret: encryptionKey, encryptionKey,
+    publicOrigin: () => config.publicOrigin(appUrl),
   });
   await config.initialize();
   await enqueueCloudflareWorkers(db);

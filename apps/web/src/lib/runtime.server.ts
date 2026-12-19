@@ -29,6 +29,7 @@ async function startWebRuntime({ env = loadServerEnv(), eventResolver, cloudflar
     const authz = new AuthzService(db, createCredentialVerifier(auth))
     const services = createServices({ db, storage, authz, encryptionKey })
     const { config, messages, providers } = services
+    const publicOrigin = () => config.publicOrigin(env.BETTER_AUTH_URL)
     await config.initialize()
     await enqueueCloudflareWorkers(db)
     const domains = new DomainService(db, authz, {
@@ -37,6 +38,7 @@ async function startWebRuntime({ env = loadServerEnv(), eventResolver, cloudflar
     })
     const domainSetup: DomainSetupService = new DomainSetupService(db, authz, providers, domains, {
       confirmationSecret: env.BETTER_AUTH_SECRET,
+      publicOrigin,
       encryptionKey,
     })
     const token = await issueInitialSetupToken(db)
@@ -65,7 +67,7 @@ async function startWebRuntime({ env = loadServerEnv(), eventResolver, cloudflar
       providerIngress: new ProviderIngressService(db, storage, providers, messages),
       providerSetup: new ProviderSetupService(authz, providers, {
         cloudflareFetch,
-        publicOrigin: () => config.publicOrigin(env.BETTER_AUTH_URL),
+        publicOrigin,
       }),
     }
   } catch (error) {

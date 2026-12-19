@@ -797,6 +797,13 @@ export const ja: TranslationCatalog = {
   },
   domains: {
     native: {
+      webhookEndpoint: "受信エンドポイント",
+      webhookIssues: {
+        challenged: "{{host}} の Cloudflare セキュリティにより受信メールの配信がブロックされています。下の式を使って Skip アクションの WAF カスタムルールを追加するか、Free プランの場合は Cloudflare の Security → Settings で {{host}} の Bot Fight Mode をオフにしてください。送信元のメールサーバーが自動で再送するため、その間に送られたメールが失われることはありません。",
+        unreachable: "インターネットから {{host}} に接続できないため、受信メールを配信できません。「システム管理」の公開アドレスが正しいことと、サーバーがオンラインであることを確認してください。",
+        copyRule: "ルール式",
+        docs: "Skip ルールの作成方法",
+      },
       routingEnabled: "Email Routing",
       routingMode: "ルーティング方式",
       catchAllTarget: "キャッチオール宛先",

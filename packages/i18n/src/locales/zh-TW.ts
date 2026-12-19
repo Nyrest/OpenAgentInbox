@@ -797,6 +797,13 @@ export const zhTW: TranslationCatalog = {
   },
   domains: {
     native: {
+      webhookEndpoint: "來信接收網址",
+      webhookIssues: {
+        challenged: "{{host}} 上的 Cloudflare 安全防護攔截了來信投遞。請在 Cloudflare 中使用下方運算式新增一條 Skip 動作的 WAF 自訂規則，或在免費方案下前往 Security → Settings 為 {{host}} 關閉 Bot Fight Mode。寄件伺服器會自動重試，這段期間寄出的郵件不會遺失。",
+        unreachable: "無法從網際網路連線至 {{host}}，來信目前無法送達。請檢查「系統管理」中的公開網址是否正確，並確認伺服器在線上。",
+        copyRule: "規則運算式",
+        docs: "如何建立 Skip 規則",
+      },
       routingEnabled: "Email Routing",
       routingMode: "路由方式",
       catchAllTarget: "兜底目標",

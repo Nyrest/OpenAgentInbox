@@ -93,6 +93,7 @@ test("reuses the signed MIME after HTTP 502 or a network failure within three at
   expect(requests).toHaveLength(3);
   const signatures = [];
   for (const request of requests) {
+    expect(request.headers.get("user-agent")).toBe("Mozilla/5.0 (compatible; OpenAgentInbox-EmailWorker/1.0; +https://github.com/openagentinbox)");
     expect(new Uint8Array(await request.arrayBuffer())).toEqual(new Uint8Array(raw));
     signatures.push(request.headers.get("x-oai-signature"));
   }
@@ -106,10 +107,24 @@ test("stops after three transient failures and does not retry a terminal HTTP st
     const source = email();
     if (status === 401) {
       await handler.email(source, env);
-      expect(source.rejected).toEqual(["Recipient server rejected the message"]);
+      expect(source.rejected).toEqual(["Recipient server rejected the message (HTTP 401)"]);
     } else await expect(handler.email(source, env)).rejects.toThrow("OpenAgentInbox did not accept the email");
     expect(count).toBe(expectedCalls);
   }
+});
+
+test("retries Cloudflare challenges without bouncing mail", async () => {
+  const source = email();
+  let attempts = 0;
+  const handler = createEmailWorker({ async fetch() {
+    attempts++;
+    return new Response(null, { status: 403, headers: attempts === 1
+      ? { "cf-mitigated": "challenge", "cf-ray": "test-ray" }
+      : { server: "cloudflare", "content-type": "text/html; charset=UTF-8" } });
+  } });
+  await expect(handler.email(source, env)).rejects.toThrow("did not accept");
+  expect(attempts).toBe(3);
+  expect(source.rejected).toEqual([]);
 });
 
 test("rejects oversized advertised lengths and streams without posting", async () => {

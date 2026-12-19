@@ -8,7 +8,7 @@ import { createSesInbound, createSesOutbound, createSesWebhook, sesInboundCapabi
 export * from "./contracts";
 export { ProviderError, WebhookVerificationError, type ProviderFetch, type ProviderOptions } from "./common";
 export { type SesOptions } from "./ses";
-export { generateCloudflareEmailWorker, managedWorkerEndpoint, managedWorkerVersions, WORKER_VERSION } from "./cloudflare";
+export { cloudflareWorkerUserAgent, generateCloudflareEmailWorker, managedWorkerEndpoint, managedWorkerVersions, WORKER_VERSION } from "./cloudflare";
 export * from "./cloudflare-dns";
 export * from "./cloudflare-setup";
 export * from "./aws-setup";

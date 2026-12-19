@@ -94,7 +94,7 @@ async function run(mode: 'all' | 'web' | 'worker') {
       }
       if (!shutdown.signal.aborted && mode !== 'web') {
         worker = runWorker({
-          ...infrastructure, encryptionKey: env.BETTER_AUTH_SECRET,
+          ...infrastructure, encryptionKey: env.BETTER_AUTH_SECRET, appUrl: env.BETTER_AUTH_URL,
           signal: shutdown.signal, jobSignal: cancelJobs.signal,
         })
       }

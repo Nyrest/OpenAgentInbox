@@ -2,6 +2,7 @@ const messageSizeLimit = 25 * 1024 * 1024;
 const encoder = new TextEncoder();
 const retryDelays = [150, 300];
 const receiverTimeout = 10_000;
+const userAgent = "Mozilla/5.0 (compatible; OpenAgentInbox-EmailWorker/1.0; +https://github.com/openagentinbox)";
 
 type WorkerEnv = {
   OAI_WEBHOOK_URL?: string;
@@ -112,19 +113,34 @@ export function createEmailWorker(options: WorkerOptions = {}) {
       const signature = hex(await crypto.subtle.sign("HMAC", key, encoder.encode(signed)));
       const headers = {
         "content-type": "message/rfc822",
+        "user-agent": userAgent,
         "x-oai-timestamp": timestamp,
         "x-oai-from": from,
         "x-oai-to": to,
         "x-oai-signature": signature,
       };
+      let reportedBlock = false;
       for (const delay of [...retryDelays, undefined]) {
         const response = await post(endpoint.href, {
           method: "POST", headers, body: raw, redirect: "manual", signal: AbortSignal.timeout(receiverTimeout),
         }).catch(() => null);
         await response?.body?.cancel().catch(() => {});
         if (response?.ok) return;
-        if (response && response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status)) {
-          return message.setReject("Recipient server rejected the message");
+        const status = response?.status ?? null;
+        const mitigated = response?.headers.get("cf-mitigated") ?? null;
+        const blocked = mitigated !== null || ((status === 403 || status === 503)
+          && response?.headers.get("server")?.toLowerCase() === "cloudflare"
+          && response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() === "text/html");
+        if (blocked) {
+          if (!reportedBlock) {
+            console.error(JSON.stringify({ event: "webhook_blocked", status, mitigated, ray: response?.headers.get("cf-ray") ?? null }));
+            reportedBlock = true;
+          }
+        } else if (status !== null && status >= 400 && status < 500 && ![408, 425, 429].includes(status)) {
+          console.error(JSON.stringify({ event: "webhook_rejected", status }));
+          return message.setReject("Recipient server rejected the message (HTTP " + status + ")");
+        } else if (!delay) {
+          console.error(JSON.stringify({ event: "webhook_unavailable", status }));
         }
         if (delay !== undefined) await new Promise((resolve) => setTimeout(resolve, delay));
       }

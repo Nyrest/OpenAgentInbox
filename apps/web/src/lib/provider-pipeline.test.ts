@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test'
 import { createRequire } from 'node:module'
 import { PGlite } from '@electric-sql/pglite'
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv'
@@ -138,6 +138,33 @@ async function reply(source: typeof messages.$inferSelect) {
   }
   expect((await mail.getMessage(owner, { inboxId, messageId: queued.messageId })).status).toBe('sent')
 }
+
+test('webhook rejections preserve HTTP status and log only safe diagnostics once', async () => {
+  const fields = { apiKey: 'fixture', webhookSecret: signingSecret }
+  const { id } = await providers.create(owner, 'org', { driver: 'resend', name: 'diagnostics', fields })
+  const disabled = await providers.create(owner, 'org', { driver: 'resend', name: 'disabled', fields, enabled: false })
+  const handler = createWebhookHandler(async () => ({ providerIngress: new ProviderIngressService(db, storage, providers, mail) }))
+  const warn = spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    async function check(providerId: string, status: number, reason: string, body?: string, headers?: HeadersInit) {
+      warn.mockClear()
+      const request = new Request('https://inbox.example.org/webhooks/providers/' + providerId, { method: 'POST', body, headers })
+      const response = await handler({ params: { providerId }, request })
+      expect(response.status).toBe(status)
+      expect(warn.mock.calls.map(([entry]) => JSON.parse(String(entry)))).toEqual([{
+        event: 'provider_webhook_rejected', providerId, status, reason,
+      }])
+    }
+    await check(crypto.randomUUID(), 404, 'unknown_provider')
+    await check(disabled.id, 404, 'receive_disabled')
+    await check(id, 400, 'invalid_request')
+    await check(id, 401, 'invalid_signature', 'sensitive@example.org')
+    await check(id, 400, 'too_large', 'x', { 'content-length': '900000' })
+    await check(id, 400, 'too_large', 'x'.repeat(512 * 1024 + 1))
+  } finally {
+    warn.mockRestore()
+  }
+})
 
 test('Cloudflare email Worker → webhook → stored MIME → structured reply', async () => {
   const to = 'box@worker.example'

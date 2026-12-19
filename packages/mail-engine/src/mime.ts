@@ -57,12 +57,14 @@ export function nodeReadable(source: MimeSource): Readable {
   });
 }
 
+export class MimeSizeLimitError extends RangeError {}
+
 export function limitMimeSource(source: MimeSource, maxBytes = MAX_RAW_MESSAGE_BYTES): Readable {
   let bytes = 0;
   const limiter = new Transform({
     transform(chunk: Buffer, _encoding, done) {
       bytes += chunk.byteLength;
-      if (bytes > maxBytes) done(new RangeError("MIME message exceeds the configured size limit"));
+      if (bytes > maxBytes) done(new MimeSizeLimitError("MIME message exceeds the configured size limit"));
       else done(null, chunk);
     },
   });

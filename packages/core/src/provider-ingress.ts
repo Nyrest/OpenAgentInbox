@@ -1,12 +1,24 @@
 import { domains, providerConnections, type Db } from "@openagentinbox/db";
-import { limitMimeSource, parseMime } from "@openagentinbox/mail-engine";
-import { createProviderWebhook, type InboundMessage, type SesOptions } from "@openagentinbox/providers";
-import { NotFoundError, ValidationError } from "@openagentinbox/shared";
+import { limitMimeSource, MimeSizeLimitError, parseMime } from "@openagentinbox/mail-engine";
+import { createProviderWebhook, WebhookVerificationError, type InboundMessage, type SesOptions } from "@openagentinbox/providers";
+import { AppError, NotFoundError, PayloadTooLargeError, ValidationError } from "@openagentinbox/shared";
 import { INBOUND_STAGING_PREFIX, type AttachmentStorage } from "@openagentinbox/storage";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { domainOf, inboundTargets } from "./inbound-routing";
 import type { MessageService } from "./message-service";
 import type { ProviderService } from "./provider-service";
+
+class WebhookDisabledError extends NotFoundError {}
+class ReceiveDisabledError extends ValidationError {}
+
+export function webhookRejectionReason(error: unknown) {
+  if (error instanceof WebhookVerificationError) return "invalid_signature";
+  if (error instanceof WebhookDisabledError || error instanceof ReceiveDisabledError) return "receive_disabled";
+  if (error instanceof NotFoundError) return "unknown_provider";
+  if (error instanceof PayloadTooLargeError || error instanceof MimeSizeLimitError) return "too_large";
+  if (error instanceof AppError && error.status < 500) return "invalid_request";
+  return "processing_error";
+}
 
 export class ProviderIngressService {
   constructor(
@@ -19,20 +31,21 @@ export class ProviderIngressService {
 
   async receive(providerId: string, request: Request): Promise<void> {
     const [connection] = await this.db.select({
-      organizationId: providerConnections.organizationId,
+      organizationId: providerConnections.organizationId, enabled: providerConnections.enabled,
     }).from(providerConnections).where(and(
-      eq(providerConnections.id, providerId), eq(providerConnections.enabled, true), isNull(providerConnections.archivedAt),
+      eq(providerConnections.id, providerId), isNull(providerConnections.archivedAt),
     ));
     if (!connection) throw new NotFoundError();
+    if (!connection.enabled) throw new WebhookDisabledError();
 
     const { organizationId } = connection;
     const settings = await this.providers.readConnectionSettings(organizationId, providerId);
-    if (!settings.enabled) throw new NotFoundError();
+    if (!settings.enabled) throw new WebhookDisabledError();
     const adapter = createProviderWebhook(settings.driver, settings.fields, this.options);
-    if (!adapter) throw new NotFoundError();
+    if (!adapter) throw new WebhookDisabledError();
     const result = await adapter.handleWebhook(request);
     if (result.messages.length && !settings.capabilities.receive) {
-      throw new ValidationError("Provider does not support receiving mail");
+      throw new ReceiveDisabledError("Provider does not support receiving mail");
     }
     await this.messages.recordDeliveryEvents(organizationId, providerId, result.events);
     for (const message of result.messages) {

@@ -177,7 +177,10 @@ test("Cloudflare setup uploads the Worker with a secret binding, enables routing
   const client = new CloudflareSetupClient(token, fetcher);
   await client.uploadWorker("acct1", workerName, "export default {}", "s".repeat(64));
   const metadata = JSON.parse(await (uploaded!.get("metadata") as Blob).text());
-  expect(metadata).toMatchObject({ main_module: "worker.js", bindings: [{ type: "secret_text", name: "OAI_WEBHOOK_SECRET", text: "s".repeat(64) }] });
+  expect(metadata).toMatchObject({
+    main_module: "worker.js", observability: { enabled: true, head_sampling_rate: 1 },
+    bindings: [{ type: "secret_text", name: "OAI_WEBHOOK_SECRET", text: "s".repeat(64) }],
+  });
   const module = uploaded!.get("worker.js") as Blob;
   expect(module.type).toBe("application/javascript+module");
 

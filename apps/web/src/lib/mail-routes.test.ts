@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { WebhookVerificationError } from '@openagentinbox/providers'
 import { ForbiddenError, UnauthorizedError, type ActorContext } from '@openagentinbox/shared'
 import { createWebhookHandler, downloadAttachment } from './mail-routes.server'
@@ -20,6 +20,23 @@ test('passes unmodified webhook bytes to verification and reports verification e
   })
   expect((await handler({ params, request: request('valid') })).status).toBe(204)
   expect((await handler({ params, request: request('tampered') })).status).toBe(401)
+})
+
+test('webhook failures never log arbitrary path segments, exception messages or mutable error names', async () => {
+  const error = new TypeError('sensitive@example.org')
+  error.name = 'private'
+  const handler = createWebhookHandler(async () => { throw error })
+  const warn = spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    const params = { providerId: 'sensitive@example.org' }
+    const request = new Request('https://inbox.example.org/webhooks/providers/' + params.providerId, { method: 'POST' })
+    expect((await handler({ params, request })).status).toBe(503)
+    expect(warn.mock.calls.map(([entry]) => JSON.parse(String(entry)))).toEqual([{
+      event: 'provider_webhook_rejected', providerId: null, status: 503, reason: 'processing_error', errorName: 'TypeError',
+    }])
+  } finally {
+    warn.mockRestore()
+  }
 })
 
 test('checks credential and tenant access before writing a safe streaming response', async () => {

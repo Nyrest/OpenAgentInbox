@@ -164,8 +164,9 @@ export function cleanDomainName(value: string) {
 }
 
 function awaitingTest(view: DomainSetupView) {
-  const reason = view.services.receiving?.reason
-  return reason === 'cloudflareAwaitingAddresses' || reason === 'awaitingInboundTest'
+  const receiving = view.services.receiving
+  if (!receiving || receiving.status === 'action' || receiving.status === 'error') return false
+  return receiving.reason === 'cloudflareAwaitingAddresses' || receiving.reason === 'awaitingInboundTest'
 }
 
 export function RecordsStep({

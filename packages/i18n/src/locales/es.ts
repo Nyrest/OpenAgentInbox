@@ -797,6 +797,13 @@ export const es: TranslationCatalog = {
   },
   domains: {
     native: {
+      webhookEndpoint: "URL de correo entrante",
+      webhookIssues: {
+        challenged: "La seguridad de Cloudflare en {{host}} está bloqueando la entrega del correo entrante. Añade una regla personalizada de WAF con la acción Skip usando la expresión de abajo o, en el plan gratuito, desactiva Bot Fight Mode para {{host}} en Cloudflare (Security → Settings). Los servidores de correo reintentarán el envío automáticamente, así que los mensajes enviados mientras tanto no se perderán.",
+        unreachable: "No se puede acceder a {{host}} desde internet, por lo que no se puede entregar el correo entrante. Comprueba que la dirección pública en Administración sea correcta y que el servidor esté en línea.",
+        copyRule: "Expresión de regla",
+        docs: "Cómo crear una regla Skip",
+      },
       routingEnabled: "Email Routing",
       routingMode: "Método de enrutamiento",
       catchAllTarget: "Destino catch-all",

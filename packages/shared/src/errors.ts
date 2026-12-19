@@ -56,6 +56,8 @@ export class ValidationError extends AppError {
   }
 }
 
+export class PayloadTooLargeError extends ValidationError {}
+
 export class SsrfBlockedError extends AppError {
   constructor(message = "External address blocked") { super("ssrf_blocked", message, 400); }
 }

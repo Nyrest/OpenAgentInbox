@@ -128,6 +128,54 @@ test("startup deduplicates legacy upgrades, preserves bindings and skips unchang
   expect((await providers.get(owner, org, id)).capabilities.send).toBe(false);
 });
 
+test("reconciliation upgrades the deployed 2101a4e script and its stored version", async () => {
+  const { id, endpoint, remote, config, uploads, run } = await fixture();
+  const version = "17288ec128928bae4393902e347c61cb458fd20925533ae77549d8fb61d32538";
+  const previous = { ...await config(), workerVersion: version, workerEndpoint: endpoint };
+  await db.update(providerConnections).set({ encryptedConfig: previous }).where(eq(providerConnections.id, id));
+  remote.source = String.raw`// OpenAgentInbox Worker sha256:${version}
+const endpoint = ${JSON.stringify(endpoint)};
+const encoder = new TextEncoder();
+const hex = (value) => Array.from(new Uint8Array(value), (byte) => byte.toString(16).padStart(2, '0')).join('');
+
+export default {
+  async email(message, env) {
+    if (message.rawSize > 26214400) return message.setReject("Message exceeds the allowed size");
+    const raw = await new Response(message.raw).arrayBuffer();
+    if (raw.byteLength > 26214400) return message.setReject("Message exceeds the allowed size");
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const digest = hex(await crypto.subtle.digest('SHA-256', raw));
+    const key = await crypto.subtle.importKey('raw', encoder.encode(env.OAI_WEBHOOK_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const signed = [timestamp, message.from, message.to, new URL(endpoint).pathname, digest].join('\n');
+    const signature = hex(await crypto.subtle.sign('HMAC', key, encoder.encode(signed)));
+    const headers = {
+      'content-type': 'message/rfc822',
+      'x-oai-timestamp': timestamp,
+      'x-oai-from': message.from,
+      'x-oai-to': message.to,
+      'x-oai-signature': signature,
+    };
+    for (const delay of [150, 300, 0]) {
+      const response = await fetch(endpoint, {
+        method: "POST", headers, body: raw, redirect: "manual", signal: AbortSignal.timeout(10000),
+      }).catch(() => null);
+      await response?.body?.cancel().catch(() => {});
+      if (response?.ok) return;
+      if (response && response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status)) {
+        return message.setReject("Recipient server rejected the message");
+      }
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    }
+    throw new Error("OpenAgentInbox did not accept the email");
+  },
+};
+`;
+  await enqueueCloudflareWorkers(db);
+  expect((await run()).status).toBe("completed");
+  expect(uploads.map(upload => upload.source)).toEqual([generateCloudflareEmailWorker({ endpoint })]);
+  expect(await config()).toMatchObject({ workerVersion: WORKER_VERSION, workerEndpoint: endpoint });
+});
+
 test("rejected uploads back off, preserve the old version and show receiving attention on exhaustion", async () => {
   const { id, providers, uploads, enqueue, run, remote, config } = await fixture();
   remote.reject = true;

@@ -7,6 +7,7 @@ export type { ConnectionVerifier, ProviderTarget, ResolvedProviderSettings } fro
 export * from "./attachment-service";
 export * from "./domain-service";
 export * from "./domain-setup";
+export { probeWebhookEndpoint } from "./webhook-probe";
 export {
   deliveryTestStatusInputSchema, startDeliveryTestInputSchema,
   type DeliveryTestStart, type DeliveryTestStatus, type DeliveryTestStatusInput, type StartDeliveryTestInput,

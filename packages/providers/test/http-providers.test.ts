@@ -95,6 +95,40 @@ test("Cloudflare sends exact REST bodies for text-only, structured and raw mail"
   ]);
 });
 
+test("generated Worker distinguishes Cloudflare challenges from a permanent origin rejection", async () => {
+  const script = generateCloudflareEmailWorker({ endpoint });
+  const factory = new Function("fetch", "console", script.replace("export default {", "return {"));
+  for (const status of [204, 401, 403, 503, 502, null]) {
+    const logs: unknown[] = [];
+    const rejected: string[] = [];
+    const agents: (string | null)[] = [];
+    const worker = factory(async (_url: string, init: RequestInit) => {
+      agents.push(new Headers(init.headers).get("user-agent"));
+      if (!status) throw new Error("network");
+      const headers = new Headers();
+      if (status === 403) {
+        headers.set("cf-mitigated", "challenge");
+        headers.set("cf-ray", "test-ray");
+      } else if (status === 503) {
+        headers.set("server", "cloudflare");
+        headers.set("content-type", "text/html; charset=utf-8");
+      }
+      return new Response(null, { status, headers });
+    }, { error: (line: string) => logs.push(JSON.parse(line)) });
+    const run = worker.email({ from: message.from, to: message.to[0], rawSize: original.length, raw: new Blob([original]).stream(),
+      setReject: (reason: string) => rejected.push(reason) }, { OAI_WEBHOOK_SECRET: secret });
+    const retry = status !== 204 && status !== 401;
+    if (retry) await expect(run).rejects.toThrow("did not accept");
+    else await run;
+    expect(agents).toEqual(Array(retry ? 3 : 1).fill("Mozilla/5.0 (compatible; OpenAgentInbox-EmailWorker/1.0; +https://github.com/openagentinbox)"));
+    expect(rejected).toEqual(status === 401 ? ["Recipient server rejected the message (HTTP 401)"] : []);
+    expect(logs).toEqual(status === 204 ? [] : status === 401 ? [{ event: "webhook_rejected", status }]
+      : status === 403 || status === 503 ? [{ event: "webhook_blocked", status,
+        mitigated: status === 403 ? "challenge" : null, ray: status === 403 ? "test-ray" : null }]
+      : [{ event: "webhook_unavailable", status }]);
+  }
+});
+
 test("generated Worker rejects oversized/permanent deliveries and retries only transient failures", async () => {
   const script = generateCloudflareEmailWorker({ endpoint });
   for (const [size, replies, rejected] of [

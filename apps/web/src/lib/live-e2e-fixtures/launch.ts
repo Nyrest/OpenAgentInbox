@@ -59,7 +59,7 @@ try {
   })
   try {
     const worker = runWorker({
-      ...infrastructure, encryptionKey: env.BETTER_AUTH_SECRET, signal: shutdown.signal,
+      ...infrastructure, encryptionKey: env.BETTER_AUTH_SECRET, appUrl: env.BETTER_AUTH_URL, signal: shutdown.signal,
       async outboundFetch(url, init) {
         if (String(url) !== 'https://api.cloudflare.com/client/v4/accounts/live-account/email/sending/send') {
           throw new Error('Unexpected fixture mail endpoint')
