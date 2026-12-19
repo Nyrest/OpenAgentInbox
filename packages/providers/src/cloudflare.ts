@@ -1,14 +1,14 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { nodeReadable, parseMime } from "@openagentinbox/mail-engine";
+import { parseMime } from "@openagentinbox/mail-engine";
 import { ValidationError } from "@openagentinbox/shared";
 import { resolveAndValidateHostname } from "@openagentinbox/shared/ssrf";
 import { createTransport } from "nodemailer";
 import {
-  address, emptyWebhook, encodeAttachments, maxMessageBytes, parseObject, ProviderError, readBytes,
-  readWebhookBody, recipients, requestJson, required, strings, textField, timeoutMs, WebhookVerificationError,
+  address, checkRecipients, emptyWebhook, encodeAttachments, parseObject, ProviderError, readBytes, sendJson,
+  readWebhookBody, recipients, requestJson, required, sendErrorDetail, strings, textField, timeoutMs, WebhookVerificationError,
   type ProviderFetch, type ProviderOptions,
 } from "./common";
-import type { DeliveryEvent, InboundProvider, InboundProviderCapabilities, OutboundProvider, OutboundProviderCapabilities, ProviderFields } from "./contracts";
+import type { DeliveryEvent, InboundProvider, InboundProviderCapabilities, OutboundMessage, OutboundProvider, OutboundProviderCapabilities, ProviderFields } from "./contracts";
 
 const apiOrigin = "https://api.cloudflare.com/client/v4";
 const cfMaxBytes = 25 * 1024 * 1024;
@@ -30,20 +30,40 @@ export function cloudflareOutboundCapabilities(fields: ProviderFields): Outbound
   };
 }
 
-function cloudflareRejection(status: number, payload: Record<string, unknown>) {
-  const code = Array.isArray(payload.errors) ? payload.errors.find((error) => Number.isInteger(error?.code))?.code : undefined;
-  const retry = status === 409 || status === 429 || status >= 500 || code === 10206 || code === 10004 || code === 10100;
-  return new ProviderError("Cloudflare API rejected the request", retry ? "temporary" : "permanent", `cloudflare:${code ?? status}`);
+type SendContext = { message: OutboundMessage; fields: ProviderFields };
+
+function cloudflareRejection(status: number, payload: Record<string, unknown>, send?: SendContext) {
+  const errors = Array.isArray(payload.errors) ? payload.errors : [];
+  const code = errors.find((error) => Number.isInteger(error?.code))?.code;
+  const definitive = payload.success === false && code !== undefined;
+  if (send && !definitive && (status < 400 || status >= 500 || status === 408)) {
+    return new ProviderError("Cloudflare submission unconfirmed", "unknown", `cloudflare:${status}`,
+      "No definitive Cloudflare submission response");
+  }
+  const retry = send && definitive ? [10002, 10004, 10100, 10206].includes(code)
+    : status === 409 || status === 429 || status >= 500;
+  const details: string[] = [];
+  if (send) {
+    for (const error of errors.slice(0, 10)) {
+      const detail = sendErrorDetail(error?.message, send.fields, send.message);
+      if (!detail) continue;
+      details.push(Number.isInteger(error.code) && error.code !== code ? `${error.code}: ${detail}` : detail);
+    }
+  }
+  return new ProviderError("Cloudflare API rejected the request", retry ? "temporary" : "permanent",
+    `cloudflare:${code ?? status}`, details.join(" | ").slice(0, 500) || undefined);
 }
 
 export async function cloudflareApi(
   apiToken: string, apiPath: string, fetcher: ProviderFetch = fetch, init: RequestInit = {},
+  send?: SendContext,
 ) {
+  const reject = (status: number, body: Record<string, unknown>) => cloudflareRejection(status, body, send);
   const payload = await requestJson(fetcher, apiOrigin + apiPath, {
     ...init,
     headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/json" },
-  }, false, cloudflareRejection);
-  if (payload.success !== true) throw cloudflareRejection(400, payload);
+  }, false, reject);
+  if (payload.success !== true) throw reject(send ? 200 : 400, payload);
   return payload;
 }
 
@@ -62,7 +82,7 @@ function sendHeaders(headers?: Record<string, string>) {
   if (!headers) return;
   let standardCount = 0;
   let payloadBytes = 0;
-  return Object.fromEntries(Object.entries(headers).filter(([name, value]) => {
+  const retained = Object.entries(headers).filter(([name, value]) => {
     const key = name.toLowerCase();
     if (generatedHeaders.has(key) || /^(arc|tls|cfbl)-/.test(key)) return false;
     const standard = allowedHeaders.has(key);
@@ -78,7 +98,23 @@ function sendHeaders(headers?: Record<string, string>) {
       throw new ProviderError("Cloudflare custom headers exceed the count or size limit", "permanent", "header_limits");
     }
     return true;
-  }));
+  });
+  return retained.length ? Object.fromEntries(retained) : undefined;
+}
+
+// REST address strings are ASCII-only. Keep Unicode display names in the name field.
+function sendAddress(value: string) {
+  const mailbox = address(value);
+  if (mailbox === value) return mailbox;
+  const name = value.slice(0, value.lastIndexOf("<")).trim().replace(/^"|"$/g, "").replace(/\\(["\\])/g, "$1");
+  return name ? { address: mailbox, name } : mailbox;
+}
+
+function checkCloudflareLimits(message: OutboundMessage) {
+  checkRecipients(message);
+  if ((message.attachments?.length ?? 0) > 32) {
+    throw new ProviderError("Too many Cloudflare attachments", "permanent", "attachment_limit", "Maximum 32 attachments per message");
+  }
 }
 
 export function createCloudflareOutbound(fields: ProviderFields, options: ProviderOptions = {}): OutboundProvider {
@@ -91,24 +127,31 @@ export function createCloudflareOutbound(fields: ProviderFields, options: Provid
       await cloudflareApi(apiToken, path + "/suppressions?per_page=1", options.fetch);
     },
     async send(message) {
-      const raw = message.attachments?.some(({ cid }) => !!cid) || (message.replyTo?.length ?? 0) > 1;
+      checkCloudflareLimits(message);
+      const raw = (message.replyTo?.length ?? 0) > 1
+        || (!message.text && !message.html);
       const payload = raw ? {
         from: message.mailFrom ?? address(message.from),
         recipients: recipients(message).map(address),
-        mime_message: (await readBytes(message.raw, cfMaxBytes)).toString("utf8"),
+        mime_message: (await readBytes(message.raw, cfMaxBytes, true)).toString("utf8"),
       } : {
-        from: message.from, to: message.to, cc: message.cc, bcc: message.bcc, subject: message.subject,
-        text: message.text, html: message.html, headers: sendHeaders(message.headers), reply_to: message.replyTo?.[0],
-        attachments: (await encodeAttachments(message, cfMaxBytes)).map(({ content, filename, contentType }) => ({
-          content, filename, type: contentType ?? "application/octet-stream", disposition: "attachment",
-        })),
+        from: sendAddress(message.from), subject: message.subject,
+        to: message.to.length ? message.to.map(sendAddress) : undefined,
+        cc: message.cc?.length ? message.cc.map(sendAddress) : undefined,
+        bcc: message.bcc?.length ? message.bcc.map(sendAddress) : undefined,
+        text: message.text || undefined, html: message.html || undefined, headers: sendHeaders(message.headers),
+        reply_to: message.replyTo?.[0] ? sendAddress(message.replyTo[0]) : undefined,
+        attachments: message.attachments?.length ? (await encodeAttachments(message, cfMaxBytes * 0.75)).map(({ content, filename, contentType, cid }) => ({
+          content, filename, type: contentType ?? "application/octet-stream",
+          disposition: cid ? "inline" : "attachment", content_id: cid || undefined,
+        })) : undefined,
       };
       const json = await cloudflareApi(apiToken, path + (raw ? "/send_raw" : "/send"), options.fetch, {
-        method: "POST", body: JSON.stringify(payload),
-      });
-      const result = parseObject(json.result);
+        method: "POST", body: raw ? JSON.stringify(payload) : sendJson(payload, cfMaxBytes),
+      }, { fields, message });
+      const result = json.result && typeof json.result === "object" && !Array.isArray(json.result) ? parseObject(json.result) : {};
       const messageId = textField(result.message_id);
-      if (!messageId) throw new ProviderError("Cloudflare returned no message ID", "unknown");
+      if (!messageId) throw new ProviderError("Cloudflare returned no message ID", "unknown", "cloudflare:missing_id", "Missing message ID");
       const groups = [
         ["delivered", strings(result.delivered)],
         ["bounced", strings(result.permanent_bounces)],
@@ -163,12 +206,14 @@ function createCloudflareRelay(apiToken: string, options: ProviderOptions): Outb
       }
     },
     async send(message) {
+      checkCloudflareLimits(message);
+      const raw = await readBytes(message.raw, cfMaxBytes, true);
       let dataStarted = false;
       const transport = await client(() => { dataStarted = true; });
       try {
         const result = await transport.sendMail({
           envelope: { from: message.mailFrom ?? address(message.from), to: recipients(message).map(address) },
-          raw: nodeReadable(message.raw),
+          raw,
         });
         return {
           messageId: result.messageId, accepted: result.accepted.map(String), rejected: result.rejected.map(String),
@@ -176,7 +221,7 @@ function createCloudflareRelay(apiToken: string, options: ProviderOptions): Outb
         };
       } catch (error) {
         const details = error as {
-          responseCode?: number; code?: string; command?: string;
+          responseCode?: number; code?: string; command?: string; response?: string;
           rejected?: string[]; rejectedErrors?: RelayRecipientError[];
         };
         if (details.command === "RCPT TO" && details.rejected?.length) {
@@ -190,7 +235,8 @@ function createCloudflareRelay(apiToken: string, options: ProviderOptions): Outb
           : details.code === "EAUTH" ? "permanent"
           : responseCode && responseCode >= 400 ? "temporary"
           : details.command && details.command !== "DATA" ? "temporary" : "unknown";
-        throw new ProviderError("Cloudflare relay submission failed", outcome, responseCode ? String(responseCode) : details.code);
+        throw new ProviderError("Cloudflare relay submission failed", outcome, responseCode ? String(responseCode) : details.code,
+          sendErrorDetail(details.response, { apiToken }, message));
       } finally {
         transport.close();
       }
@@ -224,7 +270,7 @@ export function createCloudflareInbound(fields: ProviderFields, options: Provide
         || Math.abs(Date.now() - Number(stamp) * 1000) > 300_000 || !to || to.length > 320 || from.length > 320) {
         throw new WebhookVerificationError();
       }
-      const raw = await readWebhookBody(request, maxMessageBytes);
+      const raw = await readWebhookBody(request, cfMaxBytes);
       const digest = createHash("sha256").update(raw).digest("hex");
       const expected = createHmac("sha256", secret)
         .update([stamp, from, to, new URL(request.url).pathname, digest].join("\n")).digest();
@@ -243,37 +289,73 @@ export function createCloudflareInbound(fields: ProviderFields, options: Provide
   };
 }
 
-export function generateCloudflareEmailWorker(options: { endpoint: string }): string {
-  const endpoint = new URL(options.endpoint);
-  if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
-    throw new ValidationError("Cloudflare Worker endpoint must be an HTTPS webhook URL");
-  }
-  return `const endpoint = ${JSON.stringify(endpoint.href)};
-const encoder = new TextEncoder();
+const workerTemplate = `const encoder = new TextEncoder();
 const hex = (value) => Array.from(new Uint8Array(value), (byte) => byte.toString(16).padStart(2, '0')).join('');
 
 export default {
   async email(message, env) {
+    if (message.rawSize > ${cfMaxBytes}) return message.setReject("Message exceeds the allowed size");
     const raw = await new Response(message.raw).arrayBuffer();
+    if (raw.byteLength > ${cfMaxBytes}) return message.setReject("Message exceeds the allowed size");
     const timestamp = String(Math.floor(Date.now() / 1000));
     const digest = hex(await crypto.subtle.digest('SHA-256', raw));
     const key = await crypto.subtle.importKey('raw', encoder.encode(env.OAI_WEBHOOK_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     const signed = [timestamp, message.from, message.to, new URL(endpoint).pathname, digest].join('\\n');
     const signature = hex(await crypto.subtle.sign('HMAC', key, encoder.encode(signed)));
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      redirect: 'error',
-      headers: {
-        'content-type': 'message/rfc822',
-        '${timestampHeader}': timestamp,
-        '${senderHeader}': message.from,
-        '${recipientHeader}': message.to,
-        '${signatureHeader}': signature,
-      },
-      body: raw,
-    });
-    if (!response.ok) throw new Error('OpenAgentInbox did not accept the message');
+    const headers = {
+      'content-type': 'message/rfc822',
+      '${timestampHeader}': timestamp,
+      '${senderHeader}': message.from,
+      '${recipientHeader}': message.to,
+      '${signatureHeader}': signature,
+    };
+    for (const delay of [150, 300, 0]) {
+      const response = await fetch(endpoint, {
+        method: "POST", headers, body: raw, redirect: "manual", signal: AbortSignal.timeout(10000),
+      }).catch(() => null);
+      await response?.body?.cancel().catch(() => {});
+      if (response?.ok) return;
+      if (response && response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status)) {
+        return message.setReject("Recipient server rejected the message");
+      }
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    }
+    throw new Error("OpenAgentInbox did not accept the email");
   },
 };
 `;
+
+function workerDigest(template: string) {
+  return createHash("sha256").update(template).digest("hex");
+}
+
+export const WORKER_VERSION = workerDigest(workerTemplate);
+// Append each released template digest here. Older processes must never replace an unknown release.
+export const managedWorkerVersions: readonly string[] = [
+  "103373ef138a75b91bad57826601237cb9cf208cccec935b6827686e8a419a7b", // 4cc97d4, no marker
+  "17288ec128928bae4393902e347c61cb458fd20925533ae77549d8fb61d32538",
+];
+
+export function generateCloudflareEmailWorker(options: { endpoint: string }): string {
+  const endpoint = new URL(options.endpoint);
+  if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+    throw new ValidationError("Cloudflare Worker endpoint must be an HTTPS webhook URL");
+  }
+  return `// OpenAgentInbox Worker sha256:${WORKER_VERSION}\nconst endpoint = ${JSON.stringify(endpoint.href)};\n${workerTemplate}`;
+}
+
+/** Check both the marker and the actual deployed bytes. Never evaluate remote code. */
+export function managedWorkerEndpoint(source: string, providerId: string, storedEndpoint?: string) {
+  const header = /^(?:\/\/ OpenAgentInbox Worker sha256:([a-f0-9]{64})\n)?const endpoint = "(https:\/\/[^"\n]+)";\n/.exec(source);
+  if (!header) return;
+  const digest = workerDigest(source.slice(header[0].length));
+  if (header[1] && header[1] !== digest) return;
+  if (!managedWorkerVersions.includes(digest)) return;
+  const endpoint = header[2]!;
+  if (storedEndpoint && endpoint !== storedEndpoint) return;
+  if (!URL.canParse(endpoint)) return;
+  const url = new URL(endpoint);
+  if (url.username || url.password || url.search || url.hash || url.href !== endpoint
+    || url.pathname !== "/webhooks/providers/" + encodeURIComponent(providerId)) return;
+  return endpoint;
 }

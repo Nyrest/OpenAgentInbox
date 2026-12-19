@@ -337,6 +337,15 @@ test("Resend surfaces access and throttling failures before saving credentials",
   expect(await providers.list(actor, org)).toEqual([]);
 });
 
+test("a send-only Resend key connects without attempting webhook management", async () => {
+  const org = await createOrg();
+  resendFailure = { path: "GET /domains", response: Response.json({ statusCode: 401, name: "restricted_api_key",
+    message: "This API key is restricted to only send emails." }, { status: 401 }) };
+  const result = await service.connectAccount(actor, org, { driver: "resend", apiKey: resendKey, roles: { send: true, receive: false } });
+  expect(result).toMatchObject({ ok: true, connection: { capabilities: { send: true, receive: false, deliveryEvents: false } }, steps: [] });
+  expect(vendorCalls).toEqual(["GET /domains"]);
+});
+
 test("Resend step failures retain actionable details and redact both credentials", async () => {
   const org = await createOrg();
   const input = { driver: "resend", apiKey: resendKey, roles } as const;

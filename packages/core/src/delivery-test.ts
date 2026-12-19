@@ -25,6 +25,7 @@ export type DeliveryTestStart = { token: string; to: string; mode: "loopback" | 
 export type DeliveryTestStatus = {
   sent: "queued" | "accepted" | "delivered" | "bounced" | "failed" | "unknown";
   responseCode?: string;
+  responseDetail?: string;
   deliveryIssue?: DeliveryIssue;
   received: boolean;
   receivedAt: string | null;
@@ -96,10 +97,12 @@ export class MailDeliveryTest {
     }
     let sent: DeliveryTestStatus["sent"] = "unknown";
     let responseCode: string | null = null;
+    let responseDetail: string | null = null;
     let issue: DeliveryIssue | undefined;
     if (outbound) {
       const [evidence] = await this.db.select({
         delivery: deliveryEvents.status, status: outboundAttempts.status, responseCode: outboundAttempts.responseCode,
+        responseDetail: sql<string | null>`${deliveryEvents.payload}->>'responseDetail'`,
         attemptNumber: outboundAttempts.attemptNumber,
       })
         .from(outboundAttempts).leftJoin(deliveryEvents, and(
@@ -118,11 +121,15 @@ export class MailDeliveryTest {
       else if (outcome === "accepted" || (outcome === "deferred" && evidence?.status === "accepted")) sent = "accepted";
       else if (outcome === "failed" || outbound.status === "failed" || outbound.status === "cancelled") sent = "failed";
       else if (outbound.status === "queued" || outbound.status === "sending") sent = "queued";
-      if (sent === "failed") responseCode = evidence?.responseCode ?? null;
+      if (sent === "failed" || (sent === "unknown" && evidence?.status === "unknown")) {
+        responseCode = evidence?.responseCode ?? null;
+        responseDetail = evidence?.responseDetail ?? null;
+      }
       if (sent === "queued") issue = deliveryIssue(outbound.status, evidence);
     }
     return {
       sent, ...(issue ? { deliveryIssue: issue } : {}), ...(responseCode ? { responseCode } : {}),
+      ...(responseDetail ? { responseDetail } : {}),
       received: !!inbound, receivedAt: inbound?.receivedAt.toISOString() ?? null,
     };
   }

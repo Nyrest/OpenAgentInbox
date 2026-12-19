@@ -2,7 +2,7 @@ import { domains, providerConnections, type Db } from "@openagentinbox/db";
 import {
   cloudflareChecks, CloudflareApiError, CloudflareSetupClient, cloudflareWorkerName, createLiveDnsResolver, detectDnsHost, detectMailHost,
   lookupNameservers, matchingCloudflareZone, ResendDomainsClient, ResendWebhooksClient, RESEND_WEBHOOK_EVENTS, sesInboundMxRecord, validateAwsCredentials,
-  ProviderError, ResendSetupError, type AwsCredentials, type AwsSetupClient, type CloudflareZone, type DnsHost, type LiveDnsResolver, type MailHost,
+  ProviderError, resendKeyAccess, ResendSetupError, type AwsCredentials, type AwsSetupClient, type CloudflareZone, type DnsHost, type LiveDnsResolver, type MailHost,
   type ProviderDriver, type ProviderFetch,
 } from "@openagentinbox/providers";
 import { ConflictError, NotFoundError, ValidationError, type ActorContext, type ProviderCapabilities } from "@openagentinbox/shared";
@@ -177,7 +177,7 @@ export class MailOnboardingService {
     }
     switch (candidate.driver) {
       case "cloudflare": return this.connectCloudflare(actor, organizationId, candidate);
-      case "resend": return this.connectResend(actor, organizationId, candidate.apiKey, origin);
+      case "resend": return this.connectResend(actor, organizationId, candidate.apiKey, origin, candidate.roles.receive);
       case "ses": return this.connectSes(actor, organizationId, candidate);
     }
   }
@@ -267,12 +267,20 @@ export class MailOnboardingService {
     }
   }
 
-  private async connectResend(actor: ActorContext, organizationId: string, apiKey: string, origin: string): Promise<ConnectMailAccountResult> {
+  private async connectResend(actor: ActorContext, organizationId: string, apiKey: string, origin: string, receive: boolean): Promise<ConnectMailAccountResult> {
     const fields = { apiKey };
-    const result = await this.providers.testConnection(actor, organizationId, { driver: "resend", fields });
-    if (result.status === "failed" && result.problem) return { ok: false, problem: result.problem, message: result.message };
-    if (result.status !== "passed") return { ok: false, problem: "invalidCredentials" };
+    let access;
+    try {
+      access = await resendKeyAccess(this.options.fetch ?? fetch, apiKey);
+    } catch (error) {
+      if (error instanceof ResendSetupError && (error.problem === "invalidCredentials" || error.problem === "permission" || error.problem === "rateLimited")) {
+        return { ok: false, problem: error.problem };
+      }
+      return { ok: false, problem: "vendor", message: vendorMessage(error, [apiKey]) };
+    }
+    if (receive && access === "sending_access") return { ok: false, problem: "permission" };
     const saved = await this.saveConnection(actor, organizationId, "resend", "Resend", fields, fields);
+    if (access === "sending_access") return completed(saved, []);
     const { id } = saved.connection;
     let signingSecret: string;
     try {

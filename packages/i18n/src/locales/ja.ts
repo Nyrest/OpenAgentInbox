@@ -816,6 +816,11 @@ export const ja: TranslationCatalog = {
       addresses: "個別アドレス",
       catchAll: "キャッチオール",
       worker: "Email Worker",
+      workerIssues: {
+        customized: "Cloudflare アカウントの Email Worker が OpenAgentInbox の外部で変更されたため、変更を上書きしないよう自動更新を停止しています。現在のバージョンを使いたい場合は、このプロバイダーの受信設定をもう一度実行して Worker を置き換えてください。",
+        downloadFailed: "Cloudflare から Email Worker を読み取れず、最新かどうかを確認できませんでした。次回のドメイン確認時に自動で再確認するため、Cloudflare の API トークンで Workers スクリプトを読み取れることを確認してください。",
+        uploadFailed: "何度か試しましたが Cloudflare の Email Worker を更新できず、受信メールは引き続き既存の Worker で処理されています。API トークンに Workers Scripts の編集権限があることを確認してから、受信設定を再実行するか、ドメインをもう一度確認してください。",
+      },
       conflict: "別の宛先",
       arbitrary: "すべてのアドレス",
       verifiedOnly: "認証済みアドレスのみ",

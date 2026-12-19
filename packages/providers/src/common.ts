@@ -17,10 +17,36 @@ export class ProviderError extends Error {
     message: string,
     readonly outcome: "temporary" | "permanent" | "unknown",
     readonly responseCode?: string,
+    readonly responseDetail?: string,
   ) {
     super(message);
     this.name = "ProviderError";
   }
+}
+
+/** Persist only vendor diagnostic text. Never include the request or the SDK error object. */
+export function sendErrorDetail(value: unknown, fields: ProviderFields, message: OutboundMessage) {
+  if (typeof value !== "string" || !value.trim()) return;
+  // Discard MIME content even if the vendor quoted a different transfer encoding.
+  let detail = value.split(/(?:\r?\n){2}|(?:\\r\\n){2}/, 1)[0]!;
+  for (const secret of [
+    fields.apiToken, fields.apiKey, fields.webhookSecret, fields.accessKeyId, fields.secretAccessKey,
+    fields.sessionToken, message.idempotencyKey,
+    message.text?.trim(), message.html?.trim(),
+  ]) {
+    if (!secret) continue;
+    if (secret.length > detail.length && secret.includes(detail.trim())) return "[redacted]";
+    detail = detail.replaceAll(secret, "[redacted]");
+    const escaped = JSON.stringify(secret).slice(1, -1);
+    if (escaped !== secret) detail = detail.replaceAll(escaped, "[redacted]");
+  }
+  return detail
+    .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, "[redacted]")
+    .replace(/\b(?:bearer|basic)\s+\S+|\b(?:whsec_|re_|cfat_|cfut_)[\w+/-]+=*/gi, "[redacted]")
+    .replace(/\b(?:authorization|api[_ -]?(?:key|token)|token|secret|password|mime_message|html|text|body|content)["']?\s*[:=][\s\S]*/i, "[redacted]")
+    .replace(/(?:^|\r?\n|\\r\\n)(?:from|to|subject|mime-version|content-type):[\s\S]*/i, "[redacted]")
+    .replace(/[A-Za-z0-9+/_=-]{40,}/g, "[redacted]")
+    .replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 500) || undefined;
 }
 
 export class WebhookVerificationError extends ProviderError {
@@ -34,6 +60,27 @@ export const emptyWebhook = (): WebhookResult => ({ messages: [], events: [] });
 export const maxMessageBytes = 40 * 1024 * 1024;
 export const webhookJsonLimit = 512 * 1024;
 export const timeoutMs = 15_000;
+export const vendorUserAgent = "OpenAgentInbox/0.1.0";
+export const outboundLimit = 40_000_000;
+
+export function checkRecipients(message: OutboundMessage) {
+  if (message.to.length + (message.cc?.length ?? 0) + (message.bcc?.length ?? 0) > 50) {
+    throw new ProviderError("Maximum 50 recipients per submission", "permanent", "recipient_limit", "Maximum 50 recipients per submission");
+  }
+}
+
+export function checkSize(bytes: number, limit: number) {
+  if (bytes > limit) {
+    throw new ProviderError("Message exceeds provider size limit", "permanent", "message_too_large",
+      `Encoded message exceeds ${limit} bytes`);
+  }
+}
+
+export function sendJson(payload: object, limit: number) {
+  const body = JSON.stringify(payload);
+  checkSize(Buffer.byteLength(body), limit);
+  return body;
+}
 
 export function normalizedDomain(value: string): string {
   const domain = value.trim().toLowerCase().replace(/\.$/, "");
@@ -57,12 +104,13 @@ export function address(value: string): string {
   return value.match(/<([^<>]+)>\s*$/)?.[1] ?? value;
 }
 
-export async function readBytes(source: BinarySource, limit = maxMessageBytes): Promise<Buffer> {
+export async function readBytes(source: BinarySource, limit = maxMessageBytes, outbound = false): Promise<Buffer> {
   const output: Buffer[] = [];
   let length = 0;
   for await (const chunk of nodeReadable(source)) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     length += bytes.length;
+    if (outbound) checkSize(length, limit);
     if (length > limit) throw new ValidationError("Provider message exceeds the byte limit");
     output.push(bytes);
   }
@@ -109,11 +157,28 @@ export async function encodeAttachments(message: OutboundMessage, limit = maxMes
   let remaining = limit;
   const attachments = [];
   for (const attachment of message.attachments ?? []) {
-    const body = await readBytes(attachment.content, remaining);
+    const body = await readBytes(attachment.content, remaining, true);
     attachments.push({ ...attachment, content: body.toString("base64") });
     remaining -= body.length;
   }
   return attachments;
+}
+
+// Only an explicit failure to establish a connection proves the request was never written.
+export function connectionFailure(error: unknown, safeToRetry = false) {
+  let code = "no_response";
+  for (let i = 0; i < 4 && error && typeof error === "object"; i++) {
+    const cause = error as { code?: string; name?: string; cause?: unknown };
+    if (cause.code && ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH",
+      "UND_ERR_CONNECT_TIMEOUT", "ConnectionRefused", "DNSLookupFailed"].includes(cause.code)) {
+      return new ProviderError("Provider connection failed", "temporary", cause.code, "Could not connect to provider");
+    }
+    if (cause.name === "TimeoutError" || cause.code === "ETIMEDOUT") code = "timeout";
+    if (cause.code === "ECONNRESET") code = "connection_reset";
+    error = cause.cause;
+  }
+  return new ProviderError("Provider connection did not return a response", safeToRetry ? "temporary" : "unknown",
+    code, "Connection ended before the provider confirmed submission");
 }
 
 export async function requestJson(
@@ -123,9 +188,11 @@ export async function requestJson(
   const method = request.method ?? "GET";
   let response: Response;
   try {
-    response = await fetcher(url, { ...request, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
-  } catch {
-    throw new ProviderError("Provider connection did not return a response", method === "GET" || idempotent ? "temporary" : "unknown");
+    const headers = new Headers(request.headers);
+    headers.set("user-agent", vendorUserAgent);
+    response = await fetcher(url, { ...request, headers, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+  } catch (error) {
+    throw connectionFailure(error, method === "GET" || idempotent);
   }
   if (!response.ok) {
     if (rejection) {
@@ -133,7 +200,7 @@ export async function requestJson(
       try {
         if (response.body) payload = parseJson((await readBytes(response.body, 4 * 1024 * 1024)).toString("utf8"));
       } catch {
-        // A proxy may return HTML. The HTTP status is still authoritative.
+        // The adapter decides whether a proxy response proves rejection.
       }
       throw rejection(response.status, payload, response.headers);
     }
@@ -148,7 +215,8 @@ export async function requestJson(
     if (!response.body) throw new Error();
     return parseJson((await readBytes(response.body, 4 * 1024 * 1024)).toString("utf8"));
   } catch {
-    throw new ProviderError("Provider returned an invalid response", method === "GET" || idempotent ? "temporary" : "unknown");
+    throw new ProviderError("Provider returned an invalid response", method === "GET" || idempotent ? "temporary" : "unknown",
+      String(response.status), "Invalid provider response");
   }
 }
 
@@ -160,6 +228,7 @@ export async function downloadPinned(url: string, resolver?: HostResolver): Prom
   }
   return new Promise((resolve, reject) => {
     const call = request(target.url, {
+      headers: { "user-agent": vendorUserAgent },
       lookup: target.lookup,
       agent: false,
       signal: AbortSignal.timeout(timeoutMs),

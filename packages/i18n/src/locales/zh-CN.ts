@@ -816,6 +816,11 @@ export const zhCN: TranslationCatalog = {
       addresses: "单独地址",
       catchAll: "兜底",
       worker: "Email Worker",
+      workerIssues: {
+        customized: "Cloudflare 账号中的 Email Worker 曾在 OpenAgentInbox 外部被修改，为避免覆盖你的改动，系统不会自动更新。如需使用当前版本，请为此服务商重新运行收信配置以替换该 Worker。",
+        downloadFailed: "无法从 Cloudflare 读取 Email Worker 以检查是否为最新版本。请确认 Cloudflare API 令牌仍可读取 Workers 脚本，下次检查域名时会自动重试。",
+        uploadFailed: "多次尝试后仍无法在 Cloudflare 更新 Email Worker，来信目前仍由现有 Worker 处理。请确认 API 令牌具有 Workers Scripts 编辑权限，然后重新运行收信配置或重新检查域名。",
+      },
       conflict: "其他目标",
       arbitrary: "任意地址",
       verifiedOnly: "仅限已验证地址",

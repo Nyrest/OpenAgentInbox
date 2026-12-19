@@ -19,6 +19,7 @@ export type DeliveryEvent = {
   id: string;
   messageId: string;
   rfcMessageId?: string;
+  reason?: string;
   status: DeliveryStatus;
   recipients: string[];
   occurredAt: Date;

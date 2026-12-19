@@ -1,0 +1,335 @@
+{
+  "cloudflare": {
+    "type": "object",
+    "properties": {
+      "attachments": {
+        "type": "array",
+        "items": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "content": {
+                  "type": "string"
+                },
+                "content_id": {
+                  "type": "string"
+                },
+                "disposition": {
+                  "type": "string",
+                  "enum": [
+                    "inline"
+                  ]
+                },
+                "filename": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "disposition",
+                "content_id",
+                "filename",
+                "type",
+                "content"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "content": {
+                  "type": "string"
+                },
+                "disposition": {
+                  "type": "string",
+                  "enum": [
+                    "attachment"
+                  ]
+                },
+                "filename": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "disposition",
+                "filename",
+                "type",
+                "content"
+              ]
+            }
+          ]
+        }
+      },
+      "bcc": {
+        "$ref": "#/definitions/recipients"
+      },
+      "cc": {
+        "$ref": "#/definitions/recipients"
+      },
+      "from": {
+        "$ref": "#/definitions/address"
+      },
+      "headers": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
+      "html": {
+        "type": "string"
+      },
+      "reply_to": {
+        "$ref": "#/definitions/address"
+      },
+      "subject": {
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      },
+      "to": {
+        "$ref": "#/definitions/recipients"
+      }
+    },
+    "additionalProperties": false,
+    "allOf": [
+      {
+        "anyOf": [
+          {
+            "required": [
+              "to"
+            ],
+            "type": "object"
+          },
+          {
+            "required": [
+              "cc"
+            ],
+            "type": "object"
+          },
+          {
+            "required": [
+              "bcc"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      {
+        "anyOf": [
+          {
+            "required": [
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "required": [
+              "html"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    ],
+    "required": [
+      "from",
+      "subject"
+    ],
+    "definitions": {
+      "address": {
+        "oneOf": [
+          {
+            "type": "string",
+            "pattern": "^[\\x20-\\x7E]+$"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "address": {
+                "type": "string",
+                "pattern": "^[\\x20-\\x7E]+$"
+              },
+              "name": {
+                "type": "string",
+                "nullable": true
+              }
+            },
+            "required": [
+              "address"
+            ]
+          }
+        ]
+      },
+      "recipients": {
+        "oneOf": [
+          {
+            "$ref": "#/definitions/address"
+          },
+          {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/address"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "resend": {
+    "type": "object",
+    "required": [
+      "from",
+      "to",
+      "subject"
+    ],
+    "properties": {
+      "from": {
+        "type": "string"
+      },
+      "to": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 50
+          }
+        ]
+      },
+      "subject": {
+        "type": "string"
+      },
+      "bcc": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "cc": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "reply_to": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "html": {
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      },
+      "template": {
+        "allOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "variables": {
+                "type": "object",
+                "additionalProperties": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                }
+              }
+            },
+            "required": [
+              "id"
+            ]
+          },
+          {}
+        ]
+      },
+      "headers": {
+        "type": "object"
+      },
+      "scheduled_at": {
+        "type": "string"
+      },
+      "attachments": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "content": {
+              "type": "string"
+            },
+            "filename": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "content_type": {
+              "type": "string"
+            },
+            "content_id": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "tags": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "topic_id": {
+        "type": "string"
+      }
+    }
+  }
+}

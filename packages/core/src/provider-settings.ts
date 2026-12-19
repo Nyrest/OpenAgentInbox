@@ -117,8 +117,8 @@ export function resolveMailProviderSettings(driver: ProviderDriver, stored: Reco
   const fields = mergeSettings(definitions, stored, input ?? {});
   const capabilities = getProviderCapabilities(driver, fields);
   const { inboundTopicArn, eventsTopicArn, region } = fields;
-  const validTopics = driver !== "ses" || ((!inboundTopicArn || inboundTopicArn !== eventsTopicArn)
-    && [inboundTopicArn, eventsTopicArn].every((topic) => !topic || topic.split(":")[3] === region));
+  const validTopics = driver !== "ses"
+    || [inboundTopicArn, eventsTopicArn].every((topic) => !topic || topic.split(":")[3] === region);
   const complete = validateValues(definitions, fields) && validTopics && (capabilities.receive || capabilities.send);
   return { fields, capabilities, complete, ...describeSettings(definitions, fields) };
 }

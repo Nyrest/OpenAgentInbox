@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { createI18n } from '@openagentinbox/i18n'
+import { createI18n, resources, type Locale } from '@openagentinbox/i18n'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterContextProvider } from '@tanstack/react-router'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -12,6 +12,7 @@ import { DomainUsage } from './domain-usage'
 import { selectConnectedAccount, ServiceChoice, serviceLinkInput } from './domain-account-picker'
 import { ReceivingOnlyButton } from './mail-onboarding'
 import { DeliveryFeedback, SubaddressChip } from './delivery-feedback'
+import { ProviderStatus } from './provider-status'
 
 const i18n = createI18n('en')
 const root = createRootRoute()
@@ -19,9 +20,9 @@ const router = createRouter({
   routeTree: root.addChildren(['/domains', '/inboxes'].map(path => createRoute({ getParentRoute: () => root, path }))),
   history: createMemoryHistory(),
 })
-const renderUi = (ui: React.ReactNode) => renderToStaticMarkup(
+const renderUi = (ui: React.ReactNode, translations = i18n) => renderToStaticMarkup(
   <RouterContextProvider router={router}>
-    <I18nextProvider i18n={i18n}>{ui}</I18nextProvider>
+    <I18nextProvider i18n={translations}>{ui}</I18nextProvider>
   </RouterContextProvider>,
 )
 
@@ -74,7 +75,7 @@ test('account cards group domains with both roles and offer an unused account a 
   expect(unused).toContain('href="/domains?add=true"')
 })
 
-test('only a current Cloudflare failure shows a rejection with collapsed technical details', () => {
+test('only a current failure shows a rejection with collapsed technical details', () => {
   const limited = renderUi(<DeliveryFeedback status="failed" responseCode="cloudflare:10208" />)
   expect(limited).toContain(renderToStaticMarkup(i18n.t('domains.service.verifiedOnly')))
   expect(limited).toContain(i18n.t('common.technicalDetails'))
@@ -83,6 +84,12 @@ test('only a current Cloudflare failure shows a rejection with collapsed technic
   const rejected = renderUi(<DeliveryFeedback status="failed" responseCode="cloudflare:409" />)
   expect(rejected).toContain(i18n.t('domains.service.rejected'))
   expect(rejected).toContain('cloudflare:409')
+  const schema = renderUi(<DeliveryFeedback status="failed" responseCode="cloudflare:10001" responseDetail="Invalid <sender>" />)
+  expect(schema).toContain('cloudflare:10001: Invalid &lt;sender&gt;')
+  const permission = renderUi(<DeliveryFeedback status="failed" responseCode="cloudflare:10102" />)
+  expect(permission).toContain(i18n.t('domains.service.cloudflareSendingPermission'))
+  expect(permission).toContain('email.sending.error.authentication.forbidden')
+  expect(renderUi(<DeliveryFeedback status="failed" responseCode="403" responseDetail="Not allowed" />)).toContain('403: Not allowed')
   expect(renderUi(<DeliveryFeedback status="failed" responseCode="unrelated" />)).toBe('')
   for (const status of ['sent', 'delivered', 'accepted', 'queued', 'sending', 'bounced']) {
     expect(renderUi(<DeliveryFeedback status={status} responseCode="cloudflare:429" />)).toBe('')
@@ -98,8 +105,9 @@ test('plus tags retain their case and punctuation', () => {
   expect(renderUi(<SubaddressChip tag={null} />)).toBe('')
 })
 
-function setupFixture() {
+function setupFixture(locale: Locale = 'en') {
   const queryClient = new QueryClient()
+  const translations = locale === 'en' ? i18n : createI18n(locale)
   const now = new Date()
   const view: DomainSetupView = {
     get progress() {
@@ -124,7 +132,7 @@ function setupFixture() {
 
   const render = () => renderUi(
     <QueryClientProvider client={queryClient}>
-      <PreferencesProvider initialLocale="en" initialTheme="system" initialTimezone="UTC">
+      <PreferencesProvider initialLocale={locale} initialTheme="system" initialTimezone="UTC">
         <TooltipProvider>
           <ToastProvider>
             <RecordsStep variant="page" organizationId={view.domain.organizationId} view={view}
@@ -132,10 +140,50 @@ function setupFixture() {
           </ToastProvider>
         </TooltipProvider>
       </PreferencesProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>, translations,
   )
-  return { render, view, queryClient }
+  return { render, view, queryClient, translations }
 }
+
+for (const locale of ['en', 'zh-CN'] as const) {
+  test(`provider status and receiving lane explain each Worker issue in ${locale} with collapsed codes`, () => {
+    const { render, view, translations } = setupFixture(locale)
+    const { worker, workerIssues, action } = resources[locale].translation.domains.native
+    for (const [workerIssue, explanation] of [
+      ['worker_customized', workerIssues.customized],
+      ['worker_download_failed', workerIssues.downloadFailed],
+      ['worker_upload_failed', workerIssues.uploadFailed],
+    ] as const) {
+      view.services.receiving = { ...view.services.receiving!, status: 'action', reason: undefined, workerIssue }
+      const status = renderUi(<ProviderStatus provider={{ enabled: true, health: 'unhealthy', workerIssue }} />, translations)
+      expect(status).toContain(action)
+      for (const html of [status, render()]) {
+        const visible = html.replace(/<details\b[^>]*>.*?<\/details>/gs, '')
+        expect(visible).toContain(worker)
+        expect(visible).toContain(renderToStaticMarkup(explanation))
+        expect(visible).not.toContain(workerIssue)
+        expect(html).toMatch(new RegExp(`<details(?![^>]*\\bopen)[^>]*>.*?<code[^>]*>${workerIssue}</code>.*?</details>`))
+        expect(html).toContain(translations.t('common.technicalDetails'))
+      }
+    }
+  })
+}
+
+test('unknown Worker codes keep generic guidance and collapsed diagnostics', () => {
+  const { view, render } = setupFixture()
+  const workerIssue = 'worker_future_issue' as NonNullable<typeof view.services.receiving>['workerIssue']
+  view.services.receiving = { ...view.services.receiving!, status: 'action', reason: undefined, workerIssue }
+  const status = renderUi(<ProviderStatus provider={{ enabled: true, health: 'unhealthy', workerIssue }} />)
+  expect(status).toContain(i18n.t('domains.native.action'))
+  for (const html of [status, render()]) {
+    expect(html).toContain(i18n.t('domains.native.worker'))
+    expect(html).toMatch(/<details(?![^>]*\bopen)[^>]*>.*worker_future_issue.*<\/details>/)
+    expect(html).not.toContain('domains.native.workerIssues')
+    for (const explanation of Object.values(resources.en.translation.domains.native.workerIssues)) {
+      expect(html).not.toContain(renderToStaticMarkup(explanation))
+    }
+  }
+})
 
 test('two lanes group native rows, fixes and workspace address usage by role', () => {
   const { render, view, queryClient } = setupFixture()

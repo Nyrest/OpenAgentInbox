@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
-﻿import { decryptSecret, domains, encryptSecret, organization, providerConnections, type Db } from "@openagentinbox/db";
+import { decryptSecret, domains, encryptSecret, organization, providerConnections, type backgroundJobs, type Db } from "@openagentinbox/db";
 import {
   CloudflareSetupClient, cloudflareWorkerName, createInboundProvider, createOutboundProvider, getProviderCapabilities,
+  generateCloudflareEmailWorker, managedWorkerEndpoint, managedWorkerVersions, WORKER_VERSION,
   ProviderError, ResendSetupError, type CloudflareTokenResult, type ProviderFetch, type ProviderDriver,
 } from "@openagentinbox/providers";
 import {
@@ -11,6 +12,7 @@ import {
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { domainRestriction, type AuthzService } from "./authz";
+import { enqueueCloudflareWorkers } from "./cloudflare-worker";
 import { resolveMailProviderSettings } from "./provider-settings";
 import { connectionSecrets, vendorMessage } from "./vendor-message";
 
@@ -154,7 +156,11 @@ export class ProviderService {
         if (changes.fields) {
           requireCompleteSettings(driver, settings);
           this.requireLinkedCapabilities(links, settings.capabilities);
-          configUpdate = this.configUpdate(organizationId, driver, settings);
+          const next = this.configUpdate(organizationId, driver, settings);
+          const old = driver === "cloudflare" && this.readFields(row);
+          const sameWorker = old && ["accountId", "workerName", "webhookSecret"].every(key => old[key] === settings.fields[key]);
+          configUpdate = sameWorker ? { ...next, encryptedConfig: { ...row.encryptedConfig, ...next.encryptedConfig },
+            ...(row.encryptedConfig.workerIssue && { health: "unhealthy" }) } : next;
         } else if (changes.enabled === true) {
           requireCompleteSettings(driver, settings);
         }
@@ -215,11 +221,13 @@ export class ProviderService {
     const startedAt = new Date();
     let result: ProviderTestResult;
     if (driver === "cloudflare" && fields.apiToken && fields.accountId && existing) {
+      await enqueueCloudflareWorkers(this.db, { organizationId, id: existing.id });
       const cloudflare = await this.checkCloudflareToken(actor, organizationId, {
         apiToken: fields.apiToken, accountId: fields.accountId,
       }, settings.capabilities);
       const failed: Role[] = [];
-      if (settings.capabilities.receive && cloudflare.checks.some(c => c.key !== "sending" && c.state !== "pass")) failed.push("receive");
+      if (settings.capabilities.receive && (existing.encryptedConfig.workerIssue ||
+        cloudflare.checks.some(c => c.key !== "sending" && c.state !== "pass"))) failed.push("receive");
       if (settings.capabilities.send && cloudflare.checks.some(c => c.key === "sending" && c.state !== "pass")) failed.push("send");
       result = failed.length ? { status: "failed", failed, cloudflare } : { status: "passed", cloudflare };
     } else result = await testMailProvider(driver, fields, this.options);
@@ -229,7 +237,7 @@ export class ProviderService {
         health: status === "passed" ? "healthy" : "unhealthy", lastHealthCheckAt: new Date(),
       }).where(and(
         this.scope(organizationId, existing.id), isNull(providerConnections.archivedAt),
-        eq(sql`${providerConnections.encryptedConfig}->>'encrypted'`, existing.encryptedConfig.encrypted),
+        eq(providerConnections.encryptedConfig, existing.encryptedConfig),
         or(isNull(providerConnections.lastHealthCheckAt), lt(providerConnections.lastHealthCheckAt, startedAt)),
       ));
     }
@@ -249,13 +257,83 @@ export class ProviderService {
       if (!accountId || !apiToken) throw new ValidationError("Connect your Cloudflare account first");
       const workerName = stored.workerName ?? cloudflareWorkerName(providerId);
       const webhookSecret = stored.webhookSecret ?? randomBytes(32).toString("hex");
+      let encrypted = row.encryptedConfig.encrypted;
       if (!stored.workerName || !stored.webhookSecret) {
         const { settings } = this.resolveConnection(row, { workerName, webhookSecret });
+        const update = this.configUpdate(organizationId, "cloudflare", settings);
+        encrypted = update.encryptedConfig.encrypted;
         await tx.update(providerConnections).set({
-          ...this.configUpdate(organizationId, "cloudflare", settings), updatedAt: new Date(),
+          ...update, updatedAt: new Date(),
         }).where(this.scope(organizationId, providerId));
       }
-      return { apiToken, accountId, workerName, webhookSecret };
+      return { apiToken, accountId, workerName, webhookSecret, encrypted };
+    });
+  }
+
+  /** Only report an explicit setup upload for the configuration that was actually deployed. */
+  async recordWorkerUpload(organizationId: string, id: string, encrypted: string, endpoint: string) {
+    const [saved] = await this.db.update(providerConnections).set({
+      encryptedConfig: { encrypted, workerEndpoint: endpoint, workerVersion: WORKER_VERSION },
+      health: "unknown", lastHealthCheckAt: null, updatedAt: new Date(),
+    }).where(and(this.scope(organizationId, id), eq(providerConnections.driver, "cloudflare"), isNull(providerConnections.archivedAt),
+      eq(sql`${providerConnections.encryptedConfig}->>'encrypted'`, encrypted))).returning({ id: providerConnections.id });
+    if (!saved) throw new ConflictError("Cloudflare configuration changed during setup");
+  }
+
+  /** Trusted job only. Serialize deployment with edits and never put credentials in job payloads. */
+  async reconcileCloudflareWorker(job: Pick<typeof backgroundJobs.$inferSelect, "organizationId" | "payload" | "attempts" | "maxAttempts">,
+    signal?: AbortSignal) {
+    const { organizationId, payload: { providerId } } = job;
+    if (!organizationId || typeof providerId !== "string") throw new Error("Invalid Cloudflare Worker job");
+    return this.db.transaction(async tx => {
+      const [row] = await tx.select().from(providerConnections).where(and(this.scope(organizationId, providerId),
+        eq(providerConnections.driver, "cloudflare"), eq(providerConnections.enabled, true), isNull(providerConnections.archivedAt)))
+        .for("update");
+      if (!row || !row.capabilities.receive) return;
+      const deployed = row.encryptedConfig.workerVersion;
+      if (deployed && !managedWorkerVersions.includes(deployed)) return;
+      const { accountId, apiToken, workerName, webhookSecret } = this.readFields(row);
+      if (!accountId || !apiToken) return; // Manually installed webhook with no Cloudflare management credentials.
+      const name = workerName ?? cloudflareWorkerName(providerId);
+      const config = row.encryptedConfig;
+      let issue: NonNullable<typeof config.workerIssue> = "worker_download_failed";
+      try {
+        signal?.throwIfAborted();
+        const client = new CloudflareSetupClient(apiToken, this.options.cloudflareFetch);
+        const source = await client.workerSource(accountId, name);
+        const endpoint = managedWorkerEndpoint(source, providerId, config.workerEndpoint);
+        if (!endpoint) {
+          issue = "worker_customized";
+        } else {
+          const expected = generateCloudflareEmailWorker({ endpoint });
+          const current = config.workerVersion === WORKER_VERSION && config.workerEndpoint === endpoint
+            && source === expected && webhookSecret;
+          if (current && !config.workerIssue) return;
+          const secret = webhookSecret ?? randomBytes(32).toString("hex");
+          if (!current) {
+            issue = "worker_upload_failed";
+            signal?.throwIfAborted();
+            await client.uploadWorker(accountId, name, expected, secret);
+          }
+          const encrypted = workerName && webhookSecret ? config.encrypted : this.configUpdate(organizationId, "cloudflare",
+            this.resolveConnection(row, { workerName: name, webhookSecret: secret }).settings).encryptedConfig.encrypted;
+          await tx.update(providerConnections).set({
+            encryptedConfig: { encrypted, workerVersion: WORKER_VERSION, workerEndpoint: endpoint }, updatedAt: new Date(),
+            ...(config.workerIssue && { health: "unknown" as const, lastHealthCheckAt: null }),
+          }).where(this.scope(organizationId, providerId));
+          return;
+        }
+      } catch {
+        // The runner records a sanitized retry and dead-letters the final attempt.
+        signal?.throwIfAborted();
+        if (job.attempts < job.maxAttempts) {
+          return { retryCode: issue, retryAt: new Date(Date.now() + 30_000 * 2 ** (job.attempts - 1)) };
+        }
+      }
+      await tx.update(providerConnections).set({
+        encryptedConfig: { ...config, workerIssue: issue }, health: "unhealthy", lastHealthCheckAt: new Date(), updatedAt: new Date(),
+      }).where(this.scope(organizationId, providerId));
+      if (issue !== "worker_customized") return { retryCode: issue, retryAt: new Date() };
     });
   }
 
@@ -273,6 +351,7 @@ export class ProviderService {
     const capabilities = settings.complete ? settings.capabilities : emptyCapabilities;
     return {
       id: row.id, name: row.name, driver, enabled: row.enabled && (capabilities.receive || capabilities.send),
+      ...(row.encryptedConfig.workerIssue && { workerIssue: row.encryptedConfig.workerIssue }),
       fields: settings.fields, capabilities,
     };
   }
@@ -368,6 +447,7 @@ export class ProviderService {
     const capabilities = settings.complete ? settings.capabilities : emptyCapabilities;
     return {
       ...publicRow, driver, enabled: row.enabled && (capabilities.receive || capabilities.send),
+      ...(row.encryptedConfig.workerIssue && { workerIssue: row.encryptedConfig.workerIssue }),
       fields: settings.publicFields, configuredSecretFields: settings.secretFields, capabilities, domains,
     };
   }

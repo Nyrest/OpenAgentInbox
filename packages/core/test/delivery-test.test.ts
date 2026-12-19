@@ -104,7 +104,7 @@ test("delivery test and detail signal retrying on Cloudflare setup delay and thr
   const { token } = await tests.start(owner, orgId, { inboxId, to: "other@example.net" });
   const status = () => tests.status(owner, orgId, { inboxId, token });
   const claim = () => claimBackgroundJob(db, { jobTypes: [MAIL_SEND_JOB], workerId: "retry", leaseMs: 60_000 });
-  for (const [http, code] of [[409, 10206], [429, 10004]] as const) {
+  for (const [http, code] of [[409, 10206], [429, 10004], [500, 10002], [503, 10100]] as const) {
     const job = await claim();
     if (!job?.lockToken) throw new Error("Expected queued delivery test");
     const result = await mail.processSend(job, () => createOutboundProvider("cloudflare", { accountId: "acct", apiToken: "token" }, {
@@ -133,6 +133,82 @@ test("delivery test and detail signal retrying on Cloudflare setup delay and thr
   expect(await mail.getMessage(owner, { inboxId, messageId: String(retry.payload.messageId) })).not.toHaveProperty("deliveryIssue");
 });
 
+test("non-idempotent gateway and lost-response outcomes stay unknown without another submission", async () => {
+  for (const [driver, responseCode] of [
+    ["cloudflare", "cloudflare:502"], ["cloudflare", "timeout"], ["cloudflare", "connection_reset"], ["ses", "connection_reset"],
+  ] as const) {
+    const { token } = await tests.start(owner, orgId, { inboxId, to: "other@example.net" });
+    const job = await claimBackgroundJob(db, { jobTypes: [MAIL_SEND_JOB], workerId: "ambiguous", leaseMs: 60_000 });
+    if (!job?.lockToken) throw new Error("Expected queued delivery test");
+    const adapter = createOutboundProvider(driver, {
+      accountId: "acct", apiToken: "fake", region: "us-east-1", accessKeyId: "fixture", secretAccessKey: "fixture",
+    }, {
+      fetch: async (_, init) => {
+        if (!init?.body) throw new Error("Expected a submission body");
+        if (responseCode === "timeout") throw new DOMException("Timed out", "TimeoutError");
+        if (responseCode === "connection_reset") throw { code: "ECONNRESET" };
+        return new Response("<html>gateway</html>", { status: 502 });
+      },
+      sendSes: async () => { throw { code: "ECONNRESET" }; },
+    });
+    expect(await mail.processSend(job, () => adapter)).toEqual({});
+    await completeBackgroundJob(db, job.id, job.lockToken);
+    const evidence = { responseCode, responseDetail: expect.any(String) };
+    expect(await tests.status(owner, orgId, { token, inboxId })).toMatchObject({ sent: "unknown", ...evidence });
+    expect(await mail.getMessage(owner, { inboxId, messageId: String(job.payload.messageId) })).toMatchObject({ status: "unknown", ...evidence });
+    expect(await claimBackgroundJob(db, { jobTypes: [MAIL_SEND_JOB], workerId: "again", leaseMs: 60_000 })).toBeNull();
+  }
+});
+
+test("Resend retries the same HTTP Idempotency-Key after a lost response", async () => {
+  const { token } = await tests.start(owner, orgId, { inboxId, to: "other@example.net" });
+  const keys: string[] = [];
+  const adapter = createOutboundProvider("resend", { apiKey: "fixture" }, { fetch: async (_, init) => {
+    keys.push(new Headers(init?.headers).get("idempotency-key")!);
+    if (keys.length === 1) throw { code: "ECONNRESET" };
+    return Response.json({ id: "resend-recovered" });
+  } });
+  for (const retry of [true, false]) {
+    const job = await claimBackgroundJob(db, { jobTypes: [MAIL_SEND_JOB], workerId: "idempotent", leaseMs: 60_000 });
+    if (!job?.lockToken) throw new Error("Expected queued delivery test");
+    const { retryAt } = await mail.processSend(job, () => adapter);
+    expect(Boolean(retryAt)).toBe(retry);
+    if (retry) await failBackgroundJob(db, job.id, job.lockToken, { retryAt: new Date(0), safeError: "lost response" });
+    else await completeBackgroundJob(db, job.id, job.lockToken);
+  }
+  expect(keys[0]).toBeTruthy();
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
+  expect(await tests.status(owner, orgId, { token, inboxId })).toMatchObject({ sent: "accepted" });
+});
+
+test("SES throttling backs off and surfaces the last error when attempts run out", async () => {
+  const { token } = await tests.start(owner, orgId, { inboxId, to: "other@example.net" });
+  const fields = { region: "us-east-1", accessKeyId: "fixture-key", secretAccessKey: "fixture-secret" };
+  const adapter = createOutboundProvider("ses", fields, {
+    sendSes: async () => {
+      throw { name: "ThrottlingException", message: "Maximum sending rate exceeded", $metadata: { httpStatusCode: 400 } };
+    },
+  });
+  for (const delay of [30_000, 60_000, 0]) {
+    const job = await claimBackgroundJob(db, { jobTypes: [MAIL_SEND_JOB], workerId: "quota", leaseMs: 60_000 });
+    if (!job?.lockToken) throw new Error("Expected delivery test");
+    const before = Date.now();
+    const { retryAt } = await mail.processSend({ ...job, maxAttempts: 3 }, () => adapter);
+    if (delay) {
+      expect(retryAt!.getTime()).toBeGreaterThanOrEqual(before + delay);
+      expect(retryAt!.getTime()).toBeLessThanOrEqual(Date.now() + delay);
+      await failBackgroundJob(db, job.id, job.lockToken, { retryAt: new Date(0), safeError: "Throttled" });
+    } else {
+      expect(retryAt).toBeUndefined();
+      await completeBackgroundJob(db, job.id, job.lockToken);
+    }
+  }
+  expect(await tests.status(owner, orgId, { inboxId, token })).toMatchObject({
+    sent: "failed", responseCode: "400", responseDetail: "ThrottlingException: Maximum sending rate exceeded",
+  });
+});
+
 test("exposes a permanent Cloudflare plan restriction on the failed delivery test", async () => {
   const { token } = await tests.start(owner, orgId, { inboxId, to: "other@example.net" });
   const job = await claimBackgroundJob(db, { jobTypes: [MAIL_SEND_JOB], workerId: "restricted", leaseMs: 60_000 });
@@ -146,6 +222,26 @@ test("exposes a permanent Cloudflare plan restriction on the failed delivery tes
   expect(await mail.getMessage(owner, { inboxId, messageId: String(job.payload.messageId) })).toMatchObject({
     status: "failed", responseCode: "cloudflare:10208",
   });
+});
+
+test("stores the Cloudflare schema rejection for the failed message and delivery test", async () => {
+  const { token } = await tests.start(owner, orgId, { inboxId, to: "other@example.net" });
+  const job = await claimBackgroundJob(db, { jobTypes: [MAIL_SEND_JOB], workerId: "schema", leaseMs: 60_000 });
+  if (!job?.lockToken) throw new Error("Expected delivery test");
+  const responseDetail = "Invalid sender address [redacted] [redacted] [redacted]";
+  const vendorMessage = "Invalid sender address cfut_testFixture123 re_testFixture456 AKIA1234567890ABCDEF";
+  const result = await mail.processSend(job, () => createOutboundProvider("cloudflare", { accountId: "acct", apiToken: "token" }, {
+    fetch: async () => Response.json({ success: false, errors: [{ code: 10001, message: vendorMessage }] }, { status: 400 }),
+  }));
+  await completeBackgroundJob(db, job.id, job.lockToken);
+  expect(result.retryAt).toBeUndefined();
+  const messageId = String(job.payload.messageId);
+  const [attempt] = await db.select().from(outboundAttempts).where(eq(outboundAttempts.messageId, messageId));
+  const [event] = await db.select().from(deliveryEvents).where(eq(deliveryEvents.outboundAttemptId, attempt!.id));
+  expect(event?.payload).toEqual({ responseDetail });
+  const failure = { responseCode: "cloudflare:10001", responseDetail };
+  expect(await tests.status(owner, orgId, { inboxId, token })).toMatchObject({ sent: "failed", ...failure });
+  expect(await mail.getMessage(owner, { inboxId, messageId })).toMatchObject({ status: "failed", ...failure });
 });
 
 test("requires an explicit recipient when the inbox has no inbound provider", async () => {

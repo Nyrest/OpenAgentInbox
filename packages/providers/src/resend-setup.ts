@@ -1,10 +1,15 @@
 import { ProviderError, requestJson, textField, type ProviderFetch } from "./common";
 
-export type ResendSetupProblem = "rateLimited" | "permission" | "endpoint" | "invalidResponse" | "vendor";
+export type ResendSetupProblem = "rateLimited" | "invalidCredentials" | "permission" | "endpoint" | "invalidResponse" | "vendor";
+
+// Never infer sending access or retry a conflict from a contradictory error envelope.
+export function resendErrorName(status: number, body: Record<string, unknown>) {
+  return body.statusCode === undefined || body.statusCode === status ? textField(body.name) : undefined;
+}
 
 export class ResendSetupError extends ProviderError {
-  constructor(readonly problem: ResendSetupProblem, message: string, status?: number, readonly retryMs?: number) {
-    super(message, !status || status === 429 || status >= 500 ? "temporary" : "permanent", status?.toString());
+  constructor(readonly problem: ResendSetupProblem, message: string, status?: number, readonly retryMs?: number, readonly vendorName?: string) {
+    super(message, !status || problem === "rateLimited" || status >= 500 ? "temporary" : "permanent", status?.toString());
   }
 }
 
@@ -36,18 +41,36 @@ export function resendSetupAttempt(fetcher: ProviderFetch, path: string, apiKey:
   return requestJson(fetcher, "https://api.resend.com" + path, {
     ...init, headers: { authorization: "Bearer " + apiKey, "content-type": "application/json" },
   }, false, (status, body, headers) => {
-    const name = textField(body.name);
+    const name = resendErrorName(status, body);
     const message = textField(body.message)?.trim().replaceAll(apiKey, "[redacted]")
       .replace(/whsec_[A-Za-z\d+/_-]+=*/g, "[redacted]") || "Resend rejected the request (HTTP " + status + ")";
     if (status === 429 && (!name || name === "rate_limit_exceeded")) {
       return new ResendSetupError("rateLimited", message, status, retryDelay(headers, attempt));
     }
-    if (status === 403 || name === "restricted_api_key" || name === "invalid_permission") {
-      return new ResendSetupError("permission", message, status);
+    if ((status === 401 && name === "restricted_api_key") || name === "invalid_permission") {
+      return new ResendSetupError("permission", message, status, undefined, name);
+    }
+    if (status === 401 || (status === 400 && name === "validation_error" && /api key/i.test(message))
+      || (status === 403 && (name === "restricted_api_key" || name === "suspended_api_key"))) {
+      return new ResendSetupError("invalidCredentials", message, status);
     }
     if ((status === 400 || status === 422) && /\b(endpoint|url)\b/i.test(message)) {
       return new ResendSetupError("endpoint", message, status);
     }
     return new ResendSetupError("vendor", message, status);
   });
+}
+
+/** Resend explicitly distinguishes a valid send-only key from invalid credentials on read endpoints. */
+export async function resendKeyAccess(fetcher: ProviderFetch, apiKey: string) {
+  try {
+    const response = await resendSetupRequest(fetcher, "/domains?limit=1", apiKey);
+    if (!Array.isArray(response.data)) throw new ProviderError("Resend returned an invalid domain list", "temporary");
+    return "full_access";
+  } catch (error) {
+    if (error instanceof ResendSetupError && error.responseCode === "401" && error.vendorName === "restricted_api_key") {
+      return "sending_access";
+    }
+    throw error;
+  }
 }

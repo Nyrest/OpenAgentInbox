@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { ValidationError } from "@openagentinbox/shared";
-import { normalizedDomain, parseJson, parseObject, ProviderError, readBytes, textField, timeoutMs, type ProviderFetch } from "./common";
+import { normalizedDomain, parseJson, parseObject, ProviderError, readBytes, textField, timeoutMs, vendorUserAgent, type ProviderFetch } from "./common";
 import { isSpf, matchesDnsRecord, normalizeDnsHost } from "./dns-records";
 
 const apiOrigin = "https://api.cloudflare.com/client/v4";
@@ -449,6 +449,29 @@ export class CloudflareSetupClient {
     };
   }
 
+  // https://developers.cloudflare.com/api/workers/legacy/scripts/content/methods/get/
+  async workerSource(accountId: string, name: string): Promise<string> {
+    if (!/^[a-z\d][a-z\d-]{0,62}$/.test(name)) throw new ValidationError("Invalid Worker name");
+    const response = await this.fetcher(`${apiOrigin}/accounts/${identifier(accountId)}/workers/scripts/${name}/content/v2`, {
+      headers: { authorization: `Bearer ${this.token}`, "user-agent": vendorUserAgent },
+      redirect: "error", signal: AbortSignal.timeout(timeoutMs),
+    });
+    const type = response.headers.get("content-type") ?? "";
+    if (!response.ok || !response.body) {
+      await response.body?.cancel().catch(() => {});
+      throw new ProviderError("Cloudflare Worker download failed", "temporary", String(response.status));
+    }
+    const source = await readBytes(response.body, 4 * 1024 * 1024);
+    if (!/^multipart\//i.test(type)) return source.toString("utf8");
+    const form = await new Response(new Uint8Array(source), { headers: {
+      "content-type": type.replace(/^multipart\/mixed/i, "multipart/form-data"),
+    } }).formData();
+    // Additional modules imply customization. Never replace a multi-file project.
+    const main = form.get("worker.js");
+    if (!main || Array.from(form.keys()).length !== 1) return "";
+    return typeof main === "string" ? main : main.text();
+  }
+
   async uploadWorker(accountId: string, name: string, source: string, secret: string): Promise<void> {
     if (!/^[a-z\d][a-z\d-]{0,62}$/.test(name)) throw new ValidationError("Invalid Worker name");
     const form = new FormData();
@@ -573,7 +596,7 @@ export class CloudflareSetupClient {
   }
 
   private async call(path: string, init: RequestInit = {}): Promise<Record<string, unknown>> {
-    const headers: Record<string, string> = { authorization: `Bearer ${this.token}` };
+    const headers: Record<string, string> = { authorization: `Bearer ${this.token}`, "user-agent": vendorUserAgent };
     if (typeof init.body === "string") headers["content-type"] = "application/json";
     let response: Response;
     try {

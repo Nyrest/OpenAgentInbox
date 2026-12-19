@@ -816,6 +816,11 @@ export const es: TranslationCatalog = {
       addresses: "Direcciones individuales",
       catchAll: "Catch-all",
       worker: "Email Worker",
+      workerIssues: {
+        customized: "El Email Worker de tu cuenta de Cloudflare se modificó fuera de OpenAgentInbox, por lo que no se actualizará automáticamente para conservar tus cambios. Si quieres usar la versión actual, vuelve a ejecutar la configuración de recepción de este proveedor para reemplazar el Worker.",
+        downloadFailed: "No pudimos leer el Email Worker desde Cloudflare para verificar si está actualizado. Asegúrate de que tu token API de Cloudflare aún pueda leer scripts de Workers; se revisará automáticamente en la próxima comprobación del dominio.",
+        uploadFailed: "No pudimos actualizar el Email Worker en Cloudflare tras varios intentos; el correo entrante sigue pasando por el Worker existente. Asegúrate de que el token API tenga permiso de edición de Workers Scripts y ejecuta de nuevo la configuración de recepción o vuelve a comprobar el dominio.",
+      },
       conflict: "Otro destino",
       arbitrary: "Cualquier dirección",
       verifiedOnly: "Solo direcciones verificadas",

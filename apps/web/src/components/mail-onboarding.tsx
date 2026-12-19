@@ -1024,10 +1024,12 @@ function SendTest({
         <div className="divide-y rounded-xl border border-border/80" aria-live="polite">
           <TestRow label={t(outcome === 'accepted' || outcome === 'delivered' ? 'onboarding.test.sent' : 'providers.cap.sending')}>
             {outcome === 'accepted' ? t('onboarding.test.accepted', { provider })
+              : outcome === 'unknown' && status.data?.responseCode ? t('common.unknown')
               : outcome === 'delivered' || outcome === 'bounced' || outcome === 'failed'
                 ? t(`inbox.status.${outcome}`) : t('onboarding.test.waiting')}
           </TestRow>
           <DeliveryFeedback status={outcome} responseCode={status.data?.responseCode}
+            responseDetail={status.data?.responseDetail}
             deliveryIssue={status.data && 'deliveryIssue' in status.data ? status.data.deliveryIssue : undefined} />
           {test.mode === 'loopback' && status.data?.received && <p className="px-3 py-2 text-xs text-success">{t('onboarding.test.confirmed')}</p>}
           {test.mode === 'loopback' && outcome !== 'failed' && outcome !== 'bounced' && <ReceivedRow receivedAt={status.data?.receivedAt} timedOut={timedOut} />}

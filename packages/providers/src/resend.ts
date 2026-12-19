@@ -1,14 +1,14 @@
 import { composeMimeBytes } from "@openagentinbox/mail-engine";
 import { ValidationError, type DeliveryStatus } from "@openagentinbox/shared";
 import { Webhook } from "standardwebhooks";
-import { resendSetupRequest } from "./resend-setup";
+import { resendErrorName, resendKeyAccess, resendSetupRequest } from "./resend-setup";
 import {
-  address, downloadPinned, emptyWebhook, encodeAttachments, maxMessageBytes, parseObject, ProviderError,
-  readBytes, readWebhookBody, recipients, requestJson, required, strings, textField, timestamp,
+  address, checkRecipients, downloadPinned, emptyWebhook, encodeAttachments, maxMessageBytes, outboundLimit, parseObject, ProviderError, sendJson,
+  readBytes, readWebhookBody, recipients, requestJson, required, sendErrorDetail, strings, textField, timestamp,
   WebhookVerificationError, type ProviderOptions,
 } from "./common";
 import type {
-  InboundProvider, InboundProviderCapabilities, OutboundProvider, OutboundProviderCapabilities, ProviderFields, ProviderWebhook, WebhookResult,
+  InboundProvider, InboundProviderCapabilities, OutboundMessage, OutboundProvider, OutboundProviderCapabilities, ProviderFields, ProviderWebhook, WebhookResult,
 } from "./contracts";
 
 const baseUrl = "https://api.resend.com";
@@ -37,11 +37,18 @@ export function resendOutboundCapabilities(fields: ProviderFields): OutboundProv
 
 function api(fields: ProviderFields, options: ProviderOptions) {
   const authorization = `Bearer ${required(fields, "apiKey")}`;
-  return (path: string, init: RequestInit = {}, idempotent = false) => requestJson(
+  return (path: string, init: RequestInit = {}, send?: OutboundMessage) => requestJson(
     options.fetch ?? fetch,
     baseUrl + path,
     { ...init, headers: { authorization, "content-type": "application/json", ...init.headers } },
-    idempotent,
+    !!send,
+    send ? (status, body) => {
+      const name = resendErrorName(status, body);
+      const retry = status >= 500 || (status === 409 && name === "concurrent_idempotent_requests")
+        || (status === 429 && (!name || name === "rate_limit_exceeded"));
+      return new ProviderError("Resend rejected the request", retry ? "temporary" : "permanent", String(status),
+        sendErrorDetail(body.message ?? name, fields, send));
+    } : undefined,
   );
 }
 
@@ -122,7 +129,11 @@ function receiveMessage(call: ReturnType<typeof api>, options: ProviderOptions) 
     const rawUrl = email.raw && textField(parseObject(email.raw).download_url);
     const sender = textField(email.from) ?? textField(data.from);
     if (!sender) throw new ValidationError("Resend message is missing the sender");
-    const envelope = [...strings(data.to), ...strings(data.cc), ...strings(data.bcc)].map(address);
+    // The SMTP envelope can differ from every visible header (e.g. a Bcc or alias).
+    const receivedFor = data.received_for ?? email.received_for;
+    const envelope = (receivedFor === undefined
+      ? [...strings(data.to), ...strings(data.cc), ...strings(data.bcc)] : strings(receivedFor)).map(address);
+    if (receivedFor !== undefined && !envelope.length) throw new ValidationError("Resend message has no envelope recipients");
     const base = { key: `resend:${emailId}`, sender: address(sender), recipients: envelope.length ? envelope : undefined };
     if (typeof rawUrl === "string") {
       return { messages: [{ ...base, raw: await download(rawUrl), originalRaw: true }], events: [] };
@@ -168,9 +179,10 @@ export function createResendWebhook(fields: ProviderFields, options: ProviderOpt
 }
 
 export function createResendInbound(fields: ProviderFields, options: ProviderOptions = {}): InboundProvider {
-  const call = api(fields, options);
   return {
-    async testConnection() { await call("/emails/receiving?limit=1"); },
+    async testConnection() {
+      await resendSetupRequest(options.fetch ?? fetch, "/emails/receiving?limit=1", required(fields, "apiKey"));
+    },
     ...createResendWebhook(fields, options),
   };
 }
@@ -179,21 +191,29 @@ export function createResendOutbound(fields: ProviderFields, options: ProviderOp
   const call = api(fields, options);
   return {
     async testConnection() {
-      // Resend requires a full-access key for read-only verification.
-      const response = await resendSetupRequest(options.fetch ?? fetch, "/domains?limit=1", required(fields, "apiKey"));
-      if (!Array.isArray(response.data)) throw new ProviderError("Resend returned an invalid domain list", "temporary");
+      await resendKeyAccess(options.fetch ?? fetch, required(fields, "apiKey"));
     },
     async send(message) {
+      checkRecipients(message);
+      if (!message.to.length) throw new ProviderError("Resend requires a To recipient", "permanent", "missing_to", "Resend requires a To recipient");
+      if (!message.idempotencyKey.trim() || message.idempotencyKey.length > 256 || /[\r\n\0]/.test(message.idempotencyKey)) {
+        throw new ProviderError("Invalid Resend idempotency key", "permanent", "invalid_idempotency_key");
+      }
+      if (message.tags?.some(({ name, value }) => ![name, value].every(part => /^[a-zA-Z0-9_-]{1,256}$/.test(part)))) {
+        throw new ProviderError("Invalid Resend email tag", "permanent", "invalid_tag");
+      }
+      // Non-template requests require a render field even for attachment-only mail.
+      const text = message.text || (message.html ? undefined : "\r\n");
       const result = await call("/emails", {
         method: "POST",
         headers: { "idempotency-key": message.idempotencyKey },
-        body: JSON.stringify({
+        body: sendJson({
           from: message.from, to: message.to, cc: message.cc, bcc: message.bcc, subject: message.subject,
-          reply_to: message.replyTo, text: message.text, html: message.html, headers: message.headers, tags: message.tags,
-          attachments: (await encodeAttachments(message, Math.floor(maxMessageBytes * 0.75)))
-            .map(({ filename, content, contentType, cid }) => ({ filename, content, content_type: contentType, content_id: cid })),
-        }),
-      }, true);
+          reply_to: message.replyTo, text, html: message.html || undefined, headers: message.headers, tags: message.tags,
+          attachments: message.attachments?.length ? (await encodeAttachments(message, outboundLimit * 0.75))
+            .map(({ filename, content, contentType, cid }) => ({ filename, content, content_type: contentType, content_id: cid })) : undefined,
+        }, outboundLimit),
+      }, message);
       const messageId = textField(result.id);
       if (!messageId) throw new ProviderError("Resend returned no message ID", "temporary");
       return { messageId, accepted: recipients(message).map(address), rejected: [] };

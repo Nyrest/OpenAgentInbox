@@ -1,0 +1,207 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { PGlite } from "@electric-sql/pglite";
+import {
+  AuthzService, CLOUDFLARE_WORKER_JOB, DomainService, DomainSetupService, enqueueCloudflareWorkers,
+  ProviderService, ProviderSetupService, providerWebhookUrl,
+} from "@openagentinbox/core";
+import {
+  backgroundJobs, claimBackgroundJob, createDbClient, domains, member, organization, providerConnections, runMigrations, user,
+} from "@openagentinbox/db";
+import { cloudflareWorkerName, generateCloudflareEmailWorker, managedWorkerVersions, WORKER_VERSION, type ProviderFetch } from "@openagentinbox/providers";
+import { eq } from "drizzle-orm";
+import { handleClaim } from "./runner";
+
+const { db, close } = createDbClient({ pglite: new PGlite() });
+const owner = { credential: "session" as const, userId: "manager", scopes: [] };
+const authz = new AuthzService(db, {
+  verifySession: async () => null, verifyApiKey: async () => null, verifyOAuthToken: async () => null,
+});
+const org = "org";
+const credentials = { apiToken: "test-cloudflare-token-fixture", accountId: "acct" };
+const secret = "signed-test-worker-secret".repeat(2);
+const encryptionKey = "ab".repeat(32);
+const origin = "https://original.example.org";
+
+beforeAll(async () => {
+  await runMigrations(db);
+  await db.insert(user).values({ id: owner.userId, name: "Manager", email: "manager@example.org" });
+  await db.insert(organization).values({ id: org, name: org, slug: org });
+  await db.insert(member).values({ id: "member", userId: owner.userId, organizationId: org, role: "owner" });
+}, 30000);
+afterAll(close);
+
+// Snapshot of the deployed generator at 4cc97d4.
+function legacy(endpoint: string) {
+  return `const endpoint = ${JSON.stringify(endpoint)};
+const encoder = new TextEncoder();
+const hex = (value) => Array.from(new Uint8Array(value), (byte) => byte.toString(16).padStart(2, '0')).join('');
+
+export default {
+  async email(message, env) {
+    const raw = await new Response(message.raw).arrayBuffer();
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const digest = hex(await crypto.subtle.digest('SHA-256', raw));
+    const key = await crypto.subtle.importKey('raw', encoder.encode(env.OAI_WEBHOOK_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const signed = [timestamp, message.from, message.to, new URL(endpoint).pathname, digest].join('\\n');
+    const signature = hex(await crypto.subtle.sign('HMAC', key, encoder.encode(signed)));
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      headers: {
+        'content-type': 'message/rfc822',
+        'x-oai-timestamp': timestamp,
+        'x-oai-from': message.from,
+        'x-oai-to': message.to,
+        'x-oai-signature': signature,
+      },
+      body: raw,
+    });
+    if (!response.ok) throw new Error('OpenAgentInbox did not accept the message');
+  },
+};
+`;
+}
+
+async function fixture() {
+  const uploads: { url: string; binding: unknown; source: string }[] = [];
+  const reads: string[] = [];
+  const remote = { source: "", reject: false };
+  const cloudflareFetch: ProviderFetch = async (url, init) => {
+    const path = new URL(url).pathname;
+    if (init?.method === "PUT") {
+      const form = init.body as FormData;
+      const source = await (form.get("worker.js") as File).text();
+      uploads.push({ url: path, binding: JSON.parse(await (form.get("metadata") as File).text()).bindings, source });
+      if (remote.reject) return Response.json({ success: false }, { status: 503 });
+      remote.source = source;
+    } else if (path.endsWith("/content/v2")) {
+      reads.push(path);
+      const form = new FormData();
+      form.set("worker.js", new Blob([remote.source], { type: "application/javascript+module" }), "worker.js");
+      return new Response(form);
+    }
+    return Response.json({ success: true, result: path.endsWith("/verify") ? { status: "active" } : [] });
+  };
+  const providers = new ProviderService(db, authz, { encryptionKey, cloudflareFetch });
+  const setup = new ProviderSetupService(authz, providers, { cloudflareFetch, publicOrigin: async () => origin });
+  const { id } = await providers.create(owner, org, {
+    driver: "cloudflare", name: crypto.randomUUID(), fields: { ...credentials, webhookSecret: secret },
+  }, true);
+  const workerName = cloudflareWorkerName(id);
+  await providers.update(owner, org, id, { fields: { workerName } });
+  const endpoint = providerWebhookUrl(origin, id);
+  remote.source = legacy(endpoint);
+  const config = async () => (await db.select().from(providerConnections).where(eq(providerConnections.id, id)))[0]!.encryptedConfig;
+  const enqueue = () => enqueueCloudflareWorkers(db, { organizationId: org, id });
+  const run = async () => {
+    const job = await claimBackgroundJob(db, { workerId: "test", jobTypes: [CLOUDFLARE_WORKER_JOB], leaseMs: 60_000 });
+    if (!job?.lockToken) throw new Error("Missing job");
+    expect(job.payload).toEqual({ providerId: id, version: WORKER_VERSION });
+    await handleClaim(db, { ...job, lockToken: job.lockToken }, (job, signal) =>
+      providers.reconcileCloudflareWorker(job, signal), new AbortController().signal);
+    return (await db.select().from(backgroundJobs).where(eq(backgroundJobs.id, job.id)))[0]!;
+  };
+  return { id, uploads, reads, remote, providers, setup, endpoint, workerName, config, enqueue, run, cloudflareFetch };
+}
+
+test("startup deduplicates legacy upgrades, preserves bindings and skips unchanged deployments", async () => {
+  expect(managedWorkerVersions.at(-1)).toBe(WORKER_VERSION);
+  const { id, providers, workerName, endpoint, reads, uploads, run, config } = await fixture();
+  await providers.create(owner, org, { driver: "cloudflare", name: "send only", fields: credentials });
+  expect((await config()).workerVersion).toBeUndefined();
+  await Promise.all([enqueueCloudflareWorkers(db), enqueueCloudflareWorkers(db)]);
+  expect(await db.select().from(backgroundJobs)).toHaveLength(1);
+  expect((await run()).status).toBe("completed");
+  const path = "/client/v4/accounts/acct/workers/scripts/" + workerName;
+  expect(reads).toEqual([path + "/content/v2"]);
+  expect(uploads).toEqual([{ url: path, binding: [{ type: "secret_text", name: "OAI_WEBHOOK_SECRET", text: secret }],
+    source: generateCloudflareEmailWorker({ endpoint }) }]);
+  expect(uploads[0]!.source).toContain("sha256:" + WORKER_VERSION);
+  expect(await config()).toMatchObject({ workerVersion: WORKER_VERSION, workerEndpoint: endpoint });
+  await providers.update(owner, org, id, { fields: { transport: "rest" } });
+  await enqueueCloudflareWorkers(db);
+  expect((await db.select().from(backgroundJobs))[0]?.status).toBe("completed");
+  await providers.testConnection(owner, org, {}, id);
+  expect((await run()).status).toBe("completed");
+  expect(reads).toHaveLength(2);
+  expect(uploads).toHaveLength(1);
+  expect((await providers.get(owner, org, id)).capabilities.send).toBe(false);
+});
+
+test("rejected uploads back off, preserve the old version and show receiving attention on exhaustion", async () => {
+  const { id, providers, uploads, enqueue, run, remote, config } = await fixture();
+  remote.reject = true;
+  await enqueue();
+  for (const attempt of [1, 2, 3]) {
+    const now = Date.now();
+    const job = await run();
+    expect(uploads).toHaveLength(attempt);
+    expect(job.attempts).toBe(attempt);
+    expect(job.lastError).toBe("worker_upload_failed");
+    expect((await config()).workerVersion).toBeUndefined();
+    if (attempt < 3) {
+      expect(job.status).toBe("pending");
+      expect(job.runAt.getTime()).toBeGreaterThanOrEqual(now + 30000 * attempt);
+      expect((await config()).workerIssue).toBeUndefined();
+      await enqueue();
+      await db.update(backgroundJobs).set({ runAt: new Date(0) }).where(eq(backgroundJobs.id, job.id));
+    } else expect(job.status).toBe("failed");
+  }
+  expect(await providers.get(owner, org, id)).toMatchObject({ health: "unhealthy", workerIssue: "worker_upload_failed" });
+  remote.reject = false;
+  await enqueue();
+  expect((await run()).status).toBe("completed");
+  expect((await config()).workerVersion).toBe(WORKER_VERSION);
+  expect((await providers.get(owner, org, id)).workerIssue).toBeUndefined();
+});
+
+test("domain recheck preserves customized code including a stale marker and reports attention", async () => {
+  const { id, providers, uploads, run, remote, endpoint, config, cloudflareFetch } = await fixture();
+  remote.source = generateCloudflareEmailWorker({ endpoint }) + "// local edit";
+  const dns = { resolveNs: async () => [], resolveMx: async () => [], resolveTxt: async () => [], resolveCname: async () => [] };
+  const domainsService = new DomainService(db, authz, { dns });
+  const setup = new DomainSetupService(db, authz, providers, domainsService, { dns, confirmationSecret: encryptionKey, fetch: cloudflareFetch });
+  await db.insert(domains).values({ id: "domain", organizationId: org, name: "custom.example.org", receiveProviderId: id });
+  await setup.check(owner, org, "domain");
+  await run();
+  expect(uploads).toHaveLength(0);
+  expect((await config()).workerVersion).toBeUndefined();
+  expect(await providers.get(owner, org, id)).toMatchObject({ health: "unhealthy", workerIssue: "worker_customized" });
+  expect((await setup.view(owner, org, "domain")).services.receiving).toMatchObject({ status: "action", workerIssue: "worker_customized" });
+});
+
+test("explicit setup only records the version and endpoint after a successful upload", async () => {
+  const { id, setup, remote, config, endpoint } = await fixture();
+  remote.reject = true;
+  expect((await setup.cloudflareConnect(owner, org, { connectionId: id })).status).toBe("partial");
+  expect((await config()).workerVersion).toBeUndefined();
+  remote.reject = false;
+  expect((await setup.cloudflareConnect(owner, org, { connectionId: id })).status).toBe("completed");
+  expect(await config()).toMatchObject({ workerVersion: WORKER_VERSION, workerEndpoint: endpoint });
+});
+
+test("a self-consistent marker alone cannot authorize replacement of custom code", async () => {
+  const { remote, endpoint, enqueue, run, uploads, config } = await fixture();
+  const body = "export default { async email() {} };\n";
+  const digest = new Bun.CryptoHasher("sha256").update(body).digest("hex");
+  remote.source = `// OpenAgentInbox Worker sha256:${digest}\nconst endpoint = ${JSON.stringify(endpoint)};\n${body}`;
+  await enqueue();
+  await run();
+  expect(uploads).toHaveLength(0);
+  expect((await config()).workerIssue).toBe("worker_customized");
+});
+
+test("a stale reconciliation job cannot downgrade a newer deployment during rollout", async () => {
+  const { id, remote, endpoint, enqueue, run, uploads, config, reads } = await fixture();
+  await enqueue();
+  const body = generateCloudflareEmailWorker({ endpoint }).split("\n").slice(2).join("\n") + "// next release\n";
+  const version = new Bun.CryptoHasher("sha256").update(body).digest("hex");
+  remote.source = `// OpenAgentInbox Worker sha256:${version}\nconst endpoint = ${JSON.stringify(endpoint)};\n${body}`;
+  const newer = { ...await config(), workerVersion: version, workerEndpoint: endpoint };
+  await db.update(providerConnections).set({ encryptedConfig: newer }).where(eq(providerConnections.id, id));
+  await run();
+  expect(uploads).toHaveLength(0);
+  expect(reads).toHaveLength(0);
+  expect(await config()).toEqual(newer);
+  expect(CLOUDFLARE_WORKER_JOB).toContain(WORKER_VERSION);
+});

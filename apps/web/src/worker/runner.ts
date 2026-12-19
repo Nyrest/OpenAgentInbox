@@ -8,6 +8,8 @@ export type ClaimedJob = typeof backgroundJobs.$inferSelect & { lockToken: strin
 export type JobHandler = (job: ClaimedJob, signal: AbortSignal) => Promise<{
   repeatAt?: Date;
   retryAt?: Date;
+  /** Only constant diagnostic codes, never a raw exception or response. */
+  retryCode?: string;
 } | void>;
 
 const LEASE_MS = 60_000;
@@ -47,7 +49,7 @@ export async function handleClaim(
     const result = await handler(job, AbortSignal.any([signal, work.signal]));
     if (result?.retryAt) {
       await failBackgroundJob(db, job.id, job.lockToken, {
-        safeError: "Retryable provider outcome", retryAt: result.retryAt,
+        safeError: result.retryCode ?? "Retryable provider outcome", retryAt: result.retryAt,
       });
     } else if (result?.repeatAt) {
       await repeatBackgroundJob(db, job.id, job.lockToken, result.repeatAt);

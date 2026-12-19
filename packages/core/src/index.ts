@@ -23,6 +23,7 @@ export { MAIL_AUTOMATION_JOB, MAIL_DECIDE_JOB } from "./inbound-mail";
 export { MAIL_SEND_JOB } from "./outbound-mail";
 export * from "./provider-ingress";
 export * from "./provider-service";
+export * from "./cloudflare-worker";
 export * from "./provider-setup";
 export * from "./event-input";
 export * from "./event-service";

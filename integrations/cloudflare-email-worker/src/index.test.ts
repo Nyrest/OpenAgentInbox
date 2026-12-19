@@ -100,10 +100,14 @@ test("reuses the signed MIME after HTTP 502 or a network failure within three at
 });
 
 test("stops after three transient failures and does not retry a terminal HTTP status", async () => {
-  for (const [status, expectedCalls] of [[503, 3], [401, 1]]) {
+  for (const [status, expectedCalls] of [[503, 3], [429, 3], [401, 1]] as const) {
     let count = 0;
     const handler = createEmailWorker({ async fetch() { count++; return new Response(null, { status }); } });
-    await expect(handler.email(email(), env)).rejects.toThrow("OpenAgentInbox did not accept the email");
+    const source = email();
+    if (status === 401) {
+      await handler.email(source, env);
+      expect(source.rejected).toEqual(["Recipient server rejected the message"]);
+    } else await expect(handler.email(source, env)).rejects.toThrow("OpenAgentInbox did not accept the email");
     expect(count).toBe(expectedCalls);
   }
 });

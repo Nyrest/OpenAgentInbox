@@ -816,6 +816,11 @@ export const zhTW: TranslationCatalog = {
       addresses: "個別地址",
       catchAll: "兜底",
       worker: "Email Worker",
+      workerIssues: {
+        customized: "Cloudflare 帳號中的 Email Worker 曾在 OpenAgentInbox 外部被修改，為避免覆蓋你的變更，系統不會自動更新。如需使用目前版本，請為此服務商重新執行收信設定以取代該 Worker。",
+        downloadFailed: "無法從 Cloudflare 讀取 Email Worker 來確認是否為最新版本。請確認 Cloudflare API 權杖仍可讀取 Workers 腳本，下次檢查網域時系統會自動重試。",
+        uploadFailed: "多次嘗試後仍無法在 Cloudflare 更新 Email Worker，收到的郵件目前仍由現有 Worker 處理。請確認 API 權杖具有 Workers Scripts 編輯權限，然後重新執行收信設定或重新檢查網域。",
+      },
       conflict: "其他目標",
       arbitrary: "任意地址",
       verifiedOnly: "僅限已驗證地址",

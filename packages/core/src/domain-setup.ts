@@ -9,6 +9,7 @@ import { AppError, ConflictError, NotFoundError, providerCapabilitiesSchema, pro
 import { and, eq, exists, gte, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { domainRestriction, type AuthzService } from "./authz";
+import { enqueueCloudflareWorkers } from "./cloudflare-worker";
 import { DomainDnsUnavailableError, publicDomain, type DomainService, type PublicDomain } from "./domain-service";
 import { NotificationService } from "./notification-service";
 import type { ProviderService } from "./provider-service";
@@ -81,6 +82,7 @@ export type ServiceLink = {
   driver: ProviderDriver;
   status: ServiceStatus;
   reason?: ServiceReason;
+  workerIssue?: RuntimeSettings["workerIssue"];
   previewErrors?: string[];
   message?: string;
   requiresDashboard?: boolean;
@@ -414,6 +416,7 @@ export class DomainSetupService {
   }
 
   private async checkDomain(organizationId: string, domain: DomainRow, options: SetupCheck) {
+    if (domain.receiveProviderId) await enqueueCloudflareWorkers(this.db, { organizationId, id: domain.receiveProviderId });
     // Record attempts independently of DNS availability and the later verification transaction.
     await this.db.update(domains).set({ setupCheckedAt: sql`now()` }).where(this.scope(organizationId, domain.id));
     const { view: prepared, zoneOwnership } = await this.compute(organizationId, domain, !options.readOnlyProviders, options);
@@ -762,7 +765,7 @@ export class DomainSetupService {
       };
       try {
         if (!connection.enabled) throw new ValidationError("This provider is disabled");
-        const { fields } = connection.driver === "cloudflare" && role === "send"
+        const { fields, workerIssue } = connection.driver === "cloudflare" && role === "send"
           ? await this.providers.readConnectionSettings(organizationId, connection.id)
           : await this.providers.getRuntimeConnection(organizationId, connection.id, role);
         secrets = connectionSecrets(connection.driver, fields);
@@ -778,6 +781,11 @@ export class DomainSetupService {
           restricted: !!options.actor?.domainIds,
           selectedAddresses: domain.setupDetails.cloudflareAddressProvider === connection.id,
         });
+        if (role === "receive" && workerIssue) {
+          link.status = "action";
+          link.workerIssue = workerIssue;
+          link.requiresDashboard = true;
+        }
       } catch (error) {
         fail(error);
       }

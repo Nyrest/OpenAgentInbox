@@ -1,6 +1,6 @@
 import { domains, providerConnections, type Db } from "@openagentinbox/db";
 import { limitMimeSource, parseMime } from "@openagentinbox/mail-engine";
-import { createProviderWebhook, type InboundMessage } from "@openagentinbox/providers";
+import { createProviderWebhook, type InboundMessage, type SesOptions } from "@openagentinbox/providers";
 import { NotFoundError, ValidationError } from "@openagentinbox/shared";
 import { INBOUND_STAGING_PREFIX, type AttachmentStorage } from "@openagentinbox/storage";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -14,6 +14,7 @@ export class ProviderIngressService {
     private readonly storage: AttachmentStorage,
     private readonly providers: ProviderService,
     private readonly messages: MessageService,
+    private readonly options: SesOptions = {},
   ) {}
 
   async receive(providerId: string, request: Request): Promise<void> {
@@ -27,7 +28,7 @@ export class ProviderIngressService {
     const { organizationId } = connection;
     const settings = await this.providers.readConnectionSettings(organizationId, providerId);
     if (!settings.enabled) throw new NotFoundError();
-    const adapter = createProviderWebhook(settings.driver, settings.fields);
+    const adapter = createProviderWebhook(settings.driver, settings.fields, this.options);
     if (!adapter) throw new NotFoundError();
     const result = await adapter.handleWebhook(request);
     if (result.messages.length && !settings.capabilities.receive) {

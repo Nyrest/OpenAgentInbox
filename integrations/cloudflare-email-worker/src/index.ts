@@ -123,7 +123,9 @@ export function createEmailWorker(options: WorkerOptions = {}) {
         }).catch(() => null);
         await response?.body?.cancel().catch(() => {});
         if (response?.ok) return;
-        if (response && response.status < 500) break;
+        if (response && response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status)) {
+          return message.setReject("Recipient server rejected the message");
+        }
         if (delay !== undefined) await new Promise((resolve) => setTimeout(resolve, delay));
       }
       throw new Error("OpenAgentInbox did not accept the email");

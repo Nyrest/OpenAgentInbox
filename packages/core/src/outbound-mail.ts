@@ -323,6 +323,7 @@ type SubmissionOutcome = {
   providerMessageId?: string;
   messageIdHeader?: string;
   responseCode?: string;
+  responseDetail?: string;
   events: Array<{ email: string; status: DeliveryStatus; responseCode?: number }>;
   providerEvents?: DeliveryEvent[];
 };
@@ -379,7 +380,10 @@ async function completeSubmission(
   if (outcome.events.length) {
     await tx.insert(deliveryEvents).values(outcome.events.map(({ email, status, responseCode }) => ({
       ...submissionEvent(updated, email, status, now),
-      ...(responseCode !== undefined ? { payload: { responseCode } } : {}),
+      payload: {
+        ...(responseCode !== undefined ? { responseCode } : {}),
+        ...(outcome.responseDetail ? { responseDetail: outcome.responseDetail } : {}),
+      },
     }))).onConflictDoNothing();
   }
   let deliveredMessageId = outcome.messageIdHeader;
@@ -533,7 +537,8 @@ export async function processOutboundJob(
       : error instanceof NotFoundError ? "permanent" : providerCalled ? "unknown" : "temporary";
     const status = verdict === "temporary" ? "deferred" : verdict === "permanent" ? "failed" : "unknown";
     outcome = { status, events: rows.map(({ email }) => ({ email, status })),
-      responseCode: error instanceof ProviderError ? error.responseCode : undefined };
+      responseCode: error instanceof ProviderError ? error.responseCode : undefined,
+      responseDetail: error instanceof ProviderError ? error.responseDetail : undefined };
   } finally {
     for (const source of opened) source.destroy();
   }
@@ -610,7 +615,7 @@ export async function recordDeliveryEvents(
       const inserted = await tx.insert(deliveryEvents).values(addresses.map((recipientAddress) => ({
         providerConnectionId: connectionId, outboundAttemptId: attempt?.id, providerMessageId: event.messageId,
         providerEventId: event.id, providerEventType: event.type, recipientAddress, status: event.status, occurredAt: event.occurredAt,
-        ...(rfcMessageId ? { payload: { rfcMessageId } } : {}),
+        payload: { ...(rfcMessageId ? { rfcMessageId } : {}), ...(event.reason ? { reason: event.reason } : {}) },
       }))).onConflictDoNothing().returning({ id: deliveryEvents.id });
       if (inserted.length && attempt && rfcMessageId) {
         await tx.update(messages).set({ deliveredMessageId: rfcMessageId, updatedAt: new Date() }).where(and(

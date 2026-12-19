@@ -814,6 +814,11 @@ export const en = {
       addresses: "Individual addresses",
       catchAll: "Catch-all",
       worker: "Email Worker",
+      workerIssues: {
+        customized: "The Email Worker in your Cloudflare account was changed outside OpenAgentInbox, so automatic updates are paused to keep your changes. If you want the current version, run receiving setup again for this provider to replace the Worker.",
+        downloadFailed: "We couldn't read the Email Worker from Cloudflare to check if it's up to date. Make sure your Cloudflare API token can still read Workers scripts; we'll check again automatically on the next domain check.",
+        uploadFailed: "We couldn't update the Email Worker in Cloudflare after several tries; incoming mail still uses the existing Worker. Make sure your API token has Workers Scripts edit permission, then run receiving setup again or recheck the domain.",
+      },
       conflict: "Another destination",
       arbitrary: "Any address",
       verifiedOnly: "Verified addresses only",

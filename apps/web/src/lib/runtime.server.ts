@@ -1,6 +1,6 @@
 import {
   AuthzService, AutomationService, DomainService, DomainSetupService, DraftService, InboxFilterService, InboxService,
-  EventService, LabelService, NotificationService, OrganizationService, ProviderIngressService, ProviderSetupService,
+  enqueueCloudflareWorkers, EventService, LabelService, NotificationService, OrganizationService, ProviderIngressService, ProviderSetupService,
   UserPreferenceService, type ProviderSetupOptions,
 } from '@openagentinbox/core'
 import { issueInitialSetupToken } from '@openagentinbox/db'
@@ -30,6 +30,7 @@ async function startWebRuntime({ env = loadServerEnv(), eventResolver, cloudflar
     const services = createServices({ db, storage, authz, encryptionKey })
     const { config, messages, providers } = services
     await config.initialize()
+    await enqueueCloudflareWorkers(db)
     const domains = new DomainService(db, authz, {
       cloudflare: (domain) => domainSetup.cloudflareDns(domain),
       zoneOwnership: (domain) => domainSetup.zoneOwnership(domain),

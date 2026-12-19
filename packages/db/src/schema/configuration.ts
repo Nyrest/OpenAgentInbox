@@ -24,7 +24,13 @@ export const providerConnections = pgTable("provider_connections", {
   organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
   driver: text("driver").notNull(),
   name: text("name").notNull(),
-  encryptedConfig: jsonb("encrypted_config").$type<{ encrypted: string }>().notNull(),
+  encryptedConfig: jsonb("encrypted_config").$type<{
+    encrypted: string;
+    // Non-secret deployment metadata. Never accepted from provider settings input.
+    workerVersion?: string;
+    workerEndpoint?: string;
+    workerIssue?: "worker_customized" | "worker_download_failed" | "worker_upload_failed";
+  }>().notNull(),
   capabilities: jsonb("capabilities").$type<JsonObject>().default({}).notNull(),
   enabled: boolean("enabled").default(true).notNull(),
   health: providerHealth("health").default("unknown").notNull(),

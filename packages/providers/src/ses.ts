@@ -1,19 +1,23 @@
 import { createPublicKey, verify as verifySignature } from "node:crypto";
+import { domainToASCII } from "node:url";
+import { encodeWords } from "nodemailer/lib/mime-funcs";
 import { GetObjectCommand, HeadBucketCommand, S3Client } from "@aws-sdk/client-s3";
 import {
-  GetAccountCommand, SendEmailCommand, SESv2Client, type Attachment, type EmailContent, type SendEmailCommandInput,
+  GetAccountCommand, SendEmailCommand, SESv2Client, type Attachment, type EmailContent, type SendEmailCommandInput, type SESv2ClientConfig,
 } from "@aws-sdk/client-sesv2";
 import { ConfirmSubscriptionCommand, SNSClient } from "@aws-sdk/client-sns";
 import { ValidationError, type DeliveryStatus } from "@openagentinbox/shared";
 import {
-  address, emptyWebhook, maxMessageBytes, parseJson, parseObject, ProviderError, readBytes, readWebhookBody, recipients,
-  required, strings, textField, timestamp, timeoutMs, WebhookVerificationError, type ProviderOptions,
+  address, checkRecipients, checkSize, connectionFailure, emptyWebhook, maxMessageBytes, outboundLimit, parseJson, parseObject,
+  ProviderError, readBytes, readWebhookBody, recipients, required, sendErrorDetail, strings, textField, timestamp,
+  timeoutMs, vendorUserAgent, WebhookVerificationError, type ProviderOptions,
 } from "./common";
 import type {
   InboundProvider, InboundProviderCapabilities, OutboundMessage, OutboundProvider, OutboundProviderCapabilities, ProviderFields, ProviderWebhook, WebhookResult,
 } from "./contracts";
 
 export type SesOptions = ProviderOptions & {
+  requestHandler?: SESv2ClientConfig["requestHandler"];
   sendSes?: (command: SendEmailCommand | GetAccountCommand) => Promise<{ MessageId?: string; SendingEnabled?: boolean }>;
   getRawObject?: (bucket: string, key: string) => Promise<ReadableStream<Uint8Array>>;
   headBucket?: (bucket: string) => Promise<void>;
@@ -63,10 +67,17 @@ function snsUrl(value: unknown, origin: string): URL {
   }
 }
 
+// Adapters are created per webhook. Share only successfully verified keys from the same HTTPS transport.
+const snsKeys = new WeakMap<NonNullable<SesOptions["fetch"]>, Map<string, {
+  expires: number; key: ReturnType<typeof createPublicKey>;
+}>>();
+
 function snsReceiver(topicArn: string, fields: ProviderFields, options: SesOptions) {
   const config = awsConfig(fields);
   const origin = expectedSnsOrigin(topicArn, config.region);
   const fetcher = options.fetch ?? fetch;
+  if (!snsKeys.has(fetcher)) snsKeys.set(fetcher, new Map());
+  const cache = snsKeys.get(fetcher)!;
   const confirm = options.confirmSubscription ?? (async (arn: string, token: string) => {
     const client = new SNSClient(config);
     try {
@@ -86,7 +97,7 @@ function snsReceiver(topicArn: string, fields: ProviderFields, options: SesOptio
     const eventTime = timestamp(envelope.Timestamp);
     if (eventTime.valueOf() > Date.now() + 300_000) throw new WebhookVerificationError();
     const certUrl = snsUrl(envelope.SigningCertURL, origin);
-    if (certUrl.search || !/^\/SimpleNotificationService-[a-f0-9]+\.pem$/i.test(certUrl.pathname)) {
+    if (certUrl.search || !/^\/SimpleNotificationService-[a-z0-9_-]{1,128}\.pem$/i.test(certUrl.pathname)) {
       throw new WebhookVerificationError();
     }
     const isNotification = envelope.Type === "Notification";
@@ -98,17 +109,26 @@ function snsReceiver(topicArn: string, fields: ProviderFields, options: SesOptio
       throw new WebhookVerificationError();
     }
     const canonical = keys.map((key) => `${key}\n${envelope[key]}\n`).join("");
-    let key;
-    try {
-      const certificate = await fetcher(certUrl, { redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
-      if (!certificate.ok || !certificate.body) throw new Error();
-      key = createPublicKey(await readBytes(certificate.body, 32 * 1024));
-    } catch {
-      throw new ProviderError("SNS signing certificate could not be retrieved", "temporary");
+    const cached = cache.get(certUrl.href);
+    let key = cached && cached.expires > Date.now() ? cached.key : undefined;
+    if (!key) {
+      try {
+        const certificate = await fetcher(certUrl, {
+          headers: { "user-agent": vendorUserAgent }, redirect: "error", signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!certificate.ok || !certificate.body) throw new Error();
+        key = createPublicKey(await readBytes(certificate.body, 32 * 1024));
+      } catch {
+        throw new ProviderError("SNS signing certificate could not be retrieved", "temporary");
+      }
     }
     if (!verifySignature(envelope.SignatureVersion === "2" ? "RSA-SHA256" : "RSA-SHA1",
       Buffer.from(canonical), key, Buffer.from(signature, "base64"))) {
       throw new WebhookVerificationError();
+    }
+    if (cached?.key !== key) {
+      if (cache.size >= 64) cache.delete(cache.keys().next().value!);
+      cache.set(certUrl.href, { key, expires: Date.now() + 3600_000 });
     }
 
     if (envelope.Type === "SubscriptionConfirmation") {
@@ -155,7 +175,10 @@ function createSesReceiptHandler(fields: ProviderFields, options: SesOptions) {
     },
     async receive(envelope: Record<string, unknown>): Promise<WebhookResult> {
       const result = await receive(envelope);
-      if (!result || result.payload.notificationType !== "Received") return emptyWebhook();
+      if (!result) return emptyWebhook();
+      if (result.payload.notificationType !== "Received") {
+        return fields.inboundTopicArn === fields.eventsTopicArn ? sesEvent(result) : emptyWebhook();
+      }
       const mail = parseObject(result.payload.mail);
       const receipt = parseObject(result.payload.receipt);
       const action = parseObject(receipt.action);
@@ -205,11 +228,36 @@ export function createSesInbound(fields: ProviderFields, options: SesOptions = {
   };
 }
 
+function sesAddress(value: string, named = true) {
+  const email = address(value);
+  const at = email.lastIndexOf("@");
+  const domain = domainToASCII(email.slice(at + 1));
+  if (at < 1 || !domain || /[^\x21-\x7e]/.test(email.slice(0, at))) {
+    throw new ProviderError("Invalid SES email address", "permanent", "invalid_address");
+  }
+  const mailbox = email.slice(0, at + 1) + domain;
+  if (!named || value === email) return mailbox;
+  const display = value.slice(0, value.lastIndexOf("<")).trim();
+  const name = /[^\x20-\x7e]/.test(display)
+    ? encodeWords(display.replace(/^"|"$/g, "").replace(/\\(["\\])/g, "$1"), "B", 75) : display;
+  return `${name} <${mailbox}>`;
+}
+
 async function formatMessage(message: OutboundMessage): Promise<EmailContent> {
+  const headers = Object.entries(message.headers ?? {})
+    .filter(([name]) => !/^(?:from|to|cc|bcc|reply-to|subject|date|message-id|return-path|mime-version|content-type|content-disposition)$/i.test(name))
+    .map(([Name, Value]) => ({ Name, Value }));
+  if (headers.length > 15 || headers.some(({ Name, Value }) => !/^[!-9;-~]{1,126}$/.test(Name)
+    || !/^[ -~]{1,995}$/.test(Value) || Name.length + Value.length > 996)) {
+    throw new ProviderError("Invalid SES headers", "permanent", "header_limits");
+  }
   const attachments: Attachment[] = [];
-  let remaining = maxMessageBytes;
+  let remaining = outboundLimit * 0.75;
   for (const { filename, content, contentType, cid } of message.attachments ?? []) {
-    const bytes = await readBytes(content, remaining);
+    if (!filename || filename.length > 255 || [contentType, cid].some(v => v !== undefined && (!v || v.length > 78))) {
+      throw new ProviderError("Invalid SES attachment metadata", "permanent", "attachment_metadata");
+    }
+    const bytes = await readBytes(content, remaining, true);
     remaining -= bytes.length;
     attachments.push({
       FileName: filename, RawContent: bytes, ContentType: contentType, ContentId: cid,
@@ -224,9 +272,7 @@ async function formatMessage(message: OutboundMessage): Promise<EmailContent> {
         Html: message.html === undefined ? undefined : { Data: message.html, Charset: "UTF-8" },
       },
       Attachments: attachments,
-      Headers: Object.entries(message.headers ?? {})
-        .filter(([name]) => !/^(?:from|to|cc|bcc|reply-to|subject|date|message-id|return-path|mime-version|content-type|content-disposition)$/i.test(name))
-        .map(([Name, Value]) => ({ Name, Value })),
+      Headers: headers,
     },
   };
 }
@@ -243,7 +289,7 @@ const sesEvents: Record<string, { status: DeliveryStatus; property: string; reci
 
 export function createSesOutbound(fields: ProviderFields, options: SesOptions = {}): OutboundProvider {
   const config = awsConfig(fields);
-  const client = new SESv2Client(config);
+  const client = new SESv2Client({ ...config, requestHandler: options.requestHandler });
   const send: NonNullable<SesOptions["sendSes"]> = options.sendSes ?? ((command) => {
     const requestOptions = { abortSignal: AbortSignal.timeout(timeoutMs) };
     return command instanceof SendEmailCommand ? client.send(command, requestOptions) : client.send(command, requestOptions);
@@ -256,64 +302,83 @@ export function createSesOutbound(fields: ProviderFields, options: SesOptions = 
       if (!account.SendingEnabled) throw new ProviderError("Amazon SES sending is disabled", "permanent");
     },
     async send(message) {
-      const formatted = fields.format === "formatted";
+      checkRecipients(message);
+      const formatted = fields.format === "formatted" && !!(message.text || message.html);
+      const destination = (value: string) => sesAddress(value, formatted);
       const input: SendEmailCommandInput = {
-        FromEmailAddress: formatted ? message.from : message.mailFrom ?? address(message.from),
+        FromEmailAddress: formatted ? sesAddress(message.from) : sesAddress(message.mailFrom ?? message.from, false),
         Destination: {
-          ToAddresses: message.to.map(address), CcAddresses: message.cc?.map(address), BccAddresses: message.bcc?.map(address),
+          ToAddresses: message.to.map(destination), CcAddresses: message.cc?.map(destination), BccAddresses: message.bcc?.map(destination),
         },
-        ReplyToAddresses: formatted ? message.replyTo : undefined,
+        ReplyToAddresses: formatted ? message.replyTo?.map(destination) : undefined,
         ConfigurationSetName: fields.configurationSet,
         EmailTags: message.tags?.map(({ name, value }) => ({ Name: name, Value: value })),
-        Content: formatted ? await formatMessage(message) : { Raw: { Data: await readBytes(message.raw) } },
+        Content: formatted ? await formatMessage(message) : { Raw: { Data: await readBytes(message.raw, outboundLimit, true) } },
       };
-      const result = await send(new SendEmailCommand(input)).catch((error: unknown) => {
-        const details = error as { $metadata?: { httpStatusCode?: number }; name?: string };
-        const code = details.$metadata?.httpStatusCode;
-        const outcome = code === 429 || details.name === "TooManyRequestsException" ? "temporary"
-          : code && code >= 400 && code < 500 ? "permanent" : "unknown";
-        throw new ProviderError("Amazon SES submission failed", outcome, code ? String(code) : undefined);
+      // The SDK encodes binary fields on the wire. Count them without serializing the byte arrays to JSON.
+      const simple = input.Content?.Simple;
+      const encodedLength = (data?: Uint8Array) => 4 * Math.ceil((data?.length ?? 0) / 3);
+      let encoded = encodedLength(input.Content?.Raw?.Data);
+      const parts = simple?.Attachments?.map(({ RawContent, ...metadata }) => {
+        encoded += encodedLength(RawContent);
+        return { ...metadata, RawContent: "" };
       });
-      if (!result.MessageId) throw new ProviderError("Amazon SES returned no message ID", "unknown");
+      const content = simple ? { Simple: { ...simple, Attachments: parts } } : { Raw: { Data: "" } };
+      checkSize(encoded + Buffer.byteLength(JSON.stringify({ ...input, Content: content })), outboundLimit);
+      const result = await send(new SendEmailCommand(input)).catch((error: unknown) => {
+        const details = error as { $metadata?: { httpStatusCode?: number }; name?: string; message?: string };
+        const code = details.$metadata?.httpStatusCode;
+        if (!code) throw connectionFailure(error);
+        if (code >= 500 || code === 408) {
+          throw new ProviderError("Amazon SES submission unconfirmed", "unknown", String(code), "No definitive SES submission response");
+        }
+        const throttled = ["TooManyRequestsException", "SendingPausedException", "LimitExceededException",
+          "Throttling", "ThrottlingException"].includes(details.name ?? "");
+        const outcome = code === 429 || throttled ? "temporary" : code >= 400 ? "permanent" : "unknown";
+        throw new ProviderError("Amazon SES submission failed", outcome, String(code),
+          sendErrorDetail([details.name, details.message].filter(Boolean).join(": "), fields, message));
+      });
+      if (!result.MessageId) throw new ProviderError("Amazon SES returned no message ID", "unknown", "ses:missing_id", "Missing message ID");
       return { messageId: result.MessageId, accepted: recipients(message).map(address), rejected: [] };
     },
   };
 }
 
-function createSesEventHandler(topicArn: string, fields: ProviderFields, options: SesOptions) {
-  const receive = snsReceiver(topicArn, fields, options);
-  return async (envelope: Record<string, unknown>): Promise<WebhookResult> => {
-    const result = await receive(envelope);
-    if (!result) return emptyWebhook();
-    const { id, payload, eventTime } = result;
-    const type = textField(payload.eventType) ?? textField(payload.notificationType);
-    if (!type || !Object.hasOwn(sesEvents, type)) return emptyWebhook();
-    const { status, property, recipientKey } = sesEvents[type]!;
-    const mail = parseObject(payload.mail);
-    const fields = payload[property] ? parseObject(payload[property]) : {};
-    const messageId = textField(mail.messageId);
-    if (!messageId) throw new ValidationError("SES event is missing the message ID");
-    const list = recipientKey ? fields[recipientKey] : mail.destination;
-    const recipients = (Array.isArray(list) ? list : []).flatMap((value) => {
-      const email = typeof value === "string" ? value : textField(parseObject(value).emailAddress);
-      return email ? [email] : [];
-    });
-    if (!recipients.length) return emptyWebhook();
-    return { messages: [], events: [{
-      id, type, status, messageId, recipients,
-      occurredAt: fields.timestamp ? timestamp(fields.timestamp) : eventTime,
-    }] };
-  };
+function sesEvent(result: { id: string; eventTime: Date; payload: Record<string, unknown> }): WebhookResult {
+  const { id, payload, eventTime } = result;
+  const type = textField(payload.eventType) ?? textField(payload.notificationType);
+  if (!type || !Object.hasOwn(sesEvents, type)) return emptyWebhook();
+  const { status, property, recipientKey } = sesEvents[type]!;
+  const mail = parseObject(payload.mail);
+  const fields = payload[property] ? parseObject(payload[property]) : {};
+  const messageId = textField(mail.messageId);
+  if (!messageId) throw new ValidationError("SES event is missing the message ID");
+  const list = recipientKey ? fields[recipientKey] : mail.destination;
+  const recipients = (Array.isArray(list) ? list : []).flatMap((value) => {
+    const email = typeof value === "string" ? value : textField(parseObject(value).emailAddress);
+    return email ? [email] : [];
+  });
+  if (!recipients.length) return emptyWebhook();
+  return { messages: [], events: [{
+    id, type, messageId, recipients,
+    // A soft bounce is tracked separately from hard bounces. This event never requeues mail.
+    status: type === "Bounce" && fields.bounceType === "Transient" ? "deferred" : status,
+    ...(type === "Reject" && textField(fields.reason) ? { reason: String(fields.reason).slice(0, 500) } : {}),
+    occurredAt: fields.timestamp ? timestamp(fields.timestamp) : mail.timestamp ? timestamp(mail.timestamp) : eventTime,
+  }] };
 }
 
 export function createSesWebhook(fields: ProviderFields, options: SesOptions = {}): ProviderWebhook {
   const receipt = fields.inboundTopicArn ? createSesReceiptHandler(fields, options) : undefined;
-  const events = fields.eventsTopicArn ? createSesEventHandler(fields.eventsTopicArn, fields, options) : undefined;
+  const events = fields.eventsTopicArn ? snsReceiver(fields.eventsTopicArn, fields, options) : undefined;
   return {
     async handleWebhook(request) {
       const envelope = await readEnvelope(request);
       if (receipt && envelope.TopicArn === fields.inboundTopicArn) return receipt.receive(envelope);
-      if (events && envelope.TopicArn === fields.eventsTopicArn) return events(envelope);
+      if (events && envelope.TopicArn === fields.eventsTopicArn) {
+        const result = await events(envelope);
+        return result ? sesEvent(result) : emptyWebhook();
+      }
       throw new WebhookVerificationError();
     },
   };

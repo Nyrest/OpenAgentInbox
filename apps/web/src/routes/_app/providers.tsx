@@ -6,7 +6,7 @@ import { createFileRoute, Link } from '@tanstack/react-router'
 import { BookOpen, CheckCircle2, ChevronRight, ExternalLink, Pencil, Plug, Plus, Sparkles, Trash2, Wand2, Webhook } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ProviderBrandIcon, StatusPulse } from '@/components/brand-icons'
+import { ProviderBrandIcon } from '@/components/brand-icons'
 import { DomainUsage } from '@/components/domain-usage'
 import { CopyButton } from '@/components/copy-button'
 import { CloudflareChecklist, ConnectAccountCard } from '@/components/mail-onboarding'
@@ -15,8 +15,8 @@ import { ProviderCapabilityBadges } from '@/components/provider-capability-badge
 import { ProviderCreateForm, providerTestLabels, ProviderTestResult, TEST_STATUS } from '@/components/provider-create-form'
 import { ProviderFields } from '@/components/provider-fields'
 import { ProviderGuidePanel } from '@/components/provider-guide-panel'
+import { ProviderStatus } from '@/components/provider-status'
 import { AccountSetupDialog, ProviderChooserDialog } from '@/components/provider-setup'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -47,19 +47,6 @@ type TestResult = Awaited<ReturnType<typeof testProviderConnection>>
 
 function domainNames(provider: ProviderRow) {
   return [...new Map(provider.domains.map(({ id, name }) => [id, name])).values()]
-}
-
-function ProviderStatus({ provider }: { provider: ProviderRow }) {
-  const { t } = useTranslation()
-  return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      <StatusPulse
-        tone={provider.health === 'healthy' ? 'healthy' : provider.health === 'unhealthy' ? 'error' : 'neutral'}
-        label={t(`common.${provider.health}`)}
-      />
-      {!provider.enabled && <Badge variant="secondary">{t('common.disabled')}</Badge>}
-    </div>
-  )
 }
 
 const providerRoles = { receive: true, send: true }

@@ -639,6 +639,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
   const deliveryFeedback = detail?.direction === 'outbound' && (
     <DeliveryFeedback status={detail.status}
       responseCode={'responseCode' in detail ? detail.responseCode : undefined}
+      responseDetail={'responseDetail' in detail ? detail.responseDetail : undefined}
       deliveryIssue={'deliveryIssue' in detail ? detail.deliveryIssue : undefined} />
   )
   const toAddresses = detail?.recipients.filter(r => r.kind === 'to').map(r => r.email).join(', ')

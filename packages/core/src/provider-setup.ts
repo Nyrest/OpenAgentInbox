@@ -78,11 +78,12 @@ export class ProviderSetupService {
 
   async cloudflareConnect(actor: ActorContext, organizationId: string, input: unknown) {
     const { connectionId } = parse(connection, input);
-    const { apiToken, accountId, workerName, webhookSecret } = await this.providers.cloudflareWorkerSettings(actor, organizationId, connectionId);
+    const { apiToken, accountId, workerName, webhookSecret, encrypted } = await this.providers.cloudflareWorkerSettings(actor, organizationId, connectionId);
     const endpoint = providerWebhookUrl(await this.requirePublicOrigin(), connectionId);
     const client = new CloudflareSetupClient(apiToken, this.options.cloudflareFetch);
     try {
       await client.uploadWorker(accountId, workerName, generateCloudflareEmailWorker({ endpoint }), webhookSecret);
+      await this.providers.recordWorkerUpload(organizationId, connectionId, encrypted, endpoint);
       return { connectionId, status: "completed" as const, steps: [{ id: "worker", status: "done" }] satisfies SetupStepResult[] };
     } catch (error) {
       return { connectionId, status: "partial" as const, steps: [{ id: "worker", status: "failed", message: vendorMessage(error, [apiToken, webhookSecret]) }] satisfies SetupStepResult[] };

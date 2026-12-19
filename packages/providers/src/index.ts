@@ -8,7 +8,7 @@ import { createSesInbound, createSesOutbound, createSesWebhook, sesInboundCapabi
 export * from "./contracts";
 export { ProviderError, WebhookVerificationError, type ProviderFetch, type ProviderOptions } from "./common";
 export { type SesOptions } from "./ses";
-export { generateCloudflareEmailWorker } from "./cloudflare";
+export { generateCloudflareEmailWorker, managedWorkerEndpoint, managedWorkerVersions, WORKER_VERSION } from "./cloudflare";
 export * from "./cloudflare-dns";
 export * from "./cloudflare-setup";
 export * from "./aws-setup";
@@ -16,7 +16,7 @@ export * from "./dns-hosts";
 export * from "./dns-records";
 export * from "./resend-domains";
 export * from "./resend-webhooks";
-export { ResendSetupError, type ResendSetupProblem } from "./resend-setup";
+export { resendKeyAccess, ResendSetupError, type ResendSetupProblem } from "./resend-setup";
 
 export function createInboundProvider(driver: ProviderDriver, fields: ProviderFields, options?: SesOptions): InboundProvider {
   switch (driver) {

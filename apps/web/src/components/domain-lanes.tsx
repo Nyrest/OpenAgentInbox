@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next'
 import { ProviderBrandIcon } from '@/components/brand-icons'
 import { DomainAccountPicker } from '@/components/domain-account-picker'
 import { PlusAddressingHint } from '@/components/plus-addressing-hint'
+import { WorkerIssueDetails } from '@/components/provider-status'
 import { TechnicalDetails } from '@/components/technical-details'
 import { errorText } from '@/components/provider-setup'
 import { Badge } from '@/components/ui/badge'
@@ -112,7 +113,8 @@ function ServiceGuidance({ service, view, onSuggestSubdomain, onRoute, busy, man
   const { reason } = service
   const provider = t(`providers.drivers.${service.driver}`)
   const routingChoice = reason === 'cloudflareRoutingChoice'
-  const message = reason === 'vendorError'
+  const message = service.workerIssue ? t('domains.native.worker')
+    : reason === 'vendorError'
     ? service.message ? t('domains.service.vendorError', { provider, message: service.message }) : t('onboarding.connect.stepFailed')
     : manual && (reason === 'resendNotAdded' || reason === 'sesNotAdded') ? t('onboarding.connect.manualHint')
     : reason === 'cloudflareCatchAllConflict' ? t('providerSetup.cloudflare.catchAllTitle')
@@ -127,6 +129,7 @@ function ServiceGuidance({ service, view, onSuggestSubdomain, onRoute, busy, man
   return (
     <div className="space-y-2 rounded-lg bg-muted/50 p-3 text-xs leading-relaxed [overflow-wrap:anywhere]">
       {message && <p>{message}</p>}
+      {service.workerIssue && <WorkerIssueDetails code={service.workerIssue} />}
       {reason === 'cloudflareNonCloudflareMx' && onSuggestSubdomain && (
         <Button size="sm" variant="outline" disabled={busy} onClick={onSuggestSubdomain}>{t('domains.service.useSubdomain')}</Button>
       )}

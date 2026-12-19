@@ -1,5 +1,5 @@
 import {
-  attachments, backgroundJobs, drafts, inboxAliases, inboxes, labels, messageLabels, messageRecipients, messageSearchDocuments,
+  attachments, backgroundJobs, deliveryEvents, drafts, inboxAliases, inboxes, labels, messageLabels, messageRecipients, messageSearchDocuments,
   messages, outboundAttempts, threads, type Db,
 } from "@openagentinbox/db";
 import { countRemoteImages, sanitizeEmailHtml, type MailAddress } from "@openagentinbox/mail-engine";
@@ -139,10 +139,13 @@ export class MessageService {
       this.db.select({ id: labels.id, name: labels.name, color: labels.color }).from(messageLabels)
         .innerJoin(labels, and(eq(labels.id, messageLabels.labelId), eq(labels.inboxId, inboxId)))
         .where(eq(messageLabels.messageId, message.id)).orderBy(labels.name, labels.id),
-      message.direction === "outbound" && ["failed", "queued", "sending"].includes(message.status)
+      message.direction === "outbound" && ["failed", "unknown", "queued", "sending"].includes(message.status)
         ? this.db.select({
             responseCode: outboundAttempts.responseCode, status: outboundAttempts.status, attemptNumber: outboundAttempts.attemptNumber,
+            responseDetail: sql<string | null>`${deliveryEvents.payload}->>'responseDetail'`,
           }).from(outboundAttempts)
+          .leftJoin(deliveryEvents, and(eq(deliveryEvents.outboundAttemptId, outboundAttempts.id),
+            eq(deliveryEvents.providerEventType, "local.submission")))
           .where(and(
             eq(outboundAttempts.organizationId, message.organizationId), eq(outboundAttempts.inboxId, inboxId),
             eq(outboundAttempts.messageId, message.id),
@@ -166,8 +169,12 @@ export class MessageService {
     return {
       ...publicMessage,
       ...(issue ? { deliveryIssue: issue } : {}),
-      ...(message.status === "failed" && attempt?.responseCode && (attempt.status === "failed" || attempt.status === "deferred")
-        ? { responseCode: attempt.responseCode } : {}),
+      ...(attempt?.responseCode && ((message.status === "failed" && (attempt.status === "failed" || attempt.status === "deferred"))
+        || (message.status === "unknown" && attempt.status === "unknown"))
+        ? {
+          responseCode: attempt.responseCode,
+          ...(actor.credential === "session" && attempt.responseDetail ? { responseDetail: attempt.responseDetail } : {}),
+        } : {}),
       sanitizedHtml,
       remoteImageCount,
       remoteImagesLoaded,

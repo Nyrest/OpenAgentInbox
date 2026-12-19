@@ -7,7 +7,8 @@ import {
   getOutboundCapabilities, ProviderError, WebhookVerificationError,
   type CloudflareDnsRecord, type OutboundMessage, type ProviderFetch,
 } from "../src";
-import { readBytes } from "../src/common";
+import { readBytes, sendJson } from "../src/common";
+import { resendSetupRequest } from "../src/resend-setup";
 
 const endpoint = "https://app.example.com/webhooks/providers/test";
 const secret = "worker-signature-fixture-longer-than-32";
@@ -45,6 +46,103 @@ test("generated Cloudflare Worker transfers raw bytes and authenticates envelope
   });
   await worker.email({ from: "sender@example.com", to: "box@example.com", raw: new Blob([original]).stream() }, { OAI_WEBHOOK_SECRET: secret });
   expect(read).toBe(true);
+});
+
+// cloudflare@7.5.0 src/resources/email-sending/email-sending.ts (send & sendRaw).
+test("Cloudflare sends exact REST bodies for text-only, structured and raw mail", async () => {
+  const calls: unknown[] = [];
+  const provider = createOutboundProvider("cloudflare", { accountId: "acct", apiToken: "fake" }, {
+    fetch: async (url, init) => {
+      calls.push([String(url), init?.method, JSON.parse(String(init?.body))]);
+      return Response.json({ success: true, result: {
+        message_id: "<cf>", delivered: [], permanent_bounces: [], queued: ["123456@qq.com"], suppressed_recipients: [],
+      } });
+    },
+  });
+  const path = "https://api.cloudflare.com/client/v4/accounts/acct/email/sending/";
+  const plain = {
+    ...message, from: '"Nora Shaw" <test@daokuan.dev>', to: ["123456@qq.com"], cc: [], bcc: [],
+    subject: "Hello", text: "Hello", html: "", attachments: [], headers: {},
+  };
+  await provider.send(plain);
+  await provider.send({
+    ...message, from: '李华 <sender@example.com>', to: ['"J. \\"Jo\\" Doe" <box@example.com>'],
+    cc: ['Team <cc@example.com>'], bcc: ['Archive <bcc@example.com>'], replyTo: ['Support <reply@example.com>'],
+    html: "<b>Contents.</b>", headers: { "X-Label": "example", From: "ignored" },
+    attachments: [{ filename: "hello.txt", content: Buffer.from("abc"), contentType: "text/plain" }],
+  });
+  await provider.send({ ...message, from: plain.from, cc: ["Name <cc@example.com>"], replyTo: [message.from, "reply@example.com"] });
+  await provider.send({ ...message, text: undefined, html: "" });
+  expect(calls).toEqual([
+    [path + "send", "POST", {
+      from: { address: "test@daokuan.dev", name: "Nora Shaw" }, to: ["123456@qq.com"], subject: "Hello", text: "Hello",
+    }],
+    [path + "send", "POST", {
+      from: { address: "sender@example.com", name: "李华" }, to: [{ address: "box@example.com", name: 'J. "Jo" Doe' }],
+      cc: [{ address: "cc@example.com", name: "Team" }], bcc: [{ address: "bcc@example.com", name: "Archive" }],
+      reply_to: { address: "reply@example.com", name: "Support" }, subject: "Original", text: "Contents.",
+      html: "<b>Contents.</b>", headers: { "X-Label": "example" },
+      attachments: [{ content: "YWJj", filename: "hello.txt", type: "text/plain", disposition: "attachment" }],
+    }],
+    [path + "send_raw", "POST", {
+      from: "test@daokuan.dev", recipients: ["box@example.com", "cc@example.com", "bcc@example.com"],
+      mime_message: original.toString(),
+    }],
+    [path + "send_raw", "POST", {
+      from: message.from, recipients: ["box@example.com", "cc@example.com", "bcc@example.com"],
+      mime_message: original.toString(),
+    }],
+  ]);
+});
+
+test("generated Worker rejects oversized/permanent deliveries and retries only transient failures", async () => {
+  const script = generateCloudflareEmailWorker({ endpoint });
+  for (const [size, replies, rejected] of [
+    [25 * 1024 * 1024 + 1, [], true], [original.length, [413], true], [original.length, [0, 503, 204], false],
+    [original.length, [429, 500, 503], false],
+  ] as const) {
+    const pending = [...replies];
+    const handler = new Function("fetch", script.replace("export default {", "return {"))(async (_url: string, init: RequestInit) => {
+      if (!init.signal) throw new Error("Missing abort signal");
+      const status = pending.shift();
+      if (!status) throw new Error("network");
+      return new Response(null, { status });
+    });
+    const reasons: string[] = [];
+    const run = handler.email({ from: message.from, to: message.to[0], rawSize: size, raw: new Blob([original]).stream(),
+      setReject: (reason: string) => reasons.push(reason) }, { OAI_WEBHOOK_SECRET: secret });
+    if (replies.at(-1) === 503) await expect(run).rejects.toThrow("did not accept");
+    else await run;
+    expect(pending).toHaveLength(0);
+    expect(reasons).toHaveLength(rejected ? 1 : 0);
+  }
+});
+
+test("submission limits fail permanently before network calls and count encoded content plus JSON metadata", async () => {
+  let calls = 0;
+  const options = {
+    fetch: async () => { calls++; return Response.json({}) },
+    sendSes: async () => { calls++; return {} },
+  };
+  const fields = { accountId: "acct", apiToken: "test", apiKey: "test", region: "us-east-1", accessKeyId: "id", secretAccessKey: "key" };
+  for (const driver of ["cloudflare", "resend", "ses"] as const) {
+    const adapter = createOutboundProvider(driver, fields, options);
+    await expect(adapter.send({ ...message, bcc: Array.from({ length: 49 }, (_, i) => i + "@example.com") }))
+      .rejects.toMatchObject({ outcome: "permanent", responseCode: "recipient_limit" });
+  }
+  const cf = createOutboundProvider("cloudflare", fields, options);
+  await expect(cf.send({ ...message, attachments: Array.from({ length: 33 }, () => ({ filename: "x", content: original })) }))
+    .rejects.toMatchObject({ responseCode: "attachment_limit" });
+  const resend = createOutboundProvider("resend", fields, options);
+  for (const idempotencyKey of ["", "a".repeat(257)]) {
+    await expect(resend.send({ ...message, idempotencyKey })).rejects.toMatchObject({ responseCode: "invalid_idempotency_key" });
+  }
+  await expect(resend.send({ ...message, tags: [{ name: "bad tag", value: "ok" }] })).rejects.toMatchObject({ responseCode: "invalid_tag" });
+  const payload = { text: "こんにちは", attachments: [{ content: Buffer.alloc(90).toString("base64") }] };
+  const bytes = Buffer.byteLength(JSON.stringify(payload));
+  expect(sendJson(payload, bytes)).toBe(JSON.stringify(payload));
+  expect(() => sendJson(payload, bytes - 1)).toThrow(ProviderError);
+  expect(calls).toBe(0);
 });
 
 test("Cloudflare REST reads recipient delivery evidence and keeps queued separate", async () => {
@@ -128,7 +226,8 @@ test("Cloudflare distinguishes a restricted recipient plan from retryable REST f
   for (const [status, code, outcome] of [
     [403, 10208, "permanent"], [400, 10205, "permanent"], [403, 10204, "permanent"], [409, 10206, "temporary"],
     [429, 10004, "temporary"], [500, 10002, "temporary"], [503, 10100, "temporary"], [200, 10100, "temporary"],
-    [409, null, "temporary"], [429, null, "temporary"], [502, null, "temporary"],
+    [409, null, "temporary"], [429, null, "temporary"], [502, null, "unknown"],
+    [503, 10001, "permanent"], [429, 10204, "permanent"], [400, 10002, "temporary"],
   ] as const) {
     const provider = createOutboundProvider("cloudflare", { accountId: "acct", apiToken: "fake" }, {
       fetch: async () => code ? Response.json({ success: false, errors: [{ code }] }, { status }) : new Response("proxy", { status }),
@@ -137,7 +236,108 @@ test("Cloudflare distinguishes a restricted recipient plan from retryable REST f
   }
 });
 
+test("Cloudflare and SES cannot safely resend after ambiguous gateway or network failures", async () => {
+  const fields = { accountId: "acct", apiToken: "fake", accessKeyId: "key", secretAccessKey: "secret", region: "us-east-1" };
+  for (const status of [500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527]) {
+    for (const body of ["<html>gateway</html>", '{"errors":[{"code":10002}]}', '{"success":false}']) {
+      const cf = createOutboundProvider("cloudflare", fields, { fetch: async () => new Response(body, { status }) });
+      await expect(cf.send(message)).rejects.toMatchObject({ outcome: "unknown", responseDetail: expect.any(String) });
+    }
+    const ses = createOutboundProvider("ses", fields, { sendSes: async () => {
+      throw { $metadata: { httpStatusCode: status }, message: "gateway" };
+    } });
+    await expect(ses.send(message)).rejects.toMatchObject({ outcome: "unknown", responseDetail: expect.any(String) });
+  }
+  for (const [failure, outcome] of [
+    [{ code: "ECONNRESET" }, "unknown"], [{ name: "TimeoutError" }, "unknown"], [{ code: "ETIMEDOUT" }, "unknown"],
+    [{ cause: { code: "ENOTFOUND" } }, "temporary"], [{ code: "EAI_AGAIN" }, "temporary"], [{ code: "ECONNREFUSED" }, "temporary"],
+  ] as const) {
+    const fail = async () => { throw failure; };
+    for (const driver of ["cloudflare", "ses"] as const) {
+      const provider = createOutboundProvider(driver, fields, { fetch: fail, sendSes: fail });
+      await expect(provider.send(message)).rejects.toMatchObject({ outcome, responseDetail: expect.any(String) });
+    }
+  }
+});
+
+test("send errors retain only bounded, redacted vendor details and preserve retry codes", async () => {
+  const fields = { accountId: "acct", apiToken: "cf-token", apiKey: "resend-key", webhookSecret: "webhook-secret",
+    accessKeyId: "access-key", secretAccessKey: "secret-key", sessionToken: "session-token", region: "us-east-1" };
+  const warning = "Address rejected. Contents. <p>Private</p> ";
+  const input = { ...message, html: "<p>Private</p>" };
+  const cloudflare = createOutboundProvider("cloudflare", fields, {
+    fetch: async () => Response.json({ success: false, errors: [
+      { code: 10001, message: warning + "cf-token" }, { code: 10202, message: "Invalid MIME" },
+    ] }),
+  });
+  await expect(cloudflare.send(input)).rejects.toMatchObject({
+    outcome: "permanent", responseCode: "cloudflare:10001",
+    responseDetail: "Address rejected. [redacted] [redacted] [redacted] | 10202: Invalid MIME",
+  });
+  const raw = createOutboundProvider("cloudflare", fields, {
+    fetch: async () => Response.json({ success: false, errors: [
+      { code: 10001, message: "Invalid MIME\r\n\r\nPrivate encoded content" },
+    ] }, { status: 400 }),
+  });
+  await expect(raw.send({ ...message, text: undefined })).rejects.toMatchObject({
+    outcome: "permanent", responseCode: "cloudflare:10001", responseDetail: "Invalid MIME",
+  });
+  const resend = createOutboundProvider("resend", fields, {
+    fetch: async () => Response.json({ message: warning + "resend-key webhook-secret " + "retry ".repeat(100) }, { status: 429 }),
+  });
+  await expect(resend.send(input)).rejects.toMatchObject({
+    outcome: "temporary", responseCode: "429",
+    responseDetail: ("Address rejected. [redacted] [redacted] [redacted] [redacted] " + "retry ".repeat(100)).slice(0, 500),
+  });
+  const ses = createOutboundProvider("ses", fields, {
+    sendSes: async () => { throw { $metadata: { httpStatusCode: 400 }, message: warning + "access-key secret-key session-token" }; },
+  });
+  await expect(ses.send(input)).rejects.toMatchObject({
+    outcome: "permanent", responseCode: "400",
+    responseDetail: "Address rejected. [redacted] [redacted] [redacted] [redacted] [redacted]",
+  });
+});
+
 describe("Resend", () => {
+  test("only the documented send-only response passes an outbound connection probe", async () => {
+    for (const [status, name, problem] of [[401, "restricted_api_key", "permission"], [401, "validation_error", "invalidCredentials"],
+      [403, "restricted_api_key", "invalidCredentials"], [403, "validation_error", "vendor"],
+      [403, "email_above_quota", "vendor"], [429, "daily_quota_exceeded", "vendor"]] as const) {
+      const fetcher: ProviderFetch = async (_url, init) => {
+        expect(new Headers(init?.headers).get("user-agent")).toStartWith("OpenAgentInbox/");
+        return Response.json({ name, statusCode: status, message: "test" }, { status });
+      };
+      const adapter = createOutboundProvider("resend", { apiKey: "fixture" }, { fetch: fetcher });
+      if (status === 401 && name === "restricted_api_key") await adapter.testConnection();
+      else await expect(adapter.testConnection()).rejects.toMatchObject({ problem, outcome: "permanent" });
+      await expect(resendSetupRequest(fetcher, "/emails/receiving", "fixture")).rejects.toMatchObject({ problem });
+    }
+  });
+
+  test("distinguishes concurrent sends and throttling from conflicts and exhausted quotas", async () => {
+    for (const [status, name, outcome] of [[409, "concurrent_idempotent_requests", "temporary"], [409, "invalid_idempotent_request", "permanent"],
+      [429, "rate_limit_exceeded", "temporary"], [429, "daily_quota_exceeded", "permanent"], [429, "monthly_quota_exceeded", "permanent"]] as const) {
+      const adapter = createOutboundProvider("resend", { apiKey: "fixture" }, {
+        fetch: async (_url, init) => {
+          expect(JSON.parse(String(init?.body))).not.toHaveProperty("attachments");
+          return Response.json({ name, statusCode: status, message: "Rejected fixture" }, { status });
+        },
+      });
+      await expect(adapter.send({ ...message, idempotencyKey: "x".repeat(256) })).rejects.toMatchObject({
+        outcome, responseCode: String(status), responseDetail: "Rejected [redacted]",
+      });
+    }
+  });
+  test("routes received_for from the signed event or retrieval ahead of visible headers", async () => {
+    const provider = createProviderWebhook("resend", { apiKey: "fake", webhookSecret: resendSecret }, {
+      fetch: async () => Response.json({ from: message.from, to: message.to, received_for: ["hidden@example.com"], text: "hi" }),
+    })!;
+    const data = { email_id: "id-1", to: message.to, cc: message.cc };
+    const fetched = await provider.handleWebhook(signedResend("email.received", data));
+    expect(fetched.messages[0]?.recipients).toEqual(["hidden@example.com"]);
+    const signed = await provider.handleWebhook(signedResend("email.received", { ...data, received_for: ["alias@example.com"] }));
+    expect(signed.messages[0]?.recipients).toEqual(["alias@example.com"]);
+  });
   test("dispatches receipts and delivery events after verifying the same signing secret", async () => {
     let calls = 0;
     const provider = createProviderWebhook("resend", { apiKey: "fake", webhookSecret: resendSecret }, {
@@ -195,6 +395,18 @@ describe("Resend", () => {
     })!;
     await expect(provider.handleWebhook(signedResend("email.received", { email_id: "id-1", to: message.to })))
       .rejects.toHaveProperty("code", "ssrf_blocked");
+  });
+
+  test("supplies the required render field for attachment-only emails", async () => {
+    let body: unknown;
+    const provider = createOutboundProvider("resend", { apiKey: "fake" }, {
+      fetch: async (_url, init) => {
+        body = JSON.parse(String(init?.body));
+        return Response.json({ id: "send-2" });
+      },
+    });
+    await provider.send({ ...message, text: undefined, attachments: [{ filename: "note.txt", content: Buffer.from("abc") }] });
+    expect(body).toMatchObject({ text: "\r\n", attachments: [{ filename: "note.txt", content: "YWJj" }] });
   });
 
   test("submits attachments with the API idempotency key", async () => {
@@ -302,6 +514,63 @@ describe("Amazon SES", () => {
       messages: [], events: [{ status: "delivered", messageId: "ses-sent", recipients: message.to }],
     });
     expect(await provider.handleWebhook(signedSns(event))).toEqual({ messages: [], events: [] });
+  });
+
+  test("shared SNS topic handles transient bounces and records the original event time and rejection reason", async () => {
+    const provider = createProviderWebhook("ses", { ...credentials, inboundTopicArn: topicArn, eventsTopicArn: topicArn }, {
+      fetch: async () => new Response(cert),
+    })!;
+    const mail = { messageId: "message", destination: message.to, timestamp: "2026-01-01T00:00:00.000Z" };
+    const bounce = { bouncedRecipients: [{ emailAddress: message.to[0] }], timestamp: "2026-01-02T00:00:00.000Z" };
+    for (const [bounceType, status] of [["Transient", "deferred"], ["Permanent", "bounced"]]) {
+      const result = await provider.handleWebhook(signedSns({ eventType: "Bounce", mail, bounce: { ...bounce, bounceType } }));
+      expect(result.events[0]).toMatchObject({ status, occurredAt: new Date(bounce.timestamp) });
+    }
+    const rejected = await provider.handleWebhook(signedSns({ eventType: "Reject", mail, reject: { reason: "Bad content" } }));
+    expect(rejected.events[0]).toMatchObject({ status: "failed", reason: "Bad content", occurredAt: new Date(mail.timestamp) });
+  });
+
+  test("formatted SES encodes addresses and enforces metadata limits before sending", async () => {
+    let calls = 0;
+    const adapter = createOutboundProvider("ses", { ...credentials, format: "formatted" }, { sendSes: async command => {
+      if (!(command instanceof SendEmailCommand)) throw new Error();
+      calls++;
+      expect(command.input.FromEmailAddress).toBe("=?UTF-8?B?5bGx55Sw?= <test@xn--bcher-kva.example>");
+      expect(command.input.ReplyToAddresses).toEqual(["me@xn--bcher-kva.example"]);
+      return { MessageId: "sent" };
+    } });
+    await adapter.send({ ...message, from: "山田 <test@bücher.example>", replyTo: ["me@bücher.example"] });
+    for (const headers of [Object.fromEntries(Array.from({ length: 16 }, (_, i) => ["X-" + i, "header"])),
+      { "X-Bad": "bad\ncontent" }, { "X-Field": "a".repeat(990) }, { ["A".repeat(127)]: "ok" }]) {
+      await expect(adapter.send({ ...message, headers })).rejects.toMatchObject({ outcome: "permanent", responseCode: "header_limits" });
+    }
+    await expect(adapter.send({ ...message, attachments: [{ filename: "test", content: original, cid: "x".repeat(79) }] }))
+      .rejects.toMatchObject({ responseCode: "attachment_metadata" });
+    expect(calls).toBe(1);
+  });
+
+  test("the SES SDK makes only one HTTP attempt on an ambiguous failure", async () => {
+    for (const reset of [true, false]) {
+      let calls = 0;
+      const adapter = createOutboundProvider("ses", credentials, { requestHandler: { handle: async () => {
+        calls++;
+        if (reset) throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+        return { response: { statusCode: 502, headers: {}, body: Buffer.from("<html>Gateway</html>") } };
+      } } });
+      await expect(adapter.send(message)).rejects.toMatchObject({ outcome: "unknown", responseDetail: expect.any(String) });
+      expect(calls).toBe(1);
+    }
+  });
+
+  test("SES keeps named exceptions and retries explicit throttling and temporary pauses", async () => {
+    for (const name of ["SendingPausedException", "LimitExceededException", "TooManyRequestsException", "Throttling", "ThrottlingException", "MessageRejected"]) {
+      const adapter = createOutboundProvider("ses", credentials, { sendSes: async () => {
+        throw { name, message: "Rejected", $metadata: { httpStatusCode: 400 } };
+      } });
+      await expect(adapter.send(message)).rejects.toMatchObject({
+        outcome: name === "MessageRejected" ? "permanent" : "temporary", responseDetail: name + ": Rejected",
+      });
+    }
   });
 
   test("pins SNS subscription confirmation and uses per-recipient delivery data", async () => {
