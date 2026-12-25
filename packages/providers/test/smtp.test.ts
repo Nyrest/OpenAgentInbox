@@ -113,7 +113,9 @@ for (const scenario of ["success", "lost response", "read error", "missing", "sh
 // Nodemailer buffers small MIME before the server authorizes DATA.
 for (const [scenario, size, outcome] of [
   ["drop before 354", 100, "temporary"], ["drop after 354", 100, "unknown"],
-  ["354 with 250", 100, "accepted"], ["354 with 250", 380_000, "unknown"],
+  ["354 with 250", 100, "accepted"],
+  // Larger than any socket buffer, so the early reply arrives before the terminating dot is written.
+  ["354 with 250", 20_000_000, "unknown"],
 ] as const) {
   test(`Cloudflare SMTP buffered message — ${scenario}, ${size} bytes`, async () => {
     let received = "";
