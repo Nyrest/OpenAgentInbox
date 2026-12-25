@@ -40,6 +40,7 @@ test.skipIf(!(await Bun.file(adapter).exists()))("signs byte-for-byte MIME for t
       const result = await receiver.handleWebhook(request.clone());
       expect(result.messages).toEqual([{
         key: expect.stringMatching(/^cloudflare:/), legacyKey: `cloudflare:${mimeDigest}`,
+        previousDelivery: { key: expect.stringMatching(/^cloudflare:/), fingerprint: expect.stringMatching(/^[\da-f]{64}$/) },
         raw, sender: source.from, recipients: [source.to], originalRaw: true,
       }]);
       // Byte-identical retries keep the same key even without a Message-ID.

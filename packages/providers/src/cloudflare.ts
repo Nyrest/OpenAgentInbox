@@ -1,5 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { parseMime } from "@openagentinbox/mail-engine";
+import { envelopeFingerprint, mimeContentIdentity } from "@openagentinbox/mail-engine";
 import { ValidationError } from "@openagentinbox/shared";
 import { resolveAndValidateHostname } from "@openagentinbox/shared/ssrf";
 import { createTransport } from "nodemailer";
@@ -275,14 +275,13 @@ export function createCloudflareInbound(fields: ProviderFields, options: Provide
       const expected = createHmac("sha256", secret)
         .update([stamp, from, to, new URL(request.url).pathname, digest].join("\n")).digest();
       if (!timingSafeEqual(expected, Buffer.from(signature, "hex"))) throw new WebhookVerificationError();
-      // Received headers change on retry. Parse just the signed header block, never an ID in the body.
-      const boundary = raw.indexOf("\r\n\r\n");
-      const end = boundary >= 0 ? boundary + 4 : raw.indexOf("\n\n") + 2;
-      const { messageId } = end > 1 ? await parseMime(raw.subarray(0, end)) : { messageId: null };
-      // Without a usable ID only byte-identical replays for this envelope recipient can be recognized.
-      const key = createHash("sha256").update(JSON.stringify([to.trim().toLowerCase(), messageId ?? { digest }])).digest("hex");
+      const identity = await mimeContentIdentity(raw);
+      const recipient = to.trim().toLowerCase();
+      const key = envelopeFingerprint(recipient, from, identity.fingerprint);
+      const previous = createHash("sha256").update(JSON.stringify([recipient, identity.messageId ?? { digest }])).digest("hex");
       return { ...emptyWebhook(), messages: [{
         key: `cloudflare:${key}`, legacyKey: `cloudflare:${digest}`,
+        previousDelivery: { key: `cloudflare:${previous}`, fingerprint: identity.fingerprint },
         raw, sender: from || undefined, recipients: [to], originalRaw: true,
       }] };
     },

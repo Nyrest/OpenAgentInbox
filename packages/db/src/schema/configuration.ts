@@ -29,6 +29,7 @@ export const providerConnections = pgTable("provider_connections", {
     // Non-secret deployment metadata. Never accepted from provider settings input.
     workerVersion?: string;
     workerEndpoint?: string;
+    pendingWorkerEndpoint?: string;
     workerIssue?: "worker_customized" | "worker_download_failed" | "worker_upload_failed";
   }>().notNull(),
   capabilities: jsonb("capabilities").$type<JsonObject>().default({}).notNull(),

@@ -12,10 +12,12 @@ import {
   type AISetupStep,
 } from "@openagentinbox/shared";
 import type { HostResolver } from "@openagentinbox/shared/ssrf";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { AIProviderSettings, type SearchServiceOptions } from "./ai-search-provider";
 import type { AuthzService } from "./authz";
+import { enqueueCloudflareWorkers } from "./cloudflare-worker";
+import { publicOriginProblem } from "./provider-setup";
 import {
   resolveAIProviderSettings, setupStepView, verifyProviderTarget, type ConnectionVerifier,
 } from "./provider-settings";
@@ -75,6 +77,14 @@ export interface ConfigServiceOptions {
 
 export type ConnectionTestResult = { status: "unavailable" | "passed" | "failed" };
 
+/** Explicit provider checks run in the web process, before the job reaches a worker. */
+export async function readPublicOrigin(db: SetupReader, fallback = process.env.BETTER_AUTH_URL) {
+  const [setting] = await db.select({ value: platformSettings.value }).from(platformSettings)
+    .where(eq(platformSettings.key, publicUrlKey));
+  const url = typeof setting?.value === "string" ? setting.value : fallback;
+  return url && URL.canParse(url) ? new URL(url).origin : fallback ? new URL(fallback).origin : "";
+}
+
 export class ConfigService {
   private readonly encryptionKey?: string;
   private readonly verifiers: Partial<Record<AISetupStep, ConnectionVerifier>>;
@@ -101,8 +111,8 @@ export class ConfigService {
     return this.readSetup(this.db);
   }
 
-  async getSystemSettings() {
-    const rows = await this.db.select({ key: platformSettings.key, value: platformSettings.value }).from(platformSettings)
+  async getSystemSettings(db: SetupReader = this.db) {
+    const rows = await db.select({ key: platformSettings.key, value: platformSettings.value }).from(platformSettings)
       .where(inArray(platformSettings.key, [enhancedAvatarKey, publicUrlKey, allowSignUpKey]));
     const stored = Object.fromEntries(rows.map((row) => [row.key, row.value]));
     return {
@@ -113,16 +123,11 @@ export class ConfigService {
   }
 
   /** The origin vendors use to reach this server. Defaults to the sign-in origin. */
-  async publicOrigin(fallback: string): Promise<string> {
-    const { publicUrl } = await this.getSystemSettings();
-    try {
-      return new URL(publicUrl ?? fallback).origin;
-    } catch {
-      return new URL(fallback).origin;
-    }
+  async publicOrigin(fallback: string, db: SetupReader = this.db): Promise<string> {
+    return readPublicOrigin(db, fallback);
   }
 
-  async updateSystemSettings(actor: ActorContext, input: z.input<typeof systemSettingsSchema>) {
+  async updateSystemSettings(actor: ActorContext, input: z.input<typeof systemSettingsSchema>, fallback?: string) {
     await this.authz.requirePlatformAdmin(actor);
     const parsed = systemSettingsSchema.safeParse(input);
     if (!parsed.success) throw new ValidationError(parsed.error.issues[0]?.message ?? "Invalid system settings");
@@ -137,14 +142,21 @@ export class ConfigService {
       await this.db.insert(platformSettings).values({ key: allowSignUpKey, value, updatedAt })
         .onConflictDoUpdate({ target: platformSettings.key, set: { value, updatedAt } });
     }
-    if (parsed.data.publicUrl !== undefined) {
-      if (parsed.data.publicUrl === null) {
-        await this.db.delete(platformSettings).where(eq(platformSettings.key, publicUrlKey));
-      } else {
-        const value = parsed.data.publicUrl;
-        await this.db.insert(platformSettings).values({ key: publicUrlKey, value, updatedAt })
-          .onConflictDoUpdate({ target: platformSettings.key, set: { value, updatedAt } });
-      }
+    const value = parsed.data.publicUrl;
+    if (value !== undefined) {
+      const defaultOrigin = fallback && new URL(fallback).origin;
+      await this.db.transaction(async tx => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${publicUrlKey}, 0))`);
+        const previous = (await this.getSystemSettings(tx)).publicUrl ?? defaultOrigin;
+        if (value === null) {
+          await tx.delete(platformSettings).where(eq(platformSettings.key, publicUrlKey));
+        } else {
+          await tx.insert(platformSettings).values({ key: publicUrlKey, value, updatedAt })
+            .onConflictDoUpdate({ target: platformSettings.key, set: { value, updatedAt } });
+        }
+        const next = value ?? defaultOrigin;
+        if (next && next !== previous && !publicOriginProblem(next)) await enqueueCloudflareWorkers(tx, { authorizedOrigin: next });
+      });
     }
     return this.getSystemSettings();
   }

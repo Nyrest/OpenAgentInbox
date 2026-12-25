@@ -1,6 +1,6 @@
 import { request } from "node:https";
 import { Readable } from "node:stream";
-import { nodeReadable } from "@openagentinbox/mail-engine";
+import { MAX_OUTBOUND_RECIPIENTS, nodeReadable } from "@openagentinbox/mail-engine";
 import { PayloadTooLargeError, ValidationError } from "@openagentinbox/shared";
 import { assertSafeExternalUrl, type HostResolver } from "@openagentinbox/shared/ssrf";
 import type { BinarySource, OutboundMessage, ProviderFields, WebhookResult } from "./contracts";
@@ -18,6 +18,7 @@ export class ProviderError extends Error {
     readonly outcome: "temporary" | "permanent" | "unknown",
     readonly responseCode?: string,
     readonly responseDetail?: string,
+    readonly requiresIdempotency = false,
   ) {
     super(message);
     this.name = "ProviderError";
@@ -64,8 +65,9 @@ export const vendorUserAgent = "OpenAgentInbox/0.1.0";
 export const outboundLimit = 40_000_000;
 
 export function checkRecipients(message: OutboundMessage) {
-  if (message.to.length + (message.cc?.length ?? 0) + (message.bcc?.length ?? 0) > 50) {
-    throw new ProviderError("Maximum 50 recipients per submission", "permanent", "recipient_limit", "Maximum 50 recipients per submission");
+  if (message.to.length + (message.cc?.length ?? 0) + (message.bcc?.length ?? 0) > MAX_OUTBOUND_RECIPIENTS) {
+    const detail = `Maximum ${MAX_OUTBOUND_RECIPIENTS} recipients per submission`;
+    throw new ProviderError(detail, "permanent", "recipient_limit", detail);
   }
 }
 
@@ -166,7 +168,7 @@ export async function encodeAttachments(message: OutboundMessage, limit = maxMes
 }
 
 // Only an explicit failure to establish a connection proves the request was never written.
-export function connectionFailure(error: unknown, safeToRetry = false) {
+export function connectionFailure(error: unknown, retry?: "read" | "idempotent") {
   let code = "no_response";
   for (let i = 0; i < 4 && error && typeof error === "object"; i++) {
     const cause = error as { code?: string; name?: string; cause?: unknown };
@@ -178,8 +180,8 @@ export function connectionFailure(error: unknown, safeToRetry = false) {
     if (cause.code === "ECONNRESET") code = "connection_reset";
     error = cause.cause;
   }
-  return new ProviderError("Provider connection did not return a response", safeToRetry ? "temporary" : "unknown",
-    code, "Connection ended before the provider confirmed submission");
+  return new ProviderError("Provider connection did not return a response", retry ? "temporary" : "unknown",
+    code, "Connection ended before the provider confirmed submission", retry === "idempotent");
 }
 
 export async function requestJson(
@@ -193,7 +195,7 @@ export async function requestJson(
     headers.set("user-agent", vendorUserAgent);
     response = await fetcher(url, { ...request, headers, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
   } catch (error) {
-    throw connectionFailure(error, method === "GET" || idempotent);
+    throw connectionFailure(error, method === "GET" ? "read" : idempotent ? "idempotent" : undefined);
   }
   if (!response.ok) {
     if (rejection) {
@@ -209,7 +211,7 @@ export async function requestJson(
     const outcome = response.status === 429 ? "temporary" : response.status >= 500
       ? method === "GET" || idempotent ? "temporary" : "unknown"
       : "permanent";
-    throw new ProviderError("Provider rejected the request", outcome, String(response.status));
+    throw new ProviderError("Provider rejected the request", outcome, String(response.status), undefined, idempotent && response.status >= 500);
   }
 
   try {
@@ -217,7 +219,7 @@ export async function requestJson(
     return parseJson((await readBytes(response.body, 4 * 1024 * 1024)).toString("utf8"));
   } catch {
     throw new ProviderError("Provider returned an invalid response", method === "GET" || idempotent ? "temporary" : "unknown",
-      String(response.status), "Invalid provider response");
+      String(response.status), "Invalid provider response", idempotent);
   }
 }
 

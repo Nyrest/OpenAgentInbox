@@ -801,6 +801,7 @@ export const zhCN: TranslationCatalog = {
       webhookIssues: {
         challenged: "{{host}} 上的 Cloudflare 安全防护拦截了来信投递。请在 Cloudflare 中使用下方表达式添加一条 Skip 操作的 WAF 自定义规则，或在免费套餐下前往 Security → Settings 为 {{host}} 关闭 Bot Fight Mode。发件服务器会自动重试，期间寄出的邮件不会丢失。",
         unreachable: "无法从互联网访问 {{host}}，来信目前无法送达。请检查“系统管理”中的公网地址是否正确，并确认服务器在线。",
+        unexpected: "{{host}} 返回了其他服务的响应，来信目前无法送达。请检查“系统管理”中的公网地址是否为本服务器地址；如果使用了反向代理或隧道，请确认请求已转发到本应用。",
         copyRule: "规则表达式",
         docs: "如何创建 Skip 规则",
       },
@@ -1292,6 +1293,7 @@ export const zhCN: TranslationCatalog = {
     allowSignUp: "允许注册",
     allowSignUpDescription: "允许任何拥有链接的人自行创建账号。受邀成员始终可以加入。",
     publicAddressDescription: "从互联网访问本应用时使用的 https:// 地址。邮件服务会通过它投递收到的邮件和发送状态。",
+    publicAddressChangeHint: "修改此地址后，由本应用配置的 Cloudflare 收信会自动更新。对于 Resend、Amazon SES 或手动配置的服务，请从“已连接账号”复制新的 Webhook URL 并更新到对应服务中。",
     workspaceDetails: "工作区信息",
     workspaceName: "工作区名称",
     workspaceSlug: "工作区标识",

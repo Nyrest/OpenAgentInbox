@@ -9,6 +9,7 @@ export type { InboundProviderCapabilities, OutboundProviderCapabilities, Provide
 export type InboundMessage = {
   key: string;
   legacyKey?: string;
+  previousDelivery?: { key: string; fingerprint: string };
   raw: ReadableStream<Uint8Array> | Uint8Array;
   recipients?: string[];
   sender?: string;

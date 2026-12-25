@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const errorCodeSchema = z.enum([
   "unauthorized", "forbidden", "not_found", "conflict", "validation_error", "decision_model_missing",
-  "ssrf_blocked", "internal_error", "rate_limited", "domain_not_allowed",
+  "ssrf_blocked", "internal_error", "rate_limited", "domain_not_allowed", "payload_too_large",
 ]);
 export const errorEnvelopeSchema = z.object({
   error: z.object({
@@ -56,7 +56,9 @@ export class ValidationError extends AppError {
   }
 }
 
-export class PayloadTooLargeError extends ValidationError {}
+export class PayloadTooLargeError extends AppError {
+  constructor(message = "Request exceeds the size limit") { super("payload_too_large", message, 413); }
+}
 
 export class SsrfBlockedError extends AppError {
   constructor(message = "External address blocked") { super("ssrf_blocked", message, 400); }

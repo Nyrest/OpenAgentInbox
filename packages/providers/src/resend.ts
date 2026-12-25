@@ -47,7 +47,7 @@ function api(fields: ProviderFields, options: ProviderOptions) {
       const retry = status >= 500 || (status === 409 && name === "concurrent_idempotent_requests")
         || (status === 429 && (!name || name === "rate_limit_exceeded"));
       return new ProviderError("Resend rejected the request", retry ? "temporary" : "permanent", String(status),
-        sendErrorDetail(body.message ?? name, fields, send));
+        sendErrorDetail(body.message ?? name, fields, send), retry && status !== 429);
     } : undefined,
   );
 }
@@ -215,7 +215,7 @@ export function createResendOutbound(fields: ProviderFields, options: ProviderOp
         }, outboundLimit),
       }, message);
       const messageId = textField(result.id);
-      if (!messageId) throw new ProviderError("Resend returned no message ID", "temporary");
+      if (!messageId) throw new ProviderError("Resend returned no message ID", "temporary", undefined, undefined, true);
       return { messageId, accepted: recipients(message).map(address), rejected: [] };
     },
   };

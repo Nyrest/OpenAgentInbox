@@ -799,6 +799,7 @@ export const en = {
       webhookIssues: {
         challenged: "Cloudflare security on {{host}} is blocking incoming mail delivery. Add a WAF custom rule with the Skip action using the expression below, or on the Free plan turn off Bot Fight Mode for {{host}} in Cloudflare (Security → Settings). Sending mail servers will retry automatically, so messages sent in the meantime won't be lost.",
         unreachable: "{{host}} can't be reached from the internet, so incoming mail can't be delivered. Check that the public address in Administration is correct and that this server is online.",
+        unexpected: "Something answered at {{host}}, but it wasn't this app, so incoming mail can't be delivered. Check that the public address in Administration points to this server and that any reverse proxy or tunnel forwards requests to this app.",
         copyRule: "Rule expression",
         docs: "How to create a Skip rule",
       },
@@ -1290,6 +1291,7 @@ export const en = {
     allowSignUp: "Allow sign up",
     allowSignUpDescription: "Let anyone with the link create an account. Invited people can always join.",
     publicAddressDescription: "The https:// address people use to open this app from the internet. Mail services use it to deliver incoming mail and delivery updates.",
+    publicAddressChangeHint: "When you change this address, Cloudflare receiving set up by this app updates automatically. For Resend, Amazon SES, or anything set up manually, copy the new webhook URL from Connected accounts into that service.",
     workspaceDetails: "Workspace details",
     workspaceName: "Workspace name",
     workspaceSlug: "Workspace slug",

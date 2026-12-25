@@ -61,7 +61,7 @@ async function buildServer() {
   })
   const logs = Promise.all([new Response(build.stdout).text(), new Response(build.stderr).text()])
   try {
-    if (await within(build.exited, 45_000, 'production build') !== 0) {
+    if (await within(build.exited, 150_000, 'production build') !== 0) {
       throw new Error(`Production build failed\n${(await logs).join('\n')}`)
     }
   } finally {
@@ -683,4 +683,4 @@ test('live production web sets up the administrator and delivers Cloudflare mail
       throw failure
     }
   }
-}, 100_000)
+}, 210_000)

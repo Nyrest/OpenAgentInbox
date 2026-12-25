@@ -137,4 +137,8 @@ Set `BETTER_AUTH_URL` before configuring clients. Use scoped API keys for `/api/
 
 Open `/api/docs` for interactive REST documentation or `/api/openapi.json` for the specification.
 
+Use `GET /api/v1/search` or `messages_search` for ranked messages. Use `GET /api/v1/threads/search` or `threads_search` for one result per conversation. Each thread result contains the thread summary and the best hit’s `messageId`, `snippet` and `score`. Both searches accept `enhanced_search` and require `messages:read`. Reuse a cursor only with the same search operation and filters.
+
+Attachment text can match a query. Reading extracted text in message details or search snippets also requires `attachments:read`. Without that scope, `extractedText` is null and snippets use only the sender, subject and message body.
+
 See [MCP Events](mcp-events.md) for ChatGPT and dots callback setup, polling, POST streams and cursor recovery.

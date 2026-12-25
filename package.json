@@ -14,7 +14,7 @@
     "dev:worker": "bun --watch apps/web/src/main.ts worker",
     "build": "bun run --filter @openagentinbox/web build",
     "typecheck": "bun run --filter '@openagentinbox/*' typecheck",
-    "test": "bun test",
+    "test": "bun test --parallel=4",
     "db:generate": "bun run --filter @openagentinbox/db db:generate",
     "db:migrate": "bun run --filter @openagentinbox/db db:migrate",
     "i18n:check": "bun scripts/check-i18n.ts",

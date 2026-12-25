@@ -4,6 +4,7 @@ import { createProviderWebhook, WebhookVerificationError, type InboundMessage, t
 import { AppError, NotFoundError, PayloadTooLargeError, ValidationError } from "@openagentinbox/shared";
 import { INBOUND_STAGING_PREFIX, type AttachmentStorage } from "@openagentinbox/storage";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { InboundRouteChangedError } from "./inbound-mail";
 import { domainOf, inboundTargets } from "./inbound-routing";
 import type { MessageService } from "./message-service";
 import type { ProviderService } from "./provider-service";
@@ -69,16 +70,20 @@ export class ProviderIngressService {
         try {
           await this.messages.ingest({
             organizationId, inboxId, route, providerConnectionId: providerId, providerMessageKey: message.key,
-            legacyProviderMessageKey: message.legacyKey,
+            legacyProviderMessageKey: message.legacyKey, previousDelivery: message.previousDelivery,
             envelopeSender: message.sender, originalRaw: message.originalRaw, raw,
           });
         } catch (error) {
           if (!raw.locked) await raw.cancel().catch(() => {});
-          if (!(error instanceof NotFoundError)) throw error;
+          if (!(error instanceof InboundRouteChangedError)) throw error;
           // The route changed between target lookup and the ingestion transaction.
           console.warn(JSON.stringify({ event: "inbound_unroutable", organizationId, providerId, count: 1 }));
         }
       }
+    } catch (error) {
+      // A missing staged or newly uploaded object must trigger redelivery.
+      if (error instanceof NotFoundError) throw new AppError("internal_error", "Inbound mail temporarily unavailable", 503);
+      throw error;
     } finally {
       await this.storage.delete(stageKey).catch(() => {
         console.error(JSON.stringify({ event: "inbound_stage_cleanup_failed" }));

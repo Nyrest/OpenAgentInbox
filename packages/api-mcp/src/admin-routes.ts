@@ -77,7 +77,7 @@ export const adminRoutes = [
   }),
   defineRoute({
     ...empty, ...memo, method: "delete", path: "/inboxes/{inboxId}", operationId: "deleteInbox",
-    summary: "Delete an inbox", tag: "Inboxes", guard: inboxGuard,
+    summary: "Delete an inbox", tag: "Inboxes", guard: { kind: "deleteInbox", scope: "inboxes:manage" },
     handle: ({ services, actor, params }) => services.inboxes.remove(actor, params.inboxId),
   }),
   defineRoute({

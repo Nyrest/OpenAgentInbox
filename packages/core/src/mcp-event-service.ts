@@ -125,12 +125,15 @@ export class McpEventService {
   async unsubscribe(actor: ActorContext, input: z.infer<typeof mcpEventUnsubscribe>, tokenHash?: string) {
     checkName(input.name);
     const owner = await eventOwner(this.db, actor, tokenHash);
-    const organizationId = input.arguments.organizationId ?? actor.organizationId
-      ?? await eventOrganization(this.db, actor, input.arguments);
-    const id = subscriptionId(owner, organizationId, input);
-    await this.db.update(subscriptions).set({ revokedAt: new Date() }).where(and(
-      eq(subscriptions.id, id), eq(subscriptions.organizationId, organizationId),
-      eq(subscriptions.principal, owner.principal), isNull(subscriptions.revokedAt)));
+    // Workspace visibility may have changed since activation. Match the original
+    // selector across all persisted subscriptions belonging to this principal.
+    await this.db.transaction(async (tx) => {
+      await lockOwner(tx, owner.principal);
+      await tx.update(subscriptions).set({ revokedAt: new Date() }).where(and(
+        eq(subscriptions.principal, owner.principal), eq(subscriptions.name, input.name),
+        eq(subscriptions.targetUrl, input.delivery.url), isNull(subscriptions.revokedAt),
+        sql`${subscriptions.filters}->'arguments' = ${JSON.stringify(input.arguments)}::jsonb`));
+    });
     return {};
   }
 

@@ -86,7 +86,7 @@ export async function runWorker({
       [1, { [MAIL_DECIDE_JOB]: (job, signal) => messages.processDecision(job, signal) }],
       [1, { [MAIL_AUTOMATION_JOB]: (job) => messages.processAutomation(job) }],
       [1, {
-        [CLOUDFLARE_WORKER_JOB]: (job, signal) => providers.reconcileCloudflareWorker(job, signal),
+        [CLOUDFLARE_WORKER_JOB]: (job, signal) => providers.reconcileCloudflareWorker(job, signal, tx => config.publicOrigin(appUrl, tx)),
         [DOMAINS_RECHECK_JOB]: async () => {
           await domainSetup.recheckPending();
           return { repeatAt: new Date(Date.now() + 10 * 60_000) };

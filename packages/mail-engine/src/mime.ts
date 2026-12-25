@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { MailParser, type AddressObject, type AttachmentStream, type MessageText } from "mailparser";
 import MailComposer from "nodemailer/lib/mail-composer/index.js";
 
 export const MAX_RAW_MESSAGE_BYTES = 64 * 1024 * 1024;
+export const MAX_OUTBOUND_RECIPIENTS = 50;
 export type MimeSource = Uint8Array | Readable | ReadableStream<Uint8Array>;
 export type MailAddress = { address: string; name?: string };
 export type MimeAttachment = {
@@ -58,6 +60,45 @@ export function nodeReadable(source: MimeSource): Readable {
 }
 
 export class MimeSizeLimitError extends RangeError {}
+
+/** Retain only the header block. Hash the original body bytes, including MIME parts. */
+export async function mimeContentIdentity(source: MimeSource) {
+  const chunks: Buffer[] = [];
+  const hash = createHash("sha256");
+  let inBody = false;
+  let afterLF = false;
+  for await (const chunk of nodeReadable(source)) {
+    if (inBody) {
+      hash.update(chunk);
+      continue;
+    }
+    // The empty line can straddle storage chunks, with CRLF or LF line endings.
+    let end = 0;
+    while (end < chunk.length) {
+      const byte = chunk[end++];
+      if (byte === 10 && afterLF) {
+        inBody = true;
+        break;
+      }
+      if (byte !== 13) afterLF = byte === 10;
+    }
+    chunks.push(chunk.subarray(0, end));
+    if (inBody) hash.update(chunk.subarray(end));
+  }
+  if (!inBody) {
+    // Without a header boundary only byte-identical replays are recognizable.
+    for (const chunk of chunks) hash.update(chunk);
+    return { messageId: null, fingerprint: `raw:${hash.digest("hex")}` };
+  }
+  const { messageId, headers } = await parseMime(chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks));
+  const stable = ["from", "subject", "date", "content-type", "content-transfer-encoding"].map(name =>
+    headers.filter(header => header.name.toLowerCase() === name).map(header => header.value));
+  return { messageId, fingerprint: hash.update("\0").update(JSON.stringify([messageId, ...stable])).digest("hex") };
+}
+
+export function envelopeFingerprint(recipient: string, sender: string | undefined, fingerprint: string) {
+  return createHash("sha256").update(JSON.stringify([recipient.trim().toLowerCase(), sender ?? "", fingerprint])).digest("hex");
+}
 
 export function limitMimeSource(source: MimeSource, maxBytes = MAX_RAW_MESSAGE_BYTES): Readable {
   let bytes = 0;

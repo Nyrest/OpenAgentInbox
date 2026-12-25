@@ -2,11 +2,12 @@ import {
   attachments, automationRuns, automations, backgroundJobs, domains, failBackgroundJob, inboxAccessRules, inboxAliases, inboxes, inboundDedup,
   messageRecipients, messages, organization, outboxEvents, providerConnections, threads,
 } from "@openagentinbox/db";
-import { limitMimeSource, normalizeSubject, parseMime, sanitizeEmailHtml, type MimeSource, type ParsedMessage } from "@openagentinbox/mail-engine";
+import { envelopeFingerprint, limitMimeSource, mimeContentIdentity, normalizeSubject, parseMime, sanitizeEmailHtml, type MimeSource, type ParsedMessage } from "@openagentinbox/mail-engine";
+import type { InboundMessage } from "@openagentinbox/providers";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@openagentinbox/shared";
 import { and, desc, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { ATTACHMENT_EXTRACT_JOB, STORAGE_DELETE_JOB } from "./attachment-service";
+import { ATTACHMENT_EXTRACT_JOB, stageUploads, STORAGE_DELETE_JOB } from "./attachment-service";
 import { domainOf, inboundTargets, subaddressOf } from "./inbound-routing";
 import { isInboxAddressAllowed } from "./inbox-service";
 import { mailAddressSchema } from "./mail-input";
@@ -20,6 +21,8 @@ import { applyAutomation, automationPlan, enabledAutomations, parseStoredAutomat
 
 export { MAIL_AUTOMATION_JOB, MAIL_DECIDE_JOB };
 
+export class InboundRouteChangedError extends NotFoundError {}
+
 export type InboundMail = {
   organizationId: string;
   inboxId: string;
@@ -27,6 +30,7 @@ export type InboundMail = {
   providerConnectionId: string;
   providerMessageKey: string;
   legacyProviderMessageKey?: string;
+  previousDelivery?: InboundMessage["previousDelivery"];
   raw: MimeSource;
   envelopeSender?: string;
   originalRaw?: boolean;
@@ -53,10 +57,10 @@ async function getInboundInbox(
     eq(providerConnections.id, mail.providerConnectionId), eq(providerConnections.enabled, true), isNull(providerConnections.archivedAt),
   ));
   const [result] = lock ? await query.for("update", { of: [inboxes, inboxDomain, domains] }) : await query;
-  if (!result) throw new NotFoundError();
+  if (!result) throw new InboundRouteChangedError();
   if (mail.route) {
     const [target] = await inboundTargets(db, mail.organizationId, [result.domain], [mail.route.recipient]);
-    if (target?.inboxId !== mail.inboxId) throw new NotFoundError();
+    if (target?.inboxId !== mail.inboxId) throw new InboundRouteChangedError();
   }
   return result.inbox;
 }
@@ -67,8 +71,12 @@ const dayMs = 24 * 60 * 60 * 1_000;
 async function findThread(tx: MailTransaction, inboxId: string, parsed: ParsedMessage, date: Date): Promise<string | undefined> {
   const linkedIds = [...new Set([parsed.inReplyTo, ...parsed.references.slice().reverse()].filter((id): id is string => !!id))];
   if (linkedIds.length) {
+    // Digests bound index keys. Always compare the original identifiers too.
+    const ids = sql`${sql.param(linkedIds, messages.references)}::text[]`;
+    const matches = (column: typeof messages.messageId | typeof messages.deliveredMessageId) =>
+      sql`md5(${column}) = any(message_id_digests(${ids})) and ${column} = any(${ids})`;
     const found = await tx.select({ externalId: messages.messageId, deliveredId: messages.deliveredMessageId, threadId: messages.threadId }).from(messages)
-      .where(and(eq(messages.inboxId, inboxId), or(inArray(messages.messageId, linkedIds), inArray(messages.deliveredMessageId, linkedIds))))
+      .where(and(eq(messages.inboxId, inboxId), or(matches(messages.messageId), matches(messages.deliveredMessageId))))
       .orderBy(desc(messages.createdAt), desc(messages.id));
     for (const id of linkedIds) {
       const parent = found.find(({ externalId, deliveredId }) => externalId === id || deliveredId === id);
@@ -77,7 +85,10 @@ async function findThread(tx: MailTransaction, inboxId: string, parsed: ParsedMe
   }
   if (parsed.messageId) {
     const [child] = await tx.select({ threadId: messages.threadId }).from(messages).where(and(eq(messages.inboxId, inboxId),
-      or(eq(messages.inReplyTo, parsed.messageId), sql`${parsed.messageId} = any(${messages.references})`)))
+      or(
+        sql`md5(${messages.inReplyTo}) = md5(${parsed.messageId}) and ${messages.inReplyTo} = ${parsed.messageId}`,
+        sql`message_id_digests(${messages.references}) @> array[md5(${parsed.messageId})] and ${messages.references} @> array[${parsed.messageId}]::text[]`,
+      )))
       .orderBy(messages.createdAt, messages.id).limit(1);
     if (child) return child.threadId;
   }
@@ -128,6 +139,7 @@ async function deferInbound(context: MailContext, mail: InboundMail, scopedKey: 
   const { raw, decisions: _, ...input } = mail;
   const { organizationId, inboxId } = input;
   const stageKey = storagePath(organizationId, inboxId, `automation-staging/${crypto.randomUUID()}.eml`);
+  const staged = await stageUploads(context.db, organizationId, [stageKey]);
   await context.storage.upload(stageKey, limitMimeSource(raw), { contentType: "message/rfc822" });
   const { idempotencyKey, scope: ownerScope } = decisionOwner(mail, scopedKey);
   try {
@@ -152,13 +164,12 @@ async function deferInbound(context: MailContext, mail: InboundMail, scopedKey: 
       const [created] = await tx.insert(backgroundJobs).values({
         organizationId, jobType: MAIL_DECIDE_JOB, idempotencyKey, payload: { input, stageKey },
       }).onConflictDoNothing().returning({ id: backgroundJobs.id });
+      if (created) await staged.commit(tx);
       return !!created;
     });
     if (queued) return { status: "deferred" as const, messageId: null };
   } catch (error) {
-    // An interrupted insert may have committed. Never delete a winning job's input.
-    const [owner] = await context.db.select({ payload: backgroundJobs.payload }).from(backgroundJobs).where(ownerScope);
-    if (owner?.payload.stageKey !== stageKey) await cleanupStage(context, organizationId, stageKey);
+    await staged.discard(context.storage);
     throw error;
   }
   await cleanupStage(context, organizationId, stageKey);
@@ -173,9 +184,23 @@ export async function processDecisionJob(context: MailContext, job: MailJob, opt
     typeof stageKey !== "string" || !stageKey.startsWith(storagePath(job.organizationId, input.inboxId, "automation-staging/"))) {
     throw new ValidationError("Invalid decision job");
   }
-  // The lazy reader keeps duplicate retries independent of an already deleted stage.
   try {
-    await ingestInbound(context, { ...input, raw: readStoredObject(context.storage, stageKey) }, { job, options, signal });
+    let delivery = input;
+    if (!input.previousDelivery && input.route && input.providerMessageKey.startsWith("cloudflare:")) {
+      if (!job.lockToken) return;
+      const { fingerprint } = await mimeContentIdentity(await context.storage.download(stageKey));
+      delivery = {
+        ...input, previousDelivery: { key: input.providerMessageKey, fingerprint },
+        providerMessageKey: "cloudflare:" + envelopeFingerprint(input.route.recipient, input.envelopeSender, fingerprint),
+      };
+      // A retry after stage cleanup must still have the new identity if the worker lost its lease.
+      const [updated] = await context.db.update(backgroundJobs).set({ payload: { stageKey, input: delivery } }).where(and(
+        eq(backgroundJobs.id, job.id), eq(backgroundJobs.organizationId, job.organizationId), eq(backgroundJobs.lockToken, job.lockToken),
+      )).returning({ id: backgroundJobs.id });
+      if (!updated) return;
+    }
+    // The lazy reader keeps duplicate retries independent of an already deleted stage.
+    await ingestInbound(context, { ...delivery, raw: readStoredObject(context.storage, stageKey) }, { job, options, signal });
   } catch (error) {
     if (error instanceof NotFoundError && job.attempts >= job.maxAttempts) {
       console.warn(JSON.stringify({ event: "inbound_decision_unroutable_or_missing", jobId: job.id, organizationId: job.organizationId }));
@@ -183,6 +208,27 @@ export async function processDecisionJob(context: MailContext, job: MailJob, opt
     throw error;
   }
   await cleanupStage(context, job.organizationId, stageKey);
+}
+
+// The prior key established only the recipient and Message-ID. Verify immutable
+// content outside the transaction, then promote that exact row under the inbox lock.
+async function verifiedPreviousDelivery({ db, storage }: MailContext, mail: InboundMail, prefix: string) {
+  if (!mail.previousDelivery) return;
+  const scope = and(eq(inboundDedup.inboxId, mail.inboxId),
+    eq(inboundDedup.providerMessageKey, prefix + mail.previousDelivery.key));
+  const [previous] = await db.select({
+    id: inboundDedup.id, messageId: messages.id, key: messages.rawStorageKey, size: messages.rawSize,
+  }).from(inboundDedup).innerJoin(messages, and(
+    eq(messages.organizationId, mail.organizationId), eq(messages.inboxId, inboundDedup.inboxId),
+    eq(messages.id, inboundDedup.messageId), eq(messages.rawIsOriginal, true),
+    mail.envelopeSender ? eq(messages.envelopeSender, mail.envelopeSender) : isNull(messages.envelopeSender),
+  )).where(scope);
+  if (!previous) return;
+  const stored = await storage.headObject(previous.key);
+  if (!stored || (previous.size !== null && previous.size !== stored.sizeBytes)) return;
+  const identity = await mimeContentIdentity(await storage.download(previous.key));
+  if (identity.fingerprint !== mail.previousDelivery.fingerprint) return;
+  return and(scope, eq(inboundDedup.id, previous.id), eq(inboundDedup.messageId, previous.messageId));
 }
 
 export async function ingestInbound(context: MailContext, mail: InboundMail, work?: DecisionWork) {
@@ -194,15 +240,6 @@ export async function ingestInbound(context: MailContext, mail: InboundMail, wor
   const recipient = mail.route?.recipient;
   const subaddress = recipient ? subaddressOf(recipient) : null;
   const base = subaddress ? recipient?.replace(/\+[^@]+@/, "@") : recipient;
-  // Legacy rows retain the inbox and tag, but no envelope address for aliases or catch-all routes.
-  const legacyScope = (reader: Pick<MailTransaction, "select">, email: string) =>
-    mail.legacyProviderMessageKey && base?.toLowerCase() === email.toLowerCase() ? and(
-      eq(inboundDedup.inboxId, inbox.id), eq(inboundDedup.providerMessageKey, prefix + mail.legacyProviderMessageKey),
-      exists(reader.select({ id: messages.id }).from(messages).where(and(
-        eq(messages.inboxId, inbox.id), eq(messages.id, inboundDedup.messageId),
-        subaddress === null ? isNull(messages.subaddress) : eq(messages.subaddress, subaddress),
-      ))),
-    ) : undefined;
   const dedupScope = and(eq(inboundDedup.inboxId, inbox.id), eq(inboundDedup.providerMessageKey, scopedKey));
   const [existing] = await db.select({ messageId: inboundDedup.messageId }).from(inboundDedup).where(dedupScope);
   if (existing) {
@@ -214,9 +251,20 @@ export async function ingestInbound(context: MailContext, mail: InboundMail, wor
   if (!work && mail.decisions === undefined && (await enabledAutomations(db, inbox)).some(rule => decisionConditions(rule.trigger).length)) {
     return deferInbound(context, mail, scopedKey);
   }
+  const verified = await verifiedPreviousDelivery(context, mail, prefix);
+  // Older byte-digest rows retain the inbox and tag, but no envelope address for aliases or catch-all routes.
+  const legacyScope = (reader: Pick<MailTransaction, "select">, email: string) =>
+    verified ?? (mail.legacyProviderMessageKey && base?.toLowerCase() === email.toLowerCase() ? and(
+      eq(inboundDedup.inboxId, inbox.id), eq(inboundDedup.providerMessageKey, prefix + mail.legacyProviderMessageKey),
+      exists(reader.select({ id: messages.id }).from(messages).where(and(
+        eq(messages.inboxId, inbox.id), eq(messages.id, inboundDedup.messageId),
+        subaddress === null ? isNull(messages.subaddress) : eq(messages.subaddress, subaddress),
+      ))),
+    ) : undefined);
   const id = crypto.randomUUID();
   const rawStorageKey = storagePath(inbox.organizationId, inbox.id, `raw/${id}.eml`);
   const staged = [rawStorageKey];
+  const cleanup = await stageUploads(db, inbox.organizationId, staged);
   const parts: Array<typeof attachments.$inferInsert> = [];
   const inline = new Map<string, string>();
   try {
@@ -224,7 +272,7 @@ export async function ingestInbound(context: MailContext, mail: InboundMail, wor
     const parsed = await parseMime(await storage.download(rawStorageKey), async (part) => {
       const partId = crypto.randomUUID();
       const storageKey = storagePath(inbox.organizationId, inbox.id, `attachment/${partId}`);
-      staged.push(storageKey);
+      await cleanup.add(storageKey);
       const metadata = await storage.upload(storageKey, part.content, { contentType: part.contentType });
       parts.push({
         id: partId, messageId: id, storageKey, filename: part.filename, mimeType: part.contentType,
@@ -261,7 +309,7 @@ export async function ingestInbound(context: MailContext, mail: InboundMail, wor
     const result = await db.transaction(async (tx) => {
       const [workspace] = await tx.select({ id: organization.id }).from(organization)
         .where(eq(organization.id, mail.organizationId)).for("share");
-      if (!workspace) throw new NotFoundError();
+      if (!workspace) throw new InboundRouteChangedError();
       const current = await getInboundInbox(tx, mail, true);
       const [duplicate] = await tx.select({ messageId: inboundDedup.messageId }).from(inboundDedup).where(dedupScope);
       if (duplicate) return { status: "duplicate" as const, messageId: duplicate.messageId };
@@ -280,6 +328,7 @@ export async function ingestInbound(context: MailContext, mail: InboundMail, wor
       }
       const enabled = await enabledAutomations(tx, current);
       const plan = enabled.length ? automationPlan(enabled, factsFor(current), decisions) : [];
+      await cleanup.commit(tx);
       if (plan[0] && !plan[0].unavailable && plan[0].actions[0]?.type === "drop") {
         await tx.insert(inboundDedup).values({ inboxId: current.id, providerMessageKey: scopedKey });
         // Platform jobs survive organization deletion and retry if the immediate cleanup fails.
@@ -322,7 +371,7 @@ export async function ingestInbound(context: MailContext, mail: InboundMail, wor
     if (result.status !== "received") await discardUnreferenced(context, staged);
     return result;
   } catch (error) {
-    await discardUnreferenced(context, staged);
+    await cleanup.discard(storage);
     throw error;
   }
 }

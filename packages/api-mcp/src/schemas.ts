@@ -23,7 +23,7 @@ export const attachment = attachmentSchema.extend({
   messageId: id.nullable(), draftId: id.nullable(),
   contentDisposition: z.string().nullable(),
   extractionStatus: z.enum(["pending", "completed", "unsupported", "failed"]),
-  extractedText: bodyText,
+  extractedText: bodyText.describe("Extracted attachment text. Null without attachments:read."),
 });
 const address = z.object({ address: z.string(), name: z.string().optional() });
 const recipient = z.object({
@@ -46,7 +46,7 @@ export const draft = z.object({
 });
 export const schedule = z.object({
   id, inboxId: id, draftId: id.nullable(), messageId: id.nullable(),
-  scheduledAt: date, status: z.enum(["scheduled", "queued", "sent", "cancelled", "failed"]),
+  scheduledAt: date, status: z.enum(["scheduled", "queued", "sent", "cancelled", "failed", "unknown"]),
   createdAt: date, updatedAt: date,
 });
 export const sendReceipt = z.object({

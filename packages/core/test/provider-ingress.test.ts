@@ -20,10 +20,9 @@ const ingress = new ProviderIngressService(db, storage, providers, messageServic
 const actor: ActorContext = { credential: "session", userId: "owner", scopes: [] };
 const secret = "ingress-webhook-connection-secret";
 
-function signedRequest(providerId: string, recipient: string, raw: string, sentBody = raw) {
+function signedRequest(providerId: string, recipient: string, raw: string, sentBody = raw, sender = "external@partner.example") {
   const pathname = `/webhooks/providers/${providerId}`;
   const stamp = String(Math.floor(Date.now() / 1000));
-  const sender = "external@partner.example";
   const digest = createHash("sha256").update(raw).digest("hex");
   const signature = createHmac("sha256", secret).update([stamp, sender, recipient, pathname, digest].join("\n")).digest("hex");
   return new Request("https://inbox.example.com" + pathname, {
@@ -142,10 +141,85 @@ async function legacyWorker(name: string) {
     organizationId: "a", inboxId, route: { domainId, recipient }, providerConnectionId: provider.id,
     providerMessageKey: "cloudflare:" + createHash("sha256").update(raw).digest("hex"), raw: Buffer.from(raw),
   });
-  const deliver = (raw: string, to = recipient) => ingress.receive(provider.id, signedRequest(provider.id, to, raw));
+  const deliver = (raw: string, to = recipient, sender?: string) => ingress.receive(provider.id, signedRequest(provider.id, to, raw, raw, sender));
   const list = async () => (await messageService.listMessages(actor, { inboxId })).items;
-  return { seed, deliver, list };
+  return { seed, deliver, list, provider, inboxId, recipient, domainId };
 }
+
+test("Cloudflare ignores trace changes but distinguishes reused IDs by stable MIME headers, body and envelope sender", async () => {
+  const { deliver, list } = await legacyWorker("reuse");
+  const raw = "Message-ID: <same@example.org>\r\nFrom: a@example.org\r\nSubject: First\r\nDate: Fri, 25 Dec 2026 04:00:00 +0000\r\n\r\nBody";
+  await deliver(raw);
+  await deliver("Received: by relay\r\nARC-Seal: changed\r\nAuthentication-Results: mx\r\nDKIM-Signature: changed\r\nX-Trace: 123\r\n" + raw);
+  expect(await list()).toHaveLength(1);
+  for (const changed of [raw + "2", raw.replace("First", "Second"), raw.replace("a@", "b@"), raw.replace("04:", "05:")]) {
+    await deliver(changed);
+    await deliver(changed);
+  }
+  await deliver(raw, undefined, "other@partner.example");
+  expect(await list()).toHaveLength(6);
+});
+
+test("Cloudflare only upgrades recipient and ID keys after verifying the stored original", async () => {
+  const { deliver, list, recipient, provider, inboxId, domainId } = await legacyWorker("upgrade");
+  const raw = "Message-ID: <reuse@example.org>\r\nFrom: a@example.org\r\nSubject: First\r\n\r\nBody";
+  const key = createHash("sha256").update(JSON.stringify([recipient, "<reuse@example.org>"])).digest("hex");
+  const original = await messageService.ingest({
+    organizationId: "a", inboxId, route: { domainId, recipient }, providerConnectionId: provider.id,
+    providerMessageKey: "cloudflare:" + key, raw: Buffer.from(raw), envelopeSender: "external@partner.example",
+  });
+  await deliver(raw + "2");
+  await deliver(raw.replace("First", "Second"));
+  await deliver(raw, recipient, "different@partner.example");
+  expect(await list()).toHaveLength(4);
+  await Promise.all([deliver("Received: by later.example\r\n" + raw), deliver(raw)]);
+  const rows = await list();
+  expect(rows).toHaveLength(4);
+  expect(rows.some(row => row.id === original.messageId)).toBe(true);
+
+  const missing = raw.replace("reuse@", "missing@");
+  const missingKey = createHash("sha256").update(JSON.stringify([recipient, "<missing@example.org>"])).digest("hex");
+  await messageService.ingest({
+    organizationId: "a", inboxId, route: { domainId, recipient }, providerConnectionId: provider.id,
+    providerMessageKey: "cloudflare:" + missingKey, raw: Buffer.from(missing), envelopeSender: "external@partner.example",
+  });
+  const head = spyOn(storage, "headObject").mockResolvedValueOnce(null);
+  try {
+    await deliver(missing);
+  } finally {
+    head.mockRestore();
+  }
+  expect(await list()).toHaveLength(6);
+});
+
+test("webhook retries missing storage objects and acknowledges a concurrent route change", async () => {
+  const { deliver, list, inboxId } = await legacyWorker("storage");
+  const raw = "From: a@example.org\r\nSubject: Retry\r\n\r\nBody";
+  const download = storage.download.bind(storage);
+  const reader = spyOn(storage, "download").mockImplementation(async (key, options) => {
+    if (key.includes("/raw/")) throw new NotFoundError("Object unavailable");
+    return download(key, options);
+  });
+  try {
+    await expect(deliver(raw)).rejects.toMatchObject({ code: "internal_error", status: 503 });
+  } finally {
+    reader.mockRestore();
+  }
+  expect(await list()).toHaveLength(0);
+  await deliver(raw);
+  const ingest = messageService.ingest.bind(messageService);
+  const changed = spyOn(messageService, "ingest").mockImplementationOnce(async input => {
+    await db.update(inboxes).set({ active: false }).where(eq(inboxes.id, inboxId));
+    return ingest(input);
+  });
+  try {
+    await deliver(raw + "2");
+    expect(changed).toHaveBeenCalledTimes(1);
+  } finally {
+    changed.mockRestore();
+  }
+  expect(await db.$count(messages, eq(messages.inboxId, inboxId))).toBe(1);
+});
 
 test("Cloudflare preserves a tagged delivery arriving before an untagged legacy retry", async () => {
   const { seed, deliver, list } = await legacyWorker("reverse");
@@ -429,6 +503,28 @@ test("AI delivery stages signed webhooks, checks policy, deduplicates, retries a
   expect(await claim()).toBeNull();
   expect(calls.filter(input => input.includes("Subject: last-attempt"))).toHaveLength(1);
   expect(await db.$count(messages, eq(messages.subject, "last-attempt"))).toBe(1);
+
+  // A queued pre-upgrade delivery and a signed redelivery can finish in either order.
+  for (const legacyFirst of [false, true]) {
+    const subject = legacyFirst ? "legacy-first" : "current-first";
+    const messageId = `<${subject}@partner.example>`;
+    const source = `Message-ID: ${messageId}\r\n${raw(subject)}`;
+    const digest = createHash("sha256").update(source).digest("hex");
+    const oldKey = createHash("sha256").update(JSON.stringify([address, messageId])).digest("hex");
+    await mail.ingest({
+      organizationId: org, inboxId, route: { domainId: inboxId, recipient: address.toUpperCase() },
+      providerConnectionId: provider.id, providerMessageKey: "cloudflare:" + oldKey,
+      legacyProviderMessageKey: "cloudflare:" + digest, envelopeSender: "external@partner.example", raw: Buffer.from(source),
+    });
+    const legacy = (await claim())!;
+    await webhook.receive(provider.id, signedRequest(provider.id, address, "Received: by relay\r\n" + source));
+    const current = (await claim())!;
+    for (const job of legacyFirst ? [legacy, current] : [current, legacy]) await finish(job);
+    const [upgraded] = await db.select().from(backgroundJobs).where(eq(backgroundJobs.id, legacy.id));
+    await mail.processDecision({ ...legacy, payload: upgraded!.payload });
+    expect(await db.$count(messages, eq(messages.subject, subject))).toBe(1);
+    expect(calls.filter(input => input.includes("Subject: " + subject))).toHaveLength(1);
+  }
 
   // Synchronous dedup supersedes a failed job whether the new policy stores, blocks or drops.
   for (const outcome of ["store", "block", "drop"]) {

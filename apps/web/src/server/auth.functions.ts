@@ -37,13 +37,10 @@ function readAccentCookie(cookieHeader: string | null): ShellAccent | undefined 
   return undefined
 }
 
-function readRemoteImagesCookie(cookieHeader: string | null): boolean {
-  if (!cookieHeader) return false
-  for (const item of cookieHeader.split(';')) {
-    const [name, value] = item.trim().split('=', 2)
-    if (name === REMOTE_IMAGES_COOKIE_NAME) return value === '1'
-  }
-  return false
+export function readRemoteImagesCookie(cookieHeader: string | null, userId?: string): boolean {
+  if (!userId || !cookieHeader) return false
+  const expected = `${REMOTE_IMAGES_COOKIE_NAME}=${encodeURIComponent(userId)}`
+  return cookieHeader.split(';').some(item => item.trim() === expected)
 }
 
 function themeCookie(theme: Theme, secure: boolean): string {
@@ -131,8 +128,9 @@ export const getSessionSnapshot = createServerFn().handler(async () => {
       }),
       theme: themeSchema.safeParse(session?.user.theme).data ?? readThemeCookie(cookieHeader) ?? 'system',
       accent: readAccentCookie(cookieHeader) ?? 'indigo',
-      loadRemoteImages: readRemoteImagesCookie(cookieHeader),
-      timezone: session?.user.timezone ?? 'UTC',
+      userId: session?.user.id,
+      loadRemoteImages: readRemoteImagesCookie(cookieHeader, session?.user.id),
+      timezone: session?.user.timezone ?? null,
     },
   }
 })

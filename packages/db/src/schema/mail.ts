@@ -92,8 +92,10 @@ export const messages = pgTable("messages", {
   index("message_org_date_idx").on(table.organizationId, table.messageAt.desc(), table.id),
   index("message_inbox_date_idx").on(table.inboxId, table.messageAt.desc(), table.id),
   index("message_thread_date_idx").on(table.threadId, table.messageAt, table.id),
-  index("message_header_id_idx").on(table.inboxId, table.messageId),
-  index("message_delivered_header_id_idx").on(table.inboxId, table.deliveredMessageId).where(sql`${table.deliveredMessageId} is not null`),
+  index("message_header_id_idx").on(table.inboxId, sql`md5(${table.messageId})`),
+  index("message_in_reply_to_idx").on(table.inboxId, sql`md5(${table.inReplyTo})`),
+  index("message_references_idx").using("gin", sql`message_id_digests(${table.references})`),
+  index("message_delivered_header_id_idx").on(table.inboxId, sql`md5(${table.deliveredMessageId})`).where(sql`${table.deliveredMessageId} is not null`),
   index("message_search_vector_idx").using("gin", table.searchVector),
 ]);
 

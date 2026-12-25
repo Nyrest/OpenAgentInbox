@@ -13,6 +13,8 @@ import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { domainRestriction, type AuthzService } from "./authz";
 import { enqueueCloudflareWorkers } from "./cloudflare-worker";
+import { readPublicOrigin } from "./config";
+import { publicOriginProblem } from "./provider-setup";
 import { resolveMailProviderSettings } from "./provider-settings";
 import { connectionSecrets, vendorMessage } from "./vendor-message";
 
@@ -43,6 +45,7 @@ const encryptedProviderSettings = z.strictObject({
 
 export type ProviderServiceOptions = {
   encryptionKey?: string;
+  publicOrigin?: () => Promise<string>;
   cloudflareFetch?: ProviderFetch;
   createInbound?: (driver: ProviderDriver, fields: Record<string, string>) => ProviderAdapter;
   createOutbound?: (driver: ProviderDriver, fields: Record<string, string>) => ProviderAdapter;
@@ -221,7 +224,8 @@ export class ProviderService {
     const startedAt = new Date();
     let result: ProviderTestResult;
     if (driver === "cloudflare" && fields.apiToken && fields.accountId && existing) {
-      await enqueueCloudflareWorkers(this.db, { organizationId, id: existing.id });
+      const authorizedOrigin = await (this.options.publicOrigin?.() ?? readPublicOrigin(this.db));
+      await enqueueCloudflareWorkers(this.db, { organizationId, id: existing.id, authorizedOrigin });
       const cloudflare = await this.checkCloudflareToken(actor, organizationId, {
         apiToken: fields.apiToken, accountId: fields.accountId,
       }, settings.capabilities);
@@ -282,10 +286,10 @@ export class ProviderService {
 
   /** Trusted job only. Serialize deployment with edits and never put credentials in job payloads. */
   async reconcileCloudflareWorker(job: Pick<typeof backgroundJobs.$inferSelect, "organizationId" | "payload" | "attempts" | "maxAttempts">,
-    signal?: AbortSignal) {
-    const { organizationId, payload: { providerId } } = job;
+    signal?: AbortSignal, publicOrigin?: (tx: Transaction) => Promise<string>) {
+    const { organizationId, payload: { providerId, authorizedOrigin } } = job;
     if (!organizationId || typeof providerId !== "string") throw new Error("Invalid Cloudflare Worker job");
-    return this.db.transaction(async tx => {
+    const reconcile = () => this.db.transaction(async tx => {
       const [row] = await tx.select().from(providerConnections).where(and(this.scope(organizationId, providerId),
         eq(providerConnections.driver, "cloudflare"), eq(providerConnections.enabled, true), isNull(providerConnections.archivedAt)))
         .for("update");
@@ -301,17 +305,30 @@ export class ProviderService {
         signal?.throwIfAborted();
         const client = new CloudflareSetupClient(apiToken, this.options.cloudflareFetch);
         const source = await client.workerSource(accountId, name);
-        const endpoint = managedWorkerEndpoint(source, providerId, config.workerEndpoint);
-        if (!endpoint) {
+        const pending = config.pendingWorkerEndpoint;
+        const recovered = pending && source === generateCloudflareEmailWorker({ endpoint: pending });
+        const previous = recovered ? pending : managedWorkerEndpoint(source, providerId, config.workerEndpoint);
+        if (!previous) {
           issue = "worker_customized";
         } else {
+          const origin = authorizedOrigin && publicOrigin ? await publicOrigin(tx) : undefined;
+          const endpoint = origin && origin === authorizedOrigin && !publicOriginProblem(origin)
+            ? providerWebhookUrl(origin, providerId) : previous;
           const expected = generateCloudflareEmailWorker({ endpoint });
-          const current = config.workerVersion === WORKER_VERSION && config.workerEndpoint === endpoint
-            && source === expected && webhookSecret;
-          if (current && !config.workerIssue) return;
+          const current = source === expected && webhookSecret &&
+            (recovered || (config.workerVersion === WORKER_VERSION && config.workerEndpoint === endpoint));
+          if (current && !config.workerIssue && !pending) return;
           const secret = webhookSecret ?? randomBytes(32).toString("hex");
           if (!current) {
             issue = "worker_upload_failed";
+            // Commit intent before PUT. A lost response or commit can leave the new source live.
+            if (pending !== endpoint) {
+              await tx.update(providerConnections).set({
+                encryptedConfig: { ...config, ...(recovered && { workerEndpoint: previous, workerVersion: WORKER_VERSION }),
+                  pendingWorkerEndpoint: endpoint },
+              }).where(this.scope(organizationId, providerId));
+              return "prepared" as const;
+            }
             signal?.throwIfAborted();
             await client.uploadWorker(accountId, name, expected, secret);
           }
@@ -335,6 +352,10 @@ export class ProviderService {
       }).where(this.scope(organizationId, providerId));
       if (issue !== "worker_customized") return { retryCode: issue, retryAt: new Date() };
     });
+    // Re-lock and recheck the remote source and authorized origin after committing intent.
+    let result = await reconcile();
+    while (result === "prepared") result = await reconcile();
+    return result;
   }
 
   /** Server-side only: stored settings, including secrets, for guided setup repairs. */

@@ -10,6 +10,6 @@ export const getSystemSettings = createServerFn().handler(async () => {
 export const updateSystemSettings = createServerFn({ method: 'POST' })
   .validator(systemSettingsSchema)
   .handler(async ({ data }) => {
-    const { actor, config } = await requireWebSession()
-    return config.updateSystemSettings(actor, data)
+    const { actor, auth, config } = await requireWebSession()
+    return config.updateSystemSettings(actor, data, String(auth.options.baseURL))
   })

@@ -3,13 +3,13 @@ import {
   attachments, automations, backgroundJobs, deliveryEvents, domains, drafts, inboxAccessRules, inboxes, messageRecipients, messages, outboundAttempts, outboundSendReceipts,
   organization, outboxEvents, providerConnections, scheduledMessages, threads,
 } from "@openagentinbox/db";
-import { composeMime, limitMimeSource, normalizeMessageId, normalizeSubject, sanitizeEmailHtml, type MailAddress } from "@openagentinbox/mail-engine";
+import { composeMime, limitMimeSource, MAX_OUTBOUND_RECIPIENTS, normalizeMessageId, normalizeSubject, sanitizeEmailHtml, type MailAddress } from "@openagentinbox/mail-engine";
 import { ProviderError, type DeliveryEvent, type OutboundProvider, type OutboundSubmission } from "@openagentinbox/providers";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError, type ActorContext, type DeliveryStatus } from "@openagentinbox/shared";
-import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
-import { ATTACHMENT_EXTRACT_JOB } from "./attachment-service";
+import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { ATTACHMENT_EXTRACT_JOB, stageUploads } from "./attachment-service";
 import { isInboxAddressAllowed } from "./inbox-service";
-import { discardUnreferenced, inlineAttachmentPath, readStoredObject, storagePath, type MailContext, type MailTransaction, type StoredAttachment } from "./mail-storage";
+import { inlineAttachmentPath, readStoredObject, storagePath, type MailContext, type MailTransaction, type StoredAttachment } from "./mail-storage";
 
 export const MAIL_SEND_JOB = "mail.send";
 export class AutomationBudgetError extends ConflictError {}
@@ -100,7 +100,9 @@ function recipientRows(mail: OutgoingMail): Recipient[] {
       rows.push({ kind, email: address.address, name: address.name, position: rows.length });
     }
   }
-  if (!rows.length || rows.length > 100) throw new ValidationError("An outbound message requires one to 100 recipients");
+  if (!rows.length || rows.length > MAX_OUTBOUND_RECIPIENTS) {
+    throw new ValidationError(`An outbound message requires one to ${MAX_OUTBOUND_RECIPIENTS} recipients`);
+  }
   return rows;
 }
 
@@ -160,8 +162,16 @@ export async function queueOutbound(
   const id = crypto.randomUUID();
   const externalId = `<${id}@${inbox.email.split("@").at(-1)}>`;
   const rawStorageKey = storagePath(inbox.organizationId, inbox.id, `raw/${id}.eml`);
-  const staged = [rawStorageKey];
-  const insertedAttachments: Array<typeof attachments.$inferInsert> = [];
+  const insertedAttachments = sources.map(source => {
+    const attachmentId = crypto.randomUUID();
+    return {
+      id: attachmentId, messageId: id, storageKey: storagePath(organizationId, inbox.id, `attachment/${attachmentId}`),
+      filename: source.filename, mimeType: source.mimeType, size: source.size,
+      contentId: source.contentId, contentDisposition: source.contentDisposition,
+      extractedText: source.extractedText, extractionStatus: source.extractionStatus,
+    };
+  });
+  const staged = await stageUploads(db, organizationId, [rawStorageKey, ...insertedAttachments.map(part => part.storageKey)]);
   const inline = new Map<string, string>();
   const composeAttachments: NonNullable<Parameters<typeof composeMime>[0]["attachments"]> = [];
   const subject = mail.subject ?? "";
@@ -170,16 +180,9 @@ export async function queueOutbound(
   const isAutomation = mail.mode === "auto-reply" || mail.mode === "auto-forward";
   const headers = isAutomation ? { "Auto-Submitted": mail.mode === "auto-reply" ? "auto-replied" : "auto-generated" } : undefined;
   try {
-    for (const source of sources) {
-      const attachmentId = crypto.randomUUID();
-      const storageKey = storagePath(inbox.organizationId, inbox.id, `attachment/${attachmentId}`);
-      staged.push(storageKey);
+    for (const [index, source] of sources.entries()) {
+      const { id: attachmentId, storageKey } = insertedAttachments[index]!;
       await storage.upload(storageKey, await storage.download(source.storageKey), { contentType: source.mimeType });
-      insertedAttachments.push({
-        id: attachmentId, messageId: id, storageKey, filename: source.filename, mimeType: source.mimeType, size: source.size,
-        contentId: source.contentId, contentDisposition: source.contentDisposition,
-        extractedText: source.extractedText, extractionStatus: source.extractionStatus,
-      });
       const path = inlineAttachmentPath(attachmentId, source.mimeType);
       if (source.contentId && path) inline.set(source.contentId, path);
     }
@@ -233,6 +236,7 @@ export async function queueOutbound(
         if (mail.draft.revision !== undefined && draft.revision !== mail.draft.revision) throw new ConflictError("Draft changed");
       }
 
+      await staged.commit(tx);
       const date = new Date();
       const threadId = await saveThread(tx, inbox, mail.threadId, subject, [inbox.email, ...recipients.map(({ email }) => email)], date);
       await tx.insert(messages).values({
@@ -270,10 +274,10 @@ export async function queueOutbound(
       });
       return { messageId: id, jobId, scheduledId, duplicate: false };
     });
-    if (result.duplicate) await discardUnreferenced(context, staged);
+    if (result.duplicate) await staged.discard(storage);
     return result;
   } catch (error) {
-    await discardUnreferenced(context, staged);
+    await staged.discard(storage);
     if (error instanceof RangeError) throw new ValidationError("Outgoing message exceeds the size limit");
     throw error;
   } finally {
@@ -320,6 +324,7 @@ async function lockProviderMessage(tx: MailTransaction, connectionId: string, pr
 
 type SubmissionOutcome = {
   status: "accepted" | "deferred" | "failed" | "unknown";
+  retryConfigHash?: string;
   providerMessageId?: string;
   messageIdHeader?: string;
   responseCode?: string;
@@ -374,7 +379,7 @@ async function completeSubmission(
   const [updated] = await tx.update(outboundAttempts).set({
     status: outcome.status, providerMessageId: outcome.providerMessageId,
     acceptedAt: outcome.status === "accepted" ? now : null,
-    responseCode: outcome.responseCode, updatedAt: now,
+    responseCode: outcome.responseCode, retryConfigHash: outcome.retryConfigHash, updatedAt: now,
   }).where(and(eq(outboundAttempts.id, attempt.id), inArray(outboundAttempts.status, ["pending", "unknown"]))).returning();
   if (!updated) return;
   if (outcome.events.length) {
@@ -411,8 +416,7 @@ async function completeSubmission(
     status: messageStatus, deliveredMessageId, updatedAt: now,
   }).where(eq(messages.id, message.id));
   if (scheduledId) {
-    const status = messageStatus === "sent" ? "sent" : retry ? "queued" : "failed";
-    await tx.update(scheduledMessages).set({ status, updatedAt: now })
+    await tx.update(scheduledMessages).set({ status: messageStatus, updatedAt: now })
       .where(and(eq(scheduledMessages.id, scheduledId), eq(scheduledMessages.messageId, message.id)));
   }
   if (outcome.status !== "accepted" || !alreadyAccepted) {
@@ -422,23 +426,46 @@ async function completeSubmission(
       metadata: { messageId: message.id, attemptId: attempt.id, status: outcome.status },
     });
   }
+  for (const event of outcome.providerEvents ?? []) {
+    await insertDeliveryEvent(tx, message.organizationId, updated.providerConnectionId, event, updated);
+  }
 }
 
-async function failUnsubmitted(tx: MailTransaction, message: Message, scheduledId: string | null, priorAttempt?: OutboundAttempt) {
+async function submissionHistory(tx: MailTransaction, messageId: string) {
+  const rows = await tx.select({ attempt: outboundAttempts, driver: providerConnections.driver }).from(outboundAttempts)
+    .innerJoin(providerConnections, eq(providerConnections.id, outboundAttempts.providerConnectionId))
+    .where(eq(outboundAttempts.messageId, messageId)).orderBy(outboundAttempts.attemptNumber);
+  // Old workers can record a timeout without a hash even after migration. A later
+  // connection failure does not resolve an earlier ambiguous submission.
+  const ambiguous = rows.filter(({ attempt, driver }) => {
+    if (attempt.status !== "deferred") return false;
+    if (attempt.retryConfigHash) return true;
+    const code = attempt.responseCode;
+    return driver === "resend" && (code === null || ["no_response", "timeout", "connection_reset", "409"].includes(code)
+      || /^[25]\d\d$/.test(code));
+  });
+  return { previous: rows.at(-1)?.attempt, preceding: rows.at(-2)?.attempt, ambiguous };
+}
+
+async function failUnsubmitted(
+  tx: MailTransaction, message: Message, scheduledId: string | null, priorAttempt: OutboundAttempt | undefined, ambiguous: boolean,
+) {
   const updatedAt = new Date();
   const accepted = await previouslyAccepted(tx, message.id);
+  const status = ambiguous ? "unknown" : "failed";
   if (priorAttempt) {
     const deferred = await deferredRecipients(tx, priorAttempt.id);
+    if (status === "unknown") await tx.update(outboundAttempts).set({ status, updatedAt }).where(eq(outboundAttempts.id, priorAttempt.id));
     if (deferred.size) await tx.insert(deliveryEvents).values(Array.from(deferred, (email) => ({
-      ...submissionEvent(priorAttempt, email, "failed", updatedAt), providerEventType: "local.retry-abandoned",
+      ...submissionEvent(priorAttempt, email, status, updatedAt), providerEventType: "local.retry-abandoned",
     }))).onConflictDoNothing();
   }
-  await tx.update(messages).set({ status: accepted ? "sent" : "failed", updatedAt }).where(eq(messages.id, message.id));
-  if (scheduledId) await tx.update(scheduledMessages).set({ status: accepted ? "sent" : "failed", updatedAt })
+  await tx.update(messages).set({ status: accepted ? "sent" : status, updatedAt }).where(eq(messages.id, message.id));
+  if (scheduledId) await tx.update(scheduledMessages).set({ status: accepted ? "sent" : status, updatedAt })
     .where(and(eq(scheduledMessages.id, scheduledId), eq(scheduledMessages.messageId, message.id)));
   await tx.insert(outboxEvents).values({
-    organizationId: message.organizationId, inboxId: message.inboxId, eventType: "submission.failed",
-    metadata: { messageId: message.id, status: "failed" },
+    organizationId: message.organizationId, inboxId: message.inboxId, eventType: `submission.${status}`,
+    metadata: { messageId: message.id, status },
   });
 }
 
@@ -462,8 +489,7 @@ export async function processOutboundJob(
     if (!message || (message.status !== "queued" && message.status !== "sending")) return null;
     const allRecipients = await tx.select().from(messageRecipients).where(eq(messageRecipients.messageId, message.id))
       .orderBy(messageRecipients.position);
-    const [previous, beforePending] = await tx.select().from(outboundAttempts).where(eq(outboundAttempts.messageId, message.id))
-      .orderBy(desc(outboundAttempts.attemptNumber)).limit(2);
+    const { previous, preceding: beforePending, ambiguous } = await submissionHistory(tx, message.id);
     const preceding = previous?.status === "pending" ? beforePending : previous;
     const attempted = previous?.status === "pending" ? previous.recipientAddresses : null;
     const scope = attempted ? new Set(attempted) : preceding ? await deferredRecipients(tx, preceding.id) : null;
@@ -475,24 +501,30 @@ export async function processOutboundJob(
       return null;
     }
     const route = await sendingRoute(tx, message.organizationId, message.inboxId);
+    // Resend keeps idempotency keys for 24 hours. Reserve one hour for clock skew and submission.
+    const retryUntil = ambiguous.length ? ambiguous[0]!.attempt.createdAt.getTime() + 23 * 60 * 60 * 1000 : Infinity;
     try {
-      if (!route || !rows.length) throw new ForbiddenError();
+      if (!route || !rows.length || Date.now() >= retryUntil) throw new ForbiddenError();
+      if (ambiguous.some(({ attempt }) => attempt.providerConnectionId !== route.provider.id ||
+        (attempt.retryConfigHash ? attempt.retryConfigHash !== configHash(route.provider)
+          : route.provider.updatedAt > attempt.createdAt))) throw new ForbiddenError();
       await requireAllowedRecipients(tx, message.inboxId, mode, rows);
     } catch (error) {
       if (!(error instanceof ForbiddenError)) throw error;
-      await failUnsubmitted(tx, message, scheduledId, previous);
+      await failUnsubmitted(tx, message, scheduledId, previous, ambiguous.length > 0);
       return null;
     }
     const [attempt] = await tx.insert(outboundAttempts).values({
       organizationId: message.organizationId, inboxId: message.inboxId, messageId, providerConnectionId: route.provider.id,
       attemptNumber: (previous?.attemptNumber ?? 0) + 1, idempotencyKey: job.idempotencyKey ?? job.id,
+      retryConfigHash: ambiguous.length ? configHash(route.provider) : null,
       recipientAddresses: rows.map(({ email }) => email.toLowerCase()),
     }).returning();
     if (!attempt) throw new Error("Outbound attempt could not be recorded");
     await tx.update(messages).set({ status: "sending", updatedAt: new Date() }).where(eq(messages.id, message.id));
     if (scheduledId) await tx.update(scheduledMessages).set({ status: "queued", updatedAt: new Date() })
       .where(and(eq(scheduledMessages.id, scheduledId), eq(scheduledMessages.messageId, message.id)));
-    return { provider: route.provider, message, attempt, rows };
+    return { provider: route.provider, message, attempt, rows, retryUntil };
   });
   if (!submission) return {};
 
@@ -514,11 +546,15 @@ export async function processOutboundJob(
       files.push({ filename: part.filename ?? "attachment", content, contentType: part.mimeType, cid: part.contentId ?? undefined });
     }
     signal?.throwIfAborted();
-    const [owned] = await db.select({ id: backgroundJobs.id }).from(backgroundJobs).where(and(
-      eq(backgroundJobs.id, job.id), eq(backgroundJobs.lockToken, job.lockToken),
-      eq(backgroundJobs.status, "running"), gt(backgroundJobs.leaseExpiresAt, sql`now()`),
-    ));
+    const [owned] = await db.select({ id: backgroundJobs.id, config: providerConnections.encryptedConfig }).from(backgroundJobs)
+      .innerJoin(providerConnections, and(eq(providerConnections.id, provider.id),
+        eq(providerConnections.organizationId, backgroundJobs.organizationId))).where(and(
+        eq(backgroundJobs.id, job.id), eq(backgroundJobs.lockToken, job.lockToken),
+        eq(backgroundJobs.status, "running"), gt(backgroundJobs.leaseExpiresAt, sql`now()`),
+      ));
     if (!owned) return {};
+    if (Date.now() >= submission.retryUntil) throw new ProviderError("Idempotency window expired", "unknown");
+    if (owned.config.encrypted !== provider.encryptedConfig.encrypted) throw new ProviderError("Provider configuration changed", "temporary");
     providerCalled = true;
     const headers = Object.fromEntries(message.headersJson.map(({ name, value }) => [name, value]));
     if (message.inReplyTo) headers["In-Reply-To"] = message.inReplyTo;
@@ -535,9 +571,10 @@ export async function processOutboundJob(
   } catch (error) {
     const verdict = error instanceof ProviderError ? error.outcome
       : error instanceof NotFoundError ? "permanent" : providerCalled ? "unknown" : "temporary";
-    const status = verdict === "temporary" ? "deferred" : verdict === "permanent" ? "failed" : "unknown";
+    const status = verdict === "temporary" ? "deferred" : verdict === "permanent" && !attempt.retryConfigHash ? "failed" : "unknown";
     outcome = { status, events: rows.map(({ email }) => ({ email, status })),
-      responseCode: error instanceof ProviderError ? error.responseCode : undefined,
+      retryConfigHash: providerCalled && error instanceof ProviderError && error.requiresIdempotency ? configHash(provider) : undefined,
+      responseCode: !providerCalled && status === "deferred" ? "preflight" : error instanceof ProviderError ? error.responseCode : undefined,
       responseDetail: error instanceof ProviderError ? error.responseDetail : undefined };
   } finally {
     for (const source of opened) source.destroy();
@@ -550,14 +587,18 @@ export async function processOutboundJob(
     )).for("update");
     const retry = !!owned && job.attempts < job.maxAttempts && outcome.events.some(({ status }) => status === "deferred");
     if (!retry) {
-      outcome.events = outcome.events.map((event) => event.status === "deferred" ? { ...event, status: "failed" } : event);
+      const unresolved = outcome.retryConfigHash || attempt.retryConfigHash;
+      outcome.events = outcome.events.map((event) => event.status === "deferred" ? { ...event, status: unresolved ? "unknown" : "failed" } : event);
       if (outcome.status === "deferred") outcome.status = outcome.events.some(({ status }) => status === "unknown") ? "unknown" : "failed";
     }
     await completeSubmission(tx, attempt, message, scheduledId, outcome, retry);
     return retry;
   });
-  if (outcome.providerEvents?.length) await recordDeliveryEvents(context, provider.organizationId, provider.id, outcome.providerEvents);
   return retry ? { retryAt: new Date(Date.now() + 30_000 * 2 ** Math.min(job.attempts - 1, 8)) } : {};
+}
+
+function configHash(provider: ProviderConnection) {
+  return createHash("sha256").update(provider.encryptedConfig.encrypted).digest("hex");
 }
 
 export async function reconcileFailedOutboundJobs(context: MailContext): Promise<void> {
@@ -571,11 +612,10 @@ export async function reconcileFailedOutboundJobs(context: MailContext): Promise
       const [locked] = await tx.select().from(messages).where(and(eq(messages.id, message.id),
         inArray(messages.status, ["sending", "queued"]))).for("update");
       if (!locked) return;
-      const [attempt, preceding] = await tx.select().from(outboundAttempts).where(eq(outboundAttempts.messageId, message.id))
-        .orderBy(desc(outboundAttempts.attemptNumber)).limit(2);
+      const { previous: attempt, preceding, ambiguous } = await submissionHistory(tx, message.id);
       const scheduledId = typeof job.payload.scheduledId === "string" ? job.payload.scheduledId : null;
       if (attempt?.status !== "pending") {
-        await failUnsubmitted(tx, locked, scheduledId, attempt);
+        await failUnsubmitted(tx, locked, scheduledId, attempt, ambiguous.length > 0);
         return;
       }
       const scope = attempt.recipientAddresses ? new Set(attempt.recipientAddresses)
@@ -609,25 +649,32 @@ export async function recordDeliveryEvents(
           isNotNull(outboundAttempts.providerMessageId),
         )).limit(2);
       const attempt = matches.length === 1 ? matches[0] : undefined;
-      const rfcMessageId = event.status === "accepted" && event.rfcMessageId && Buffer.byteLength(event.rfcMessageId) <= 998
-        ? normalizeMessageId(event.rfcMessageId) : null;
-      const addresses = event.recipients.length ? [...new Set(event.recipients.map((email) => email.toLowerCase()))] : [null];
-      const inserted = await tx.insert(deliveryEvents).values(addresses.map((recipientAddress) => ({
-        providerConnectionId: connectionId, outboundAttemptId: attempt?.id, providerMessageId: event.messageId,
-        providerEventId: event.id, providerEventType: event.type, recipientAddress, status: event.status, occurredAt: event.occurredAt,
-        payload: { ...(rfcMessageId ? { rfcMessageId } : {}), ...(event.reason ? { reason: event.reason } : {}) },
-      }))).onConflictDoNothing().returning({ id: deliveryEvents.id });
-      if (inserted.length && attempt && rfcMessageId) {
-        await tx.update(messages).set({ deliveredMessageId: rfcMessageId, updatedAt: new Date() }).where(and(
-          eq(messages.organizationId, organizationId), eq(messages.inboxId, attempt.inboxId), eq(messages.id, attempt.messageId),
-          eq(messages.direction, "outbound"), isNull(messages.deliveredMessageId),
-        ));
-      }
-      if (inserted.length && attempt) await tx.insert(outboxEvents).values({
-        organizationId: connection.organizationId, inboxId: attempt.inboxId,
-        eventType: ["delivered", "bounced", "complained"].includes(event.status) ? `message.${event.status}` : `delivery.${event.status}`,
-        metadata: { messageId: attempt.messageId, deliveryEventIds: inserted.map(({ id }) => id) },
-      });
+      await insertDeliveryEvent(tx, organizationId, connectionId, event, attempt);
     });
   }
+}
+
+async function insertDeliveryEvent(
+  tx: MailTransaction, organizationId: string, connectionId: string, event: DeliveryEvent,
+  attempt?: Pick<OutboundAttempt, "id" | "messageId" | "inboxId">,
+) {
+  const rfcMessageId = event.status === "accepted" && event.rfcMessageId && Buffer.byteLength(event.rfcMessageId) <= 998
+    ? normalizeMessageId(event.rfcMessageId) : null;
+  const addresses = event.recipients.length ? [...new Set(event.recipients.map((email) => email.toLowerCase()))] : [null];
+  const inserted = await tx.insert(deliveryEvents).values(addresses.map((recipientAddress) => ({
+    providerConnectionId: connectionId, outboundAttemptId: attempt?.id, providerMessageId: event.messageId,
+    providerEventId: event.id, providerEventType: event.type, recipientAddress, status: event.status, occurredAt: event.occurredAt,
+    payload: { ...(rfcMessageId ? { rfcMessageId } : {}), ...(event.reason ? { reason: event.reason } : {}) },
+  }))).onConflictDoNothing().returning({ id: deliveryEvents.id });
+  if (inserted.length && attempt && rfcMessageId) {
+    await tx.update(messages).set({ deliveredMessageId: rfcMessageId, updatedAt: new Date() }).where(and(
+      eq(messages.organizationId, organizationId), eq(messages.inboxId, attempt.inboxId), eq(messages.id, attempt.messageId),
+      eq(messages.direction, "outbound"), isNull(messages.deliveredMessageId),
+    ));
+  }
+  if (inserted.length && attempt) await tx.insert(outboxEvents).values({
+    organizationId, inboxId: attempt.inboxId,
+    eventType: ["delivered", "bounced", "complained"].includes(event.status) ? `message.${event.status}` : `delivery.${event.status}`,
+    metadata: { messageId: attempt.messageId, deliveryEventIds: inserted.map(({ id }) => id) },
+  });
 }

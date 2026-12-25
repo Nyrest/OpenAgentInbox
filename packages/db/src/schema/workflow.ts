@@ -53,7 +53,7 @@ export const outboundSendReceipts = pgTable("outbound_send_receipts", {
   unique("send_receipt_idempotency_unique").on(table.organizationId, table.idempotencyKey),
 ]);
 
-export const scheduleStatus = pgEnum("schedule_status", ["scheduled", "queued", "sent", "cancelled", "failed"]);
+export const scheduleStatus = pgEnum("schedule_status", ["scheduled", "queued", "sent", "cancelled", "failed", "unknown"]);
 
 export const scheduledMessages = pgTable("scheduled_messages", {
   id: entityId(),
@@ -92,6 +92,7 @@ export const outboundAttempts = pgTable("outbound_attempts", {
   providerConnectionId: text("provider_connection_id").notNull(),
   attemptNumber: integer("attempt_number").notNull(),
   recipientAddresses: text("recipient_addresses").array(),
+  retryConfigHash: text("retry_config_hash"),
   idempotencyKey: text("idempotency_key").notNull(),
   providerMessageId: text("provider_message_id"),
   status: submissionStatus("status").notNull().default("pending"),

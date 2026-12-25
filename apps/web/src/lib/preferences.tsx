@@ -29,10 +29,20 @@ const PreferencesContext = createContext<PreferencesContextValue | null>(null)
 function writeClientCookie(name: string, value: string) {
   if (typeof document === 'undefined') return
   const secure = typeof window !== 'undefined' && window.location.protocol === 'https:' ? '; Secure' : ''
-  document.cookie = `${name}=${value}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`
+  document.cookie = `${name}=${value}; Path=/; Max-Age=${value ? 31536000 : 0}; SameSite=Lax${secure}`
+}
+
+type TimezoneChoice = { userId?: string; timezone: string }
+
+export function effectiveTimezone(
+  userId: string | undefined, profile: string | null, browser: string, choice: TimezoneChoice | null,
+) {
+  if (!userId) return browser
+  return choice?.userId === userId ? choice.timezone : profile ?? browser
 }
 
 export function PreferencesProvider({
+  userId,
   initialLocale,
   initialTheme,
   initialAccent = 'indigo',
@@ -40,10 +50,11 @@ export function PreferencesProvider({
   initialLoadRemoteImages = false,
   children,
 }: {
+  userId?: string
   initialLocale: Locale
   initialTheme: Theme
   initialAccent?: AccentColor
-  initialTimezone: string
+  initialTimezone: string | null
   initialLoadRemoteImages?: boolean
   children: ReactNode
 }) {
@@ -51,8 +62,18 @@ export function PreferencesProvider({
   const [locale, setLocaleState] = useState<Locale>(initialLocale)
   const [theme, setThemeState] = useState<Theme>(initialTheme)
   const [accent, setAccentState] = useState<AccentColor>(initialAccent)
-  const [timezone, setTimezoneState] = useState<string>(initialTimezone)
-  const [loadRemoteImages, setLoadRemoteImagesState] = useState<boolean>(initialLoadRemoteImages)
+  const [browserTimezone, setBrowserTimezone] = useState('UTC')
+  const [choice, setChoice] = useState<TimezoneChoice | null>(null)
+  if (choice && choice.userId !== userId) setChoice(null)
+  const timezone = effectiveTimezone(userId, initialTimezone, browserTimezone, choice)
+  const [remote, setRemote] = useState({ userId, enabled: initialLoadRemoteImages })
+  // Reset before rendering children so a new account never fetches images with the old consent.
+  if (remote.userId !== userId) setRemote({ userId, enabled: initialLoadRemoteImages })
+  const loadRemoteImages = Boolean(userId && remote.userId === userId && remote.enabled)
+
+  useEffect(() => {
+    setBrowserTimezone(Intl.DateTimeFormat().resolvedOptions().timeZone)
+  }, [])
 
   useEffect(() => {
     document.documentElement.lang = locale
@@ -75,10 +96,7 @@ export function PreferencesProvider({
     if (isAccentColor(savedAccent) && savedAccent !== accent && initialAccent === 'indigo') {
       setAccentState(savedAccent)
     }
-    const savedRemote = window.localStorage.getItem('oai_remote_images')
-    if (savedRemote === '1' && !initialLoadRemoteImages) {
-      setLoadRemoteImagesState(true)
-    }
+    window.localStorage.removeItem('oai_remote_images')
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -124,21 +142,17 @@ export function PreferencesProvider({
   }, [])
 
   const setTimezone = useCallback((next: string, persistToProfile = true) => {
-    setTimezoneState(next)
+    setChoice({ userId, timezone: next })
     if (persistToProfile) {
       void updateUserPreferences({ data: { timezone: next } }).catch(() => {})
     }
-  }, [])
+  }, [userId])
 
   const setLoadRemoteImages = useCallback((next: boolean) => {
-    setLoadRemoteImagesState(next)
-    if (typeof document !== 'undefined') {
-      writeClientCookie('oai_remote_images', next ? '1' : '0')
-    }
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem('oai_remote_images', next ? '1' : '0')
-    }
-  }, [])
+    if (!userId) return
+    setRemote({ userId, enabled: next })
+    writeClientCookie('oai_remote_images', next ? encodeURIComponent(userId) : '')
+  }, [userId])
 
   const value = useMemo(
     () => ({

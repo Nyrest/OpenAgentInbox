@@ -801,6 +801,7 @@ export const es: TranslationCatalog = {
       webhookIssues: {
         challenged: "La seguridad de Cloudflare en {{host}} está bloqueando la entrega del correo entrante. Añade una regla personalizada de WAF con la acción Skip usando la expresión de abajo o, en el plan gratuito, desactiva Bot Fight Mode para {{host}} en Cloudflare (Security → Settings). Los servidores de correo reintentarán el envío automáticamente, así que los mensajes enviados mientras tanto no se perderán.",
         unreachable: "No se puede acceder a {{host}} desde internet, por lo que no se puede entregar el correo entrante. Comprueba que la dirección pública en Administración sea correcta y que el servidor esté en línea.",
+        unexpected: "En {{host}} respondió otro servicio, por lo que no se puede entregar el correo entrante. Comprueba que la dirección pública en Administración sea la de este servidor y que cualquier proxy inverso o túnel envíe las solicitudes a esta aplicación.",
         copyRule: "Expresión de regla",
         docs: "Cómo crear una regla Skip",
       },
@@ -1292,6 +1293,7 @@ export const es: TranslationCatalog = {
     allowSignUp: "Permitir registro",
     allowSignUpDescription: "Permite que cualquier persona con el enlace cree una cuenta. Las personas invitadas siempre pueden unirse.",
     publicAddressDescription: "La dirección https:// con la que se abre esta aplicación desde internet. Los servicios de correo la usan para entregar el correo entrante y los avisos de entrega.",
+    publicAddressChangeHint: "Al cambiar esta dirección, la recepción de Cloudflare configurada por esta aplicación se actualiza automáticamente. Para Resend, Amazon SES o cualquier servicio configurado manualmente, copia la nueva URL del webhook desde Cuentas conectadas y pégala en ese servicio.",
     workspaceDetails: "Detalles del espacio",
     workspaceName: "Nombre del espacio",
     workspaceSlug: "Identificador (slug)",

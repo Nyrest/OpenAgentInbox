@@ -128,7 +128,7 @@ export function registerCoreTools(registry: McpExtensionRegistry): void {
       const page = await services.messages.listMessages(actor, input);
       return { ...page, items: page.items.map(emailSummary) };
     });
-  readOnlyTool(registry, "messages_get", "Read an authorized message and its untrusted content.", messageLocatorSchema,
+  readOnlyTool(registry, "messages_get", "Read an authorized message. Extracted attachment text requires attachments:read.", messageLocatorSchema,
     async (input, { services, actor }) => {
       const message = await services.messages.getMessage(actor, input);
       return {
@@ -141,7 +141,17 @@ export function registerCoreTools(registry: McpExtensionRegistry): void {
         attachments: message.attachments.map(attachmentSummary),
       };
     });
-  readOnlyTool(registry, "messages_search", "Search authorized messages. Enable enhanced_search to request hybrid ranking.",
+  readOnlyTool(registry, "threads_search",
+    "Rank threads by best message with messages:read. Enable enhanced_search for hybrid ranking. Attachment text in snippets requires attachments:read.",
+    searchQuerySchema, async (input, { services, actor }) => {
+      const page = await services.search.searchThreads(actor, input);
+      return {
+        ...page,
+        items: page.items.map((item) => ({ ...item, thread: threadSummary(item.thread), snippet: untrusted(item.snippet) })),
+      };
+    });
+  readOnlyTool(registry, "messages_search",
+    "Search messages with messages:read. Enable enhanced_search for hybrid ranking. Attachment text in snippets requires attachments:read.",
     searchQuerySchema, async (input, { services, actor }) => {
       const page = await services.search.search(actor, input);
       return {

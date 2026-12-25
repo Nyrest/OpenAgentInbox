@@ -723,7 +723,7 @@ describe("DomainSetupService", () => {
       .toEqual({ missing: [], counts: { total: 10, verified: 10 }, ready: true });
     expect((await summary()).setupReady).toBe(true);
     expect(view.native).toContainEqual(expect.objectContaining({ key: "webhookEndpoint", role: "receive", state: "ok" }));
-    for (const [code, issue] of [[403, "challenged"], [522, "unreachable"]] as const) {
+    for (const [code, issue] of [[403, "challenged"], [522, "unreachable"], [404, "unexpected"]] as const) {
       probes.length = 0;
       webhookStatus = code;
       const blocked = await service.check(owner, "dom-a", domain.id);

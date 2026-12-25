@@ -364,6 +364,22 @@ test("workspace managers see only safe MCP details and can stop pending deliveri
   expect(await events.hasActiveMcpSubscription(actor, organizationId)).toBeFalse();
 });
 
+test("OAuth unsubscribe matches the persisted selector after gaining a workspace", async () => {
+  const subscribedId = subscribed.parse(await rpc("events/subscribe", { ...subscribe, arguments: {} }, "Bearer one")).result.id;
+  const otherId = subscribed.parse(await rpc("events/subscribe", subscribe, "Bearer one")).result.id;
+  const organizationId = "additional";
+  await db.insert(organization).values({ id: organizationId, name: "Additional", slug: "additional" });
+  await db.insert(member).values({ id: "additional-member", organizationId, role: "owner", userId: "u" });
+  await db.insert(domains).values({ id: "additional-domain", organizationId, name: "extra.example", status: "verified" });
+  await db.insert(inboxes).values({ id: "extra", organizationId, domainId: "additional-domain", email: "extra@extra.example" });
+  const stop = () => rpc("events/unsubscribe", { ...unsubscribe, arguments: {} }, "Bearer two");
+  expect(await stop()).toMatchObject({ result: {} });
+  expect(await stop()).toMatchObject({ result: {} });
+  const rows = await db.select().from(mcpEventSubscriptions);
+  expect(rows.find(row => row.id === subscribedId)?.revokedAt).toBeInstanceOf(Date);
+  expect(rows.find(row => row.id === otherId)?.revokedAt).toBeNull();
+});
+
 test("OAuth refresh binds the new token to the same user and client, revocation stops delivery", async () => {
   const first = subscribed.parse(await rpc("events/subscribe", subscribe, "Bearer one")).result;
   const next = subscribed.parse(await rpc("events/subscribe", subscribe, "Bearer two")).result;

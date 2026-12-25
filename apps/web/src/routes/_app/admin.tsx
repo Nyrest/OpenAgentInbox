@@ -142,6 +142,9 @@ function GeneralSettings() {
             <p id="public-address-description" className="text-xs text-muted-foreground leading-relaxed">
               {t('settings.publicAddressDescription')}
             </p>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              {t('settings.publicAddressChangeHint')}
+            </p>
           </div>
           <PublicAddressSetting />
         </div>

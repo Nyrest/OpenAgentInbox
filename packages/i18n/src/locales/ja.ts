@@ -801,6 +801,7 @@ export const ja: TranslationCatalog = {
       webhookIssues: {
         challenged: "{{host}} の Cloudflare セキュリティにより受信メールの配信がブロックされています。下の式を使って Skip アクションの WAF カスタムルールを追加するか、Free プランの場合は Cloudflare の Security → Settings で {{host}} の Bot Fight Mode をオフにしてください。送信元のメールサーバーが自動で再送するため、その間に送られたメールが失われることはありません。",
         unreachable: "インターネットから {{host}} に接続できないため、受信メールを配信できません。「システム管理」の公開アドレスが正しいことと、サーバーがオンラインであることを確認してください。",
+        unexpected: "{{host}} で別のサービスが応答しているため、受信メールを配信できません。「システム管理」の公開アドレスがこのサーバーのアドレスであること、またリバースプロキシやトンネルを使っている場合はリクエストがこのアプリに転送されることを確認してください。",
         copyRule: "ルール式",
         docs: "Skip ルールの作成方法",
       },
@@ -1292,6 +1293,7 @@ export const ja: TranslationCatalog = {
     allowSignUp: "新規登録を許可",
     allowSignUpDescription: "リンクを知っている誰でもアカウントを作成できるようにします。招待されたユーザーはいつでも参加できます。",
     publicAddressDescription: "インターネットからこのアプリを開くときの https:// アドレスです。メールサービスはこのアドレスに受信メールや配信状況を届けます。",
+    publicAddressChangeHint: "このアドレスを変更すると、このアプリでセットアップした Cloudflare の受信設定は自動で更新されます。Resend や Amazon SES、手動で設定したサービスは、「接続済みアカウント」から新しい Webhook URL をコピーして各サービスに設定してください。",
     workspaceDetails: "ワークスペース情報",
     workspaceName: "ワークスペース名",
     workspaceSlug: "スラッグ",

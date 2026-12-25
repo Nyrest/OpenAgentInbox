@@ -1,6 +1,6 @@
 import { useForm } from '@tanstack/react-form'
 import { CalendarClock, Clock, Code2, FileText, Forward, Loader2, Paperclip, Reply, Save, Send, Trash2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { TintedIcon } from '@/components/brand-icons'
 import { Button } from '@/components/ui/button'
@@ -19,6 +19,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/components/ui/toast'
+import { usePreferences } from '@/lib/preferences'
+import { inOneHour, scheduleInstant, type ScheduleTime, tomorrowAtNine } from '@/lib/zoned-time'
 import { useWorkspace } from '@/lib/workspace'
 import { createDraft, scheduleDraft, updateDraft } from '@/server/drafts.functions'
 import {
@@ -58,12 +60,7 @@ function parseAddresses(raw: string): { address: string }[] {
     .map((address) => ({ address }))
 }
 
-function toDatetimeLocal(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
-
-function composeValues(mode: ComposeMode) {
+export function composeValues(mode: ComposeMode) {
   let subject = mode.kind === 'draft' ? mode.subject : ''
   if (mode.kind === 'reply' || mode.kind === 'forward') {
     const prefix = mode.kind === 'reply' ? 'Re:' : 'Fwd:'
@@ -78,6 +75,29 @@ function composeValues(mode: ComposeMode) {
     subject,
     textBody: mode.kind === 'draft' ? mode.textBody : '',
     htmlBody: mode.kind === 'draft' ? mode.htmlBody : '',
+  }
+}
+
+export function sendFields(values: ReturnType<typeof composeValues>) {
+  return {
+    subject: values.subject,
+    textBody: values.textBody || undefined,
+    htmlBody: values.htmlBody || undefined,
+  }
+}
+
+export function draftPayload(values: ReturnType<typeof composeValues>) {
+  const recipients = [
+    ...parseAddresses(values.to).map((r) => ({ kind: 'to' as const, email: r.address })),
+    ...parseAddresses(values.cc).map((r) => ({ kind: 'cc' as const, email: r.address })),
+    ...parseAddresses(values.bcc).map((r) => ({ kind: 'bcc' as const, email: r.address })),
+  ]
+  return {
+    inboxId: values.inboxId,
+    recipients,
+    subject: values.subject,
+    textBody: values.textBody || null,
+    htmlBody: values.htmlBody || null,
   }
 }
 
@@ -96,11 +116,13 @@ export function ComposeDialog({
 }) {
   const { t } = useTranslation()
   const { notify } = useToast()
+  const { timezone } = usePreferences()
+  const composition = useRef(0)
   const { mobileMenuButton } = useWorkspace()
   const [bodyTab, setBodyTab] = useState<'plain' | 'html'>('plain')
   const [showCcBcc, setShowCcBcc] = useState(false)
   const [showSchedule, setShowSchedule] = useState(false)
-  const [scheduledAt, setScheduledAt] = useState('')
+  const [scheduledAt, setScheduledAt] = useState<ScheduleTime>({ local: '' })
   const [draftState, setDraftState] = useState<{ id: string; revision: number } | null>(null)
   const [attachments, setAttachments] = useState<DraftAttachment[]>([])
   const [pending, setPending] = useState<string | null>(null)
@@ -119,54 +141,45 @@ export function ComposeDialog({
     },
   })
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return
+    setPending(null)
     setShowSchedule(false)
     setShowCcBcc(mode.kind === 'draft' && Boolean(mode.cc || mode.bcc))
-    setScheduledAt('')
+    setScheduledAt({ local: '' })
     setAttachments(mode.kind === 'draft' ? mode.attachments : [])
     setDraftState(mode.kind === 'draft' ? { id: mode.draftId, revision: mode.revision } : null)
     sendKeys.current.clear()
     scheduleAttempt.current = null
     form.reset(composeValues(mode))
+    return () => { composition.current++ }
   }, [open, mode, form])
 
   useEffect(() => {
     if (open && firstInboxId && !form.state.values.inboxId) form.setFieldValue('inboxId', firstInboxId)
   }, [open, mode, form, firstInboxId])
 
-  async function ensureDraft(values: typeof form.state.values) {
-    const recipients = [
-      ...parseAddresses(values.to).map((r) => ({ kind: 'to' as const, email: r.address })),
-      ...parseAddresses(values.cc).map((r) => ({ kind: 'cc' as const, email: r.address })),
-      ...parseAddresses(values.bcc).map((r) => ({ kind: 'bcc' as const, email: r.address })),
-    ]
-    if (!draftState) {
-      const created = await createDraft({
-        data: {
-          inboxId: values.inboxId,
-          recipients,
-          subject: values.subject || undefined,
-          textBody: values.textBody || null,
-          htmlBody: values.htmlBody || null,
-        },
-      })
-      const next = { id: created.id, revision: created.revision }
-      setDraftState(next)
-      return next
+  async function runOperation(name: string, operation: (current: () => boolean) => Promise<void>) {
+    if (busy) return
+    const token = composition.current
+    const current = () => token === composition.current
+    setPending(name)
+    try {
+      await operation(current)
+    } catch (err) {
+      if (current()) notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
+    } finally {
+      if (current()) setPending(null)
     }
-    const updated = await updateDraft({
-      data: {
-        inboxId: values.inboxId,
-        draftId: draftState.id,
-        revision: draftState.revision,
-        recipients,
-        subject: values.subject || undefined,
-        textBody: values.textBody || null,
-        htmlBody: values.htmlBody || null,
-      },
-    })
-    const next = { id: updated.id, revision: updated.revision }
+  }
+
+  async function ensureDraft(values: typeof form.state.values, current: () => boolean) {
+    const data = draftPayload(values)
+    const saved = draftState
+      ? await updateDraft({ data: { ...data, draftId: draftState.id, revision: draftState.revision } })
+      : await createDraft({ data })
+    if (!current()) return null
+    const next = { id: saved.id, revision: saved.revision }
     setDraftState(next)
     return next
   }
@@ -179,13 +192,9 @@ export function ComposeDialog({
   }
 
   async function handleSendNow(values: typeof form.state.values) {
-    if (busy) return
-    setPending('send')
-    try {
+    return runOperation('send', async current => {
       const common = {
-        subject: values.subject || undefined,
-        textBody: values.textBody || undefined,
-        htmlBody: values.htmlBody || undefined,
+        ...sendFields(values),
         ...(draftState ? { draftId: draftState.id, attachmentIds: attachments.map((attachment) => attachment.id) } : {}),
       }
 
@@ -220,38 +229,31 @@ export function ComposeDialog({
           }),
         })
       }
+      if (!current()) return
       notify(t('inbox.sentToast'), 'success')
       onSuccess('send', form.state.values.inboxId)
       onOpenChange(false)
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
-    } finally {
-      setPending(null)
-    }
+    })
   }
 
   async function handleSaveDraft() {
-    setPending('draft')
-    try {
-      await ensureDraft(form.state.values)
+    return runOperation('draft', async current => {
+      await ensureDraft(form.state.values, current)
+      if (!current()) return
       notify(t('inbox.draftSavedToast'), 'success')
       onSuccess('draft', form.state.values.inboxId)
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
-    } finally {
-      setPending(null)
-    }
+    })
   }
 
   async function handleSchedule() {
-    if (!scheduledAt || busy) return
-    setPending('schedule')
-    try {
+    if (!scheduledAt.local || busy) return
+    return runOperation('schedule', async current => {
       const values = form.state.values
-      const dueAt = new Date(scheduledAt).toISOString()
+      const dueAt = scheduleInstant(scheduledAt, timezone).toISOString()
       const fingerprint = JSON.stringify({ values, dueAt, attachments: attachments.map(({ id }) => id) })
       if (scheduleAttempt.current?.fingerprint !== fingerprint) {
-        const saved = await ensureDraft(values)
+        const saved = await ensureDraft(values, current)
+        if (!saved || !current()) return
         scheduleAttempt.current = {
           fingerprint,
           data: {
@@ -264,50 +266,39 @@ export function ComposeDialog({
         }
       }
       await scheduleDraft({ data: scheduleAttempt.current.data })
+      if (!current()) return
       notify(t('inbox.scheduledToast'), 'success')
       onSuccess('schedule', form.state.values.inboxId)
       onOpenChange(false)
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
-    } finally {
-      setPending(null)
-    }
+    })
   }
 
   async function handleAttachFile(file: File | undefined) {
     if (!file || busy) return
-    setPending('upload')
-    try {
-      const saved = await ensureDraft(form.state.values)
+    return runOperation('upload', async current => {
+      const saved = await ensureDraft(form.state.values, current)
+      if (!saved || !current()) return
       const data = new FormData()
       data.append('inboxId', form.state.values.inboxId)
       data.append('draftId', saved.id)
       data.append('file', file)
       const uploaded = await uploadDraftAttachment({ data })
+      if (!current()) return
       setDraftState({ id: saved.id, revision: uploaded.revision })
       const { attachment } = uploaded
       if (attachment) setAttachments((prev) => [...prev, attachment])
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t('common.unexpectedError'), 'error')
-    } finally {
-      setPending(null)
-    }
+    })
   }
 
   async function handleRemoveAttachment(attachmentId: string) {
-    if (busy) return
-    setPending(attachmentId)
-    try {
+    return runOperation(attachmentId, async current => {
       const removed = await deleteDraftAttachment({ data: { inboxId: form.state.values.inboxId, attachmentId } })
+      if (!current()) return
       if (draftState && typeof removed.revision === 'number') {
         setDraftState({ id: draftState.id, revision: removed.revision })
       }
       setAttachments((prev) => prev.filter((a) => a.id !== attachmentId))
-    } catch {
-      notify(t('common.unexpectedError'), 'error')
-    } finally {
-      setPending(null)
-    }
+    })
   }
 
   const headerIcon = mode.kind === 'reply' ? Reply : mode.kind === 'forward' ? Forward : Send
@@ -319,7 +310,7 @@ export function ComposeDialog({
         : t('inbox.composeTitle')
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={next => { if (!busy) onOpenChange(next) }}>
       <DialogContent padded={false} className="max-w-2xl" fallbackFocusRef={mobileMenuButton}>
         <DialogHeader
           className="border-b px-6 py-4"
@@ -344,7 +335,7 @@ export function ComposeDialog({
                   <Select
                     value={field.state.value}
                     onValueChange={field.handleChange}
-                    disabled={mode.kind !== 'new'}
+                    disabled={mode.kind !== 'new' || !!draftState || busy}
                   >
                     <SelectTrigger>
                       <SelectValue />
@@ -525,13 +516,14 @@ export function ComposeDialog({
                   <Label htmlFor="schedule-time" className="inline-flex items-center gap-1.5 text-accent-foreground">
                     <CalendarClock className="size-3.5" />
                     <span>{t('inbox.scheduledFor')}</span>
+                    <span className="text-xs font-normal text-muted-foreground">{timezone}</span>
                   </Label>
                   <div className="flex items-center gap-1.5">
                     <Button
                       variant="outline"
                       size="sm"
                       className="h-6 text-2xs px-2"
-                      onClick={() => setScheduledAt(toDatetimeLocal(new Date(Date.now() + 3600_000)))}
+                      onClick={() => setScheduledAt(inOneHour(new Date(), timezone))}
                     >
                       {t('inbox.scheduleIn1Hour')}
                     </Button>
@@ -539,12 +531,7 @@ export function ComposeDialog({
                       variant="outline"
                       size="sm"
                       className="h-6 text-2xs px-2"
-                      onClick={() => {
-                        const d = new Date()
-                        d.setDate(d.getDate() + 1)
-                        d.setHours(9, 0, 0, 0)
-                        setScheduledAt(toDatetimeLocal(d))
-                      }}
+                      onClick={() => setScheduledAt({ local: tomorrowAtNine(new Date(), timezone) })}
                     >
                       {t('inbox.scheduleTomorrow')}
                     </Button>
@@ -554,11 +541,11 @@ export function ComposeDialog({
                   <Input
                     id="schedule-time"
                     type="datetime-local"
-                    value={scheduledAt}
-                    onChange={(e) => setScheduledAt(e.target.value)}
+                    value={scheduledAt.local}
+                    onChange={(e) => setScheduledAt({ local: e.target.value })}
                     className="flex-1"
                   />
-                  <Button size="sm" onClick={handleSchedule} loading={pending === 'schedule'} disabled={busy || !scheduledAt}>
+                  <Button size="sm" onClick={handleSchedule} loading={pending === 'schedule'} disabled={busy || !scheduledAt.local}>
                     <Clock className="size-3.5" />
                     <span>{t('inbox.scheduleSend')}</span>
                   </Button>
@@ -590,7 +577,7 @@ export function ComposeDialog({
                 )}
               </div>
               <div className="flex items-center gap-2">
-                <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+                <Button variant="ghost" size="sm" disabled={busy} onClick={() => onOpenChange(false)}>
                   {t('common.cancel')}
                 </Button>
                 <Button type="submit" size="sm" loading={pending === 'send'} disabled={busy}>

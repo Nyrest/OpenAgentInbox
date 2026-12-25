@@ -47,7 +47,7 @@ beforeAll(async () => {
     await db.insert(messages).values({
       ...scope, id: inboxId, threadId: inboxId, rawStorageKey: inboxId, subject: "sharedterm",
       fromAddress: "sender@example.com", direction: "inbound", status: "received",
-      messageAt: new Date("2026-05-02T12:00:00Z"),
+      messageAt: new Date("2026-05-02T12:00:00Z"), createdAt: new Date("2026-05-02T12:00:00Z"),
     });
     await db.insert(outboxEvents).values({ ...scope, id: inboxId, eventType: "message.received", metadata: {} });
   }
@@ -111,6 +111,8 @@ test("unified mail, threads, search and metrics ignore activity on other domains
   expect((await service.listThreads(limited)).items.map((thread) => thread.id)).toEqual(["a"]);
   const search = new SearchService(db, authz);
   expect((await search.search(limited, { query: "sharedterm" })).items.map((m) => m.id)).toEqual(["a"]);
+  expect((await search.searchThreads(limited, { query: "sharedterm" })).items.map((hit) => hit.thread.id)).toEqual(["a"]);
+  await expect(search.searchThreads(limited, { query: "sharedterm", inboxId: "c" })).rejects.toBeInstanceOf(ForbiddenError);
   const metrics = await new MetricsService(db, authz).overview({ ...limited, scopes: ["metrics:read"] }, organizationId, {
     from: "2026-05-02T00:00:00Z", to: "2026-05-03T00:00:00Z",
   });

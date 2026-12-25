@@ -1,6 +1,10 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  workflow_call:
+  pull_request:
+  push:
+    branches-ignore: [master]
 
 permissions:
   contents: read
@@ -15,5 +19,59 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
-      - run: bun test
+      - run: bun run test
       - run: bun run i18n:check
+      - run: bun run skills:check
+      - run: npm ci && npm run typecheck
+        working-directory: integrations/cloudflare-email-worker
+
+  search:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        image: ['paradedb/paradedb:0.27.1-pg18', 'postgres:18-alpine']
+    services:
+      postgres:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_PASSWORD: search_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun test packages/core/test/search-engines.test.ts
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:search_test@127.0.0.1:5432/postgres
+
+  compose:
+    runs-on: ubuntu-latest
+    env:
+      OAI_IMAGE: openagentinbox:smoke
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Generate throwaway credentials
+        run: |
+          for key in POSTGRES_PASSWORD BETTER_AUTH_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY; do
+            value=$(openssl rand -hex 16)
+            echo "::add-mask::$value"
+            echo "$key=$value" >> "$GITHUB_ENV"
+          done
+      - run: docker compose -f compose.yaml build app
+      - run: docker compose -f compose.yaml up --wait --wait-timeout 240 --no-build
+      - name: Check web and worker readiness
+        run: |
+          curl --fail --silent --show-error http://127.0.0.1:3000/api/health
+          docker compose -f compose.yaml logs app | grep -F '"worker.ready"'
+      - if: failure()
+        run: docker compose -f compose.yaml logs --no-color
+      - if: always()
+        run: docker compose -f compose.yaml down --volumes --remove-orphans

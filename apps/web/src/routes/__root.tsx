@@ -53,7 +53,7 @@ function RootDocument({ children }: { children: ReactNode }) {
   const locale = preferences?.locale ?? 'en'
   const theme = preferences?.theme ?? 'system'
   const accent = preferences?.accent ?? 'indigo'
-  const timezone = preferences?.timezone ?? 'UTC'
+  const timezone = preferences?.timezone ?? null
   const loadRemoteImages = preferences?.loadRemoteImages ?? false
   const i18n = useMemo(() => createI18n(locale), [locale])
 
@@ -65,6 +65,7 @@ function RootDocument({ children }: { children: ReactNode }) {
       <body className="min-h-screen bg-background text-foreground antialiased">
         <I18nextProvider i18n={i18n}>
           <PreferencesProvider
+            userId={preferences?.userId}
             initialLocale={locale}
             initialTheme={theme}
             initialAccent={accent}

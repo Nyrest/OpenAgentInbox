@@ -14,6 +14,9 @@ const eventQuery = z.strictObject({
   eventTypes: z.string().min(1).max(6_400).transform((value) => value.split(",")).optional(),
 });
 const searchQuery = searchQuerySchema.extend({ enhanced_search: booleanQuery.optional() });
+const threadSearchResult = searchResultSchema.extend({
+  items: z.array(z.object({ thread: schemas.thread, messageId: z.string(), snippet: z.string(), score: z.number() })),
+});
 const eventGuard = eventWrite();
 const subscription = schemas.subscription.extend({ labelIds: z.array(z.string()) });
 const delivery = z.object({
@@ -26,9 +29,16 @@ const delivery = z.object({
 
 export const dataRoutes = [
   defineRoute({
-    method: "get", path: "/search", operationId: "searchMessages", summary: "Search authorized messages",
+    method: "get", path: "/search", operationId: "searchMessages",
+    summary: "Search messages with messages:read. Attachment text in snippets requires attachments:read.",
     tag: "Search", query: searchQuery, response: searchResultSchema,
     handle: ({ services, actor, query }) => services.search.search(actor, query),
+  }),
+  defineRoute({
+    method: "get", path: "/threads/search", operationId: "searchThreads",
+    summary: "Rank threads by best message with messages:read. Attachment text in snippets requires attachments:read.",
+    tag: "Search", query: searchQuery, response: threadSearchResult,
+    handle: ({ services, actor, query }) => services.search.searchThreads(actor, query),
   }),
   defineRoute({
     method: "get", path: "/organizations/{organizationId}/events", operationId: "listEvents",

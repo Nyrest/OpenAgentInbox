@@ -7,7 +7,7 @@ import {
 } from "@openagentinbox/core";
 import {
   apiIdempotency, backgroundJobs, createDbClient, domains, eventSubscriptions, inboxes, member, messages as messageTable,
-  organization, outboundAttempts, rateLimitWindows, runMigrations, threads, user,
+  organization, outboundAttempts, rateLimitWindows, runMigrations, scheduledMessages, threads, user,
 } from "@openagentinbox/db";
 import { errorEnvelopeSchema, MAIL_AGENT_SCOPES, type Scope } from "@openagentinbox/shared";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
@@ -28,6 +28,7 @@ const authz = new AuthzService(db, {
   async verifySession() { cookieChecks++; return { userId: "user-a" }; },
   async verifyApiKey(key) {
     if (key === "valid") return { organizationId: "org-a", credentialId: "key-a", scopes };
+    if (key === "downgraded") return { organizationId: "org-a", credentialId: "key-a", scopes: ["inboxes:read"] };
     if (key === "mail-agent") return {
       organizationId: "org-a", credentialId: "agent-key", domainIds: ["domain-a"], scopes: [...MAIL_AGENT_SCOPES],
     };
@@ -187,6 +188,29 @@ test("durably replays a keyed draft creation across handlers and rejects a confl
   expect(await conflict.json()).toMatchObject({ error: { code: "conflict" } });
 });
 
+async function checkDeleteReplay(path: string, status = 204) {
+  const init = { method: "DELETE", headers: { "idempotency-key": "delete-once" } };
+  const first = await request(path, init);
+  expect(first.status).toBe(status);
+  const replay = await request(path, init);
+  expect(replay.status).toBe(status);
+  expect(replay.headers.get("idempotency-replayed")).toBe("true");
+  if (status === 204) expect(await replay.text()).toBe("");
+  else expect(await replay.json()).toEqual(await first.json());
+}
+
+test("only the original credential and key can replay a completed inbox deletion", async () => {
+  await db.insert(inboxes).values({ id: "delete-me", organizationId: "org-a", domainId: "domain-a", email: "delete@example.com" });
+  const path = "/inboxes/delete-me";
+  const init = { method: "DELETE", headers: { "idempotency-key": "delete-once" } };
+  expect((await request(path, init, "limited")).status).toBe(403);
+  await checkDeleteReplay(path);
+  expect((await request(path, init, "downgraded")).status).toBe(403);
+  expect((await request(path, init, "mail-agent")).status).toBe(403);
+  expect((await request(path, { method: "DELETE", headers: { "idempotency-key": "new" } })).status).toBe(403);
+  expect((await request("/inboxes/box-b", init)).status).toBe(403);
+});
+
 test("manages inbox aliases, access rules, automation rules, labels, members and domains through authorized endpoints", async () => {
   const inbox = "/inboxes/box-a";
   const updated = await request(inbox, json("PATCH", { displayName: "Primary inbox" }, "name-once"));
@@ -201,13 +225,18 @@ test("manages inbox aliases, access rules, automation rules, labels, members and
     action: "block", operation: "receive", pattern: "*@spam.example.com",
   }));
   expect(access.status).toBe(201);
-  expect(await access.json()).toMatchObject({ pattern: "@spam.example.com" });
+  const rule = await access.json() as { id: string };
+  expect(rule).toMatchObject({ pattern: "@spam.example.com" });
+  await checkDeleteReplay(inbox + "/access-rules/" + rule.id);
   const automation = await request("/organizations/org-a/automations", json("POST", {
     name: "Auto-archive", inboxIds: ["box-a"], trigger: { match: "all" }, actions: [{ id: "a", type: "archive" }],
   }));
   expect(automation.status).toBe(201);
   const label = await request(inbox + "/labels", json("POST", { name: "Priority", color: "#445566" }));
   expect(label.status).toBe(201);
+  await checkDeleteReplay(inbox + "/labels/" + (await label.json() as { id: string }).id);
+  const draft = await request(inbox + "/drafts", json("POST", { subject: "Transient" }));
+  await checkDeleteReplay(inbox + "/drafts/" + (await draft.json() as { id: string }).id);
   const membership = await request(inbox + "/members/user-a", json("PUT", { permission: "read" }));
   expect(membership.status).toBe(200);
   expect(await (await request(inbox + "/members")).json()).toEqual([expect.objectContaining({
@@ -448,6 +477,7 @@ test("returns a subscription secret once and keeps plaintext out of idempotency 
   const list = await request(path);
   expect(list.status).toBe(200);
   expect(await list.text()).not.toContain("signingSecret");
+  await checkDeleteReplay(path + "/" + subscription.id, 200);
 });
 
 test("search filters, message reads, and metrics use the existing tenant-scoped services", async () => {
@@ -466,6 +496,13 @@ test("search filters, message reads, and metrics use the existing tenant-scoped 
   const search = await request("/search?query=rutabaga&enhanced_search=false&limit=1");
   expect(search.status).toBe(200);
   expect(await search.json()).toMatchObject({ mode: "lexical", nextCursor: null, items: [{ id: "search-a", subaddress: "order" }] });
+  const ranked = await request("/threads/search?query=rutabaga&enhanced_search=true&limit=1", {}, "mail-agent");
+  expect(ranked.status).toBe(200);
+  expect(await ranked.json()).toMatchObject({
+    mode: "lexical", degradedReason: "embedding_not_configured", nextCursor: null,
+    items: [{ thread: { id: "thread-search-a", subject: "Transport search" }, messageId: "search-a",
+      score: expect.any(Number), snippet: expect.stringContaining("rutabaga") }],
+  });
   const detail = await request("/inboxes/box-a/messages/search-a");
   expect(detail.status).toBe(200);
   const payload = await detail.text();
@@ -500,6 +537,17 @@ test("schedules a draft from ISO input and reuses the durable receipt on retry",
   expect(await cancelled.json()).toMatchObject({ status: "cancelled" });
 });
 
+test("REST lists schedules with an unknown submission outcome", async () => {
+  await db.insert(scheduledMessages).values({
+    id: "uncertain", inboxId: "box-a", idempotencyKey: "uncertain", scheduledAt: new Date(), status: "unknown",
+  });
+  const schedules = await request("/inboxes/box-a/schedules");
+  expect(schedules.status).toBe(200);
+  expect(await schedules.json()).toMatchObject({
+    items: expect.arrayContaining([expect.objectContaining({ id: "uncertain", status: "unknown" })]),
+  });
+});
+
 test("generates only the public routes in OpenAPI 3.1 and serves the pinned Scalar reference", async () => {
   const spec = getOpenApiDocument();
   expect(spec.openapi).toBe("3.1.0");
@@ -513,6 +561,10 @@ test("generates only the public routes in OpenAPI 3.1 and serves the pinned Scal
   expect(Object.keys(spec.paths?.[`${providersPath}/{providerId}`] ?? {})).toEqual(["get"]);
   expect(spec.paths?.[`${providersPath}/{providerId}/test`]).toBeUndefined();
   expect(spec.paths?.["/search"]?.get).toBeDefined();
+  expect(spec.paths?.["/threads/search"]?.get?.operationId).toBe("searchThreads");
+  for (const path of ["/search", "/threads/search", "/inboxes/{inboxId}/messages/{messageId}"]) {
+    expect(JSON.stringify(spec.paths?.[path]?.get)).toContain("attachments:read");
+  }
   expect(spec.paths?.["/api/auth"]).toBeUndefined();
   expect(spec.paths?.["/mcp"]).toBeUndefined();
   const scalar = renderApiReference();

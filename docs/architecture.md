@@ -12,7 +12,7 @@ OpenAgentInbox is an open-source, self-hosted, multi-user, agent-native email pl
 | `packages/mail-engine` | RFC 5322 / MIME parser & composer, raw `.eml` preservation, `Message-ID`/`In-Reply-To`/`References` threading, HTML sanitization with safe `cid:` rewriting, PDF/DOCX/text extraction | `postal-mime` / `mailparser`, `nodemailer`, `sanitize-html`, `pdf-parse` / `unpdf`, `mammoth` |
 | `packages/providers` | Separate `InboundProvider` and `OutboundProvider` adapters for Cloudflare, Resend and Amazon SES. Capability discovery, webhook verification and Cloudflare DNS automation. | `nodemailer`, `@aws-sdk/client-sesv2`, `@aws-sdk/client-sns`, `standardwebhooks` |
 | `packages/core` | Shared application service layer (`ConfigService`, `AuthzService`, `OrganizationService`, `DomainService`, `ProviderService`, `InboxService`, `MessageService`, `DraftService`, `ScheduleService`, `AttachmentService`, `SearchService`, `MetricsService`, `EventService`) | Workspace packages |
-| `packages/i18n` | SSR-safe `i18next` + `react-i18next` setup, locale detection & formatters, typed resources for `en`, `zh-CN`, `zh-TW`, `ja`, `es` | `i18next`, `react-i18next` |
+| `packages/i18n` | SSR-safe `i18next` setup, locale detection & formatters, typed resources for `en`, `zh-CN`, `zh-TW`, `ja`, `es` | `i18next` |
 | `packages/api-mcp` | Versioned `/api/v1/*` REST API, OpenAPI 3.1 + Scalar docs (`/api/docs`, `/api/openapi.json`), `/mcp` stateless Streamable HTTP server and `McpExtensionRegistry` | `@modelcontextprotocol/sdk`, `@asteasolutions/zod-to-openapi`, pinned Scalar browser module |
 | `apps/web/src/worker` | Durable Postgres `FOR UPDATE SKIP LOCKED` worker for scheduled sends, attachment extraction, vector indexing, Standard Webhooks delivery and recurring maintenance | Workspace packages |
 | `apps/web` | TanStack Start full-stack web app (Router, Query, Virtual, Pacer, Hotkeys, Form, Intent), Better Auth (`/api/auth/*`), TanStack Start Server Functions (`src/server/*`), Shadcn/ui + Tailwind CSS v4 UI | `@tanstack/react-start`, `better-auth`, `@better-auth/oauth-provider`, `@better-auth/i18n`, `recharts` |
@@ -20,7 +20,7 @@ OpenAgentInbox is an open-source, self-hosted, multi-user, agent-native email pl
 ## 2. Database Schema Overview (`packages/db`)
 
 1. **Identity & Multi-Tenancy (Better Auth + Plugins):**
-   - `user` (includes `locale`, `theme`, `timezone`, `role`), `session`, `account`, `verification`, `organization`, `member`, `invitation`, `apikey` (hashed, org/inbox scoped), `oauthApplication`, `oauthAccessToken`, `oauthConsent`, `twoFactor`, `passkey`.
+   - `user` (includes `locale`, `theme`, `timezone`, `role`), `session`, `account`, `verification`, `organization`, `member`, `invitation`, `apikey` (hashed, org/inbox scoped), `oauthClient` (`oauth_client`), `oauthAccessToken`, `oauthConsent`, `twoFactor`, `passkey`.
 2. **Platform Configuration & Infrastructure:**
    - `platform_settings` (WebUI-managed system settings, the encryption canary, and hashed initial setup tokens). Database and attachment storage settings are supplied through the process environment.
    - `setup_state` (wizard progress, skipped/completed steps).

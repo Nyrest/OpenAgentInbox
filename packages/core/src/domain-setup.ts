@@ -99,7 +99,7 @@ export type NativeSetting = {
   provider: ProviderDriver;
   role: ProviderRole;
   state: "ok" | "action" | "notNeeded" | "unknown";
-  issue?: "challenged" | "unreachable";
+  issue?: "challenged" | "unreachable" | "unexpected";
   host?: string;
   value?: string | boolean | number;
   fix?: "auto" | "dashboard";
@@ -420,7 +420,12 @@ export class DomainSetupService {
   }
 
   private async checkDomain(organizationId: string, domain: DomainRow, options: SetupCheck) {
-    if (domain.receiveProviderId) await enqueueCloudflareWorkers(this.db, { organizationId, id: domain.receiveProviderId });
+    // The setup screen also checks on open. Only a deliberate change may move the Worker to this server.
+    if (domain.receiveProviderId) await enqueueCloudflareWorkers(this.db, {
+      organizationId, id: domain.receiveProviderId,
+      authorizedOrigin: options.actor && options.prepareNative
+        ? await this.options.publicOrigin?.().catch(() => undefined) : undefined,
+    });
     // Record attempts independently of DNS availability and the later verification transaction.
     await this.db.update(domains).set({ setupCheckedAt: sql`now()` }).where(this.scope(organizationId, domain.id));
     const { view: prepared, zoneOwnership } = await this.compute(organizationId, domain, !options.readOnlyProviders, options);

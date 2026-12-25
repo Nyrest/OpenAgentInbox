@@ -333,6 +333,12 @@ test("send errors retain only bounded, redacted vendor details and preserve retr
 });
 
 describe("Resend", () => {
+  test("requires the same idempotency scope for ambiguous responses", async () => {
+    for (const response of [new Response("unavailable", { status: 503 }), new Response("invalid"), Response.json({})]) {
+      const adapter = createOutboundProvider("resend", { apiKey: "fixture" }, { fetch: async () => response });
+      await expect(adapter.send(message)).rejects.toMatchObject({ outcome: "temporary", requiresIdempotency: true });
+    }
+  });
   test("only the documented send-only response passes an outbound connection probe", async () => {
     for (const [status, name, problem] of [[401, "restricted_api_key", "permission"], [401, "validation_error", "invalidCredentials"],
       [403, "restricted_api_key", "invalidCredentials"], [403, "validation_error", "vendor"],
@@ -359,6 +365,7 @@ describe("Resend", () => {
       });
       await expect(adapter.send({ ...message, idempotencyKey: "x".repeat(256) })).rejects.toMatchObject({
         outcome, responseCode: String(status), responseDetail: "Rejected [redacted]",
+        requiresIdempotency: name === "concurrent_idempotent_requests",
       });
     }
   });

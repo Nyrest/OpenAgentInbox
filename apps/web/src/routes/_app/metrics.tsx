@@ -74,7 +74,7 @@ function MetricsPage() {
   const queryClient = useQueryClient()
   const options = (range: PeriodRange) => metricsOptions(organizationId, {
     period: range, inboxId, domainId, providerId,
-    ...(range === 'custom' && { customFrom, customTo }),
+    ...(range === 'custom' && { customFrom, customTo, timezone }),
   })
   function prefetch(range: PeriodRange) {
     const query = options(range)

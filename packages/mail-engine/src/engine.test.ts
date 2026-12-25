@@ -2,7 +2,27 @@ import { expect, test } from "bun:test";
 import { once } from "node:events";
 import { Readable } from "node:stream";
 import JSZip from "jszip";
-import { composeMimeBytes, countRemoteImages, extractAttachmentText, nodeReadable, normalizeSubject, parseMime, sanitizeEmailHtml } from "./index";
+import { composeMimeBytes, countRemoteImages, extractAttachmentText, mimeContentIdentity, nodeReadable, normalizeSubject, parseMime, sanitizeEmailHtml } from "./index";
+
+test("MIME identity detects binary changes across split header boundaries", async () => {
+  const header = Buffer.from("Message-ID: <same@example.org>\r\nFrom: a@example.org\r\n\r");
+  const input = (byte: number) => [header, Buffer.from([10, 0]), Buffer.from([byte])];
+  const first = await mimeContentIdentity(Readable.from(input(0xff)));
+  expect(first.messageId).toBe("<same@example.org>");
+  expect(first).toEqual(await mimeContentIdentity(Buffer.concat(input(0xff))));
+  expect(first).not.toEqual(await mimeContentIdentity(Readable.from(input(0xfe))));
+  expect(await mimeContentIdentity(Buffer.from("incomplete"))).not.toEqual(await mimeContentIdentity(Buffer.from("different")));
+});
+
+test("ID-less messages with identical bytes in the body retain their MIME interpretation", async () => {
+  const raw = (encoding: string, type = "text/plain") => Buffer.from(
+    `From: sender@example.org\r\nSubject: Hello\r\nContent-Type: ${type}\r\nContent-Transfer-Encoding: ${encoding}\r\n\r\nSGVsbG8=`);
+  expect((await parseMime(raw("base64"))).text).toBe("Hello");
+  expect((await parseMime(raw("7bit"))).text).toBe("SGVsbG8=");
+  const plain = await mimeContentIdentity(raw("7bit"));
+  expect(plain).not.toEqual(await mimeContentIdentity(raw("base64")));
+  expect(plain).not.toEqual(await mimeContentIdentity(raw("7bit", "text/html")));
+});
 
 test("destroying a Node adapter cancels a pending web read and releases its lock", async () => {
   const pulling = Promise.withResolvers<void>();

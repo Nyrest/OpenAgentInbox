@@ -8,7 +8,7 @@ import { ConflictError, NotFoundError, ValidationError, type ActorContext } from
 import type { AttachmentStorage } from "@openagentinbox/storage";
 import { and, desc, eq, exists, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { z } from "zod";
-import type { AuthzService } from "./authz";
+import { hasScope, type AuthzService } from "./authz";
 import { inboxMessageListSchema } from "./inbox-filter-input";
 import { inboxMessagePredicate, outboundRecipientPreview, withRecipientPreview } from "./inbox-message-scope";
 import { visibleInboxPredicate } from "./inbox-service";
@@ -135,7 +135,9 @@ export class MessageService {
     if (!message) throw new NotFoundError();
     const [recipients, parts, assignedLabels, [attempt]] = await Promise.all([
       this.db.select().from(messageRecipients).where(eq(messageRecipients.messageId, message.id)).orderBy(messageRecipients.position),
-      this.db.select(attachmentMetadata).from(attachments).where(eq(attachments.messageId, message.id)).orderBy(attachments.createdAt),
+      this.db.select({
+        ...attachmentMetadata, extractedText: hasScope(actor, "attachments:read") ? attachments.extractedText : sql<null>`null`,
+      }).from(attachments).where(eq(attachments.messageId, message.id)).orderBy(attachments.createdAt),
       this.db.select({ id: labels.id, name: labels.name, color: labels.color }).from(messageLabels)
         .innerJoin(labels, and(eq(labels.id, messageLabels.labelId), eq(labels.inboxId, inboxId)))
         .where(eq(messageLabels.messageId, message.id)).orderBy(labels.name, labels.id),

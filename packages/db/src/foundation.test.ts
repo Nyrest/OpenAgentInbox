@@ -174,6 +174,37 @@ describe("initial administrator", () => {
 });
 
 describe("durable job leases", () => {
+  test.each(["failure", "expiry"])("closes pending attachment extraction on final %s", async (reason) => {
+    const id = `extraction-${reason}`;
+    const organizationId = id;
+    await db.insert(organization).values({ id, name: id, slug: id });
+    await db.insert(domains).values({ id, organizationId, name: `${id}.test`, status: "verified" });
+    await db.insert(inboxes).values({ id, organizationId, domainId: id, email: `mail@${id}.test` });
+    await db.insert(threads).values({ id, organizationId, inboxId: id });
+    await db.insert(messages).values({
+      id, organizationId, inboxId: id, threadId: id, rawStorageKey: `${id}.eml`,
+      fromAddress: "sender@example.test", direction: "inbound", status: "received",
+    });
+    await db.insert(attachments).values({ id, messageId: id, storageKey: id, size: 10, mimeType: "text/plain" });
+    const status = async () => (await db.select().from(attachments).where(eq(attachments.id, id)))[0]?.extractionStatus;
+    const options = { workerId: id, jobTypes: ["mail.extract"], leaseMs: 60_000 };
+    await db.insert(backgroundJobs).values({
+      id, organizationId, jobType: "mail.extract", payload: { attachmentId: id }, maxAttempts: 2,
+    });
+    const first = (await claimBackgroundJob(db, options))!;
+    const failure = { safeError: "Storage unavailable", retryAt: new Date(0) };
+    expect(await failBackgroundJob(db, id, first.lockToken!, failure)).toBe(true);
+    expect(await status()).toBe("pending");
+    const retry = (await claimBackgroundJob(db, options))!;
+    if (reason === "failure") {
+      expect(await failBackgroundJob(db, id, retry.lockToken!, failure)).toBe(true);
+    } else {
+      await db.update(backgroundJobs).set({ leaseExpiresAt: new Date(0) }).where(eq(backgroundJobs.id, id));
+      expect(await claimBackgroundJob(db, options)).toBeNull();
+    }
+    expect(await status()).toBe("failed");
+  });
+
   test("filters job types, fences stale claims, and retries until completion", async () => {
     await db.insert(backgroundJobs).values({ id: "queued-job", jobType: "accept-test", payload: {} });
     expect(await claimBackgroundJob(db, { workerId: "a", jobTypes: [], leaseMs: 10_000 })).toBeNull();

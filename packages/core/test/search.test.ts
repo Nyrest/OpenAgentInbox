@@ -75,6 +75,7 @@ beforeAll(async () => {
   ]);
   await db.insert(threads).values([
     { id: "search-thread", organizationId: "search-org", inboxId: "search-inbox" },
+    { id: "second-thread", organizationId: "search-org", inboxId: "search-inbox" },
     { id: "private-thread", organizationId: "private-org", inboxId: "private-inbox" },
   ]);
   const date = new Date("2026-01-01T00:00:00Z");
@@ -88,7 +89,7 @@ beforeAll(async () => {
       textBody: "PlainNeedle semantic target", htmlBody: "<p>RenderedNeedle</p><script>ScriptNeedle()</script>" },
     { ...source, id: "message-two", rawStorageKey: "raw-two", subject: "Commonword rerankwinner",
       textBody: "A separate message about semantic target" },
-    { ...source, id: "message-three", rawStorageKey: "raw-three", subject: "Another topic" },
+    { ...source, id: "message-three", threadId: "second-thread", rawStorageKey: "raw-three", subject: "Another topic" },
     { ...source, organizationId: "private-org", inboxId: "private-inbox", threadId: "private-thread",
       id: "message-private", rawStorageKey: "raw-private", subject: "Commonword PrivateMarker",
       textBody: "PrivateMarker semantic target" },
@@ -142,6 +143,48 @@ test("baseline searches all mail fields with Postgres without touching an AI pro
   expect(enhanced.degradedReason).toBe("embedding_not_configured");
   expect(enhanced.enhancedSearchAvailable).toBe(false);
   expect(requests).toHaveLength(0);
+});
+
+const reader: ActorContext = { credential: "apiKey", organizationId: "search-org", userId: null, scopes: ["messages:read"] };
+
+test("extracted text in message details and snippets requires attachment access", async () => {
+  const mail = new MessageService(db, authz, new MemoryStreamingStorage());
+  const locator = { inboxId: "search-inbox", messageId: "message-one" };
+  const query = { query: "ExtractedNeedle" };
+  for (const actor of [reader, { ...owner, credential: "oauth" as const, scopes: reader.scopes }]) {
+    const message = await mail.getMessage(actor, locator);
+    expect(message.attachments[0]).toMatchObject({ filename: "FilenameNeedle.pdf", extractedText: null });
+    const page = await search.search(actor, query);
+    expect(page.items[0]?.snippet).toContain("PlainNeedle");
+    expect(JSON.stringify(page)).not.toContain("ExtractedNeedle");
+    expect(JSON.stringify(await mail.getThread(actor, { inboxId: locator.inboxId, threadId: message.threadId })))
+      .not.toContain("ExtractedNeedle");
+  }
+  const full: ActorContext = { ...reader, scopes: ["messages:read", "attachments:read"] };
+  for (const actor of [owner, full]) {
+    expect((await mail.getMessage(actor, locator)).attachments[0]?.extractedText).toBe("ExtractedNeedle");
+    expect((await search.search(actor, query)).items[0]?.snippet).toContain("ExtractedNeedle");
+  }
+});
+
+test("thread search selects the best authorized hit before cursor pagination", async () => {
+  const input = { query: "senderneedle@example.org", limit: 1, enhanced_search: true };
+  const first = await search.searchThreads(reader, input);
+  expect(first).toMatchObject({
+    mode: "lexical", engine: "postgres", degradedReason: "embedding_not_configured",
+    items: [{ thread: { id: "search-thread" }, messageId: "message-two", score: expect.any(Number) }],
+  });
+  expect(first.nextCursor).toBeString();
+  const next = { ...input, cursor: first.nextCursor! };
+  expect(await search.searchThreads(reader, next)).toMatchObject({
+    items: [{ thread: { id: "second-thread" }, messageId: "message-three" }], nextCursor: null,
+  });
+  await expect(search.search(reader, next)).rejects.toBeInstanceOf(ValidationError);
+  await expect(search.searchThreads(reader, { ...next, query: "other" })).rejects.toBeInstanceOf(ValidationError);
+  await expect(search.searchThreads({ ...reader, scopes: [] }, input)).rejects.toBeInstanceOf(ForbiddenError);
+  const extracted = await search.searchThreads(reader, { query: "ExtractedNeedle" });
+  expect(extracted.items[0]?.snippet).toContain("PlainNeedle");
+  expect(JSON.stringify(extracted)).not.toContain("ExtractedNeedle");
 });
 
 test("platform settings encrypt credentials and block unsafe model destinations before transmission", async () => {
@@ -212,6 +255,16 @@ test("backfills once, runs hybrid fallback and reranks only authorized candidate
   });
   expect(nextPage.items[0]?.id).toBeDefined();
   expect(nextPage.items[0]?.id).not.toBe(firstPage.items[0]?.id);
+  const input = { query: "ExtractedNeedle", enhanced_search: true, limit: 1 };
+  const firstThread = await search.searchThreads(reader, input);
+  expect(firstThread).toMatchObject({
+    mode: "hybrid", rerankerApplied: true, items: [{ thread: { id: "search-thread" }, messageId: "message-one" }],
+  });
+  expect(firstThread.items[0]?.snippet).not.toContain("ExtractedNeedle");
+  expect(firstThread.nextCursor).toBeString();
+  expect(await search.searchThreads(reader, { ...input, cursor: firstThread.nextCursor! })).toMatchObject({
+    items: [{ thread: { id: "second-thread" } }], nextCursor: null,
+  });
   await search.removeAIProvider(admin, reranker.id);
 });
 

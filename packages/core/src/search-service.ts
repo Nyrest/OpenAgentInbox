@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import {
-  backgroundJobs, inboxes, messageEmbeddings, messageLabels, messageSearchDocuments, messages, type Db,
+  backgroundJobs, inboxes, messageEmbeddings, messageLabels, messageSearchDocuments, messages, threads, type Db,
 } from "@openagentinbox/db";
 import { ValidationError, type ActorContext } from "@openagentinbox/shared";
 import { and, asc, desc, eq, exists, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { AIProviderSettings, type SearchServiceOptions } from "./ai-search-provider";
-import type { AuthzService } from "./authz";
+import { hasScope, type AuthzService } from "./authz";
 import { inboxMessageSearchSchema, type InboxFilterCriteria, type InboxFolder } from "./inbox-filter-input";
 import { inboxMessagePredicate, outboundRecipientPreview, withRecipientPreview } from "./inbox-message-scope";
 import { visibleInboxPredicate } from "./inbox-service";
@@ -16,7 +16,7 @@ import {
   type AIModelSelection, type AIProviderCatalogInput, type AIProviderInput, type SearchInput, type SearchResult,
 } from "./search-input";
 
-type Query = z.output<typeof searchQuerySchema> & { folder?: InboxFolder; criteria?: InboxFilterCriteria };
+type Query = z.output<typeof searchQuerySchema> & { folder?: InboxFolder; criteria?: InboxFilterCriteria; byThread?: true };
 type SearchHit = SearchResult["items"][number];
 type Engine = SearchResult["engine"];
 type DegradedReason = SearchResult["degradedReason"];
@@ -74,11 +74,13 @@ function capabilityError(error: unknown): boolean {
   return "cause" in error && error.cause !== error && capabilityError(error.cause);
 }
 
-function snippet(query: string, length: number) {
+function snippet(actor: ActorContext, query: string, length: number) {
+  const source = hasScope(actor, "attachments:read") ? messageSearchDocuments.documentText
+    : sql`concat_ws(chr(10), ${messages.fromAddress}, ${messages.fromName}, ${messages.subject},
+        left(${messages.textBody}, 24576), regexp_replace(left(${messages.sanitizedHtml}, 65536), '<[^>]*>', ' ', 'g'))`;
   const firstWord = query.match(/[\p{L}\p{N}]+/u)?.[0];
-  if (!firstWord) return sql<string>`left(${messageSearchDocuments.documentText}, ${length})`;
-  return sql<string>`substring(${messageSearchDocuments.documentText},
-    greatest(position(lower(${firstWord}) in lower(${messageSearchDocuments.documentText})) - 72, 1), ${length})`;
+  if (!firstWord) return sql<string>`left(${source}, ${length})`;
+  return sql<string>`substring(${source}, greatest(position(lower(${firstWord}) in lower(${source})) - 72, 1), ${length})`;
 }
 
 function lexicalRanking(input: string, bm25: boolean) {
@@ -103,6 +105,21 @@ export class SearchService {
   async search(actor: ActorContext, input: SearchInput): Promise<SearchResult> {
     this.authz.requireScope(actor, "messages:read");
     return this.searchPage(actor, parseSearchInput(searchQuerySchema, input));
+  }
+
+  async searchThreads(actor: ActorContext, input: SearchInput) {
+    this.authz.requireScope(actor, "messages:read");
+    const data = parseSearchInput(searchQuerySchema, input);
+    const page = await this.searchPage(actor, { ...data, byThread: true });
+    if (!page.items.length) return { ...page, items: [] };
+    const rows = await this.db.select({ thread: threads }).from(threads)
+      .innerJoin(inboxes, and(eq(inboxes.id, threads.inboxId), eq(inboxes.organizationId, threads.organizationId)))
+      .where(and(visibleInboxPredicate(actor, data.organizationId), inArray(threads.id, page.items.map(hit => hit.threadId))));
+    const byId = new Map(rows.map(({ thread }) => [thread.id, thread]));
+    return { ...page, items: page.items.flatMap(({ threadId, id, snippet, score }) => {
+      const thread = byId.get(threadId);
+      return thread ? [{ thread, messageId: id, snippet, score }] : [];
+    }) };
   }
 
   async searchInboxMessages(actor: ActorContext, input: z.input<typeof inboxMessageSearchSchema>) {
@@ -191,7 +208,7 @@ export class SearchService {
       const reranker = await this.ai.active("reranker");
       const top = reranker ? await lookup(rerankLimit) : [];
       if (reranker && top.length > 1) {
-        const documents = await this.db.select({ id: messages.id, text: snippet(data.query, 4200) })
+        const documents = await this.db.select({ id: messages.id, text: snippet(actor, data.query, 4200) })
           .from(messageSearchDocuments).innerJoin(messages, eq(messages.id, messageSearchDocuments.messageId))
           .innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.organizationId, messages.organizationId)))
           .where(and(this.scope(actor, data), inArray(messages.id, top.map(({ id }) => id))));
@@ -342,16 +359,19 @@ export class SearchService {
   private async lexicalLookup(actor: ActorContext, input: Query, limit: number, engine: Engine, cursor?: LexicalCursor) {
     const { score, matches } = lexicalRanking(input.query, engine === "bm25");
     const ranked = this.db.$with("ranked_search").as(this.db.select({
-      ...summary, snippet: snippet(input.query, 320).as("snippet"),
+      ...summary, snippet: snippet(actor, input.query, 320).as("snippet"),
       cursorAt: sql`date_trunc('milliseconds', ${messages.messageAt})`.as("cursor_at"),
       score: sql<number>`${score}::double precision`.mapWith(Number).as("score"),
     }).from(messageSearchDocuments).innerJoin(messages, eq(messages.id, messageSearchDocuments.messageId))
       .innerJoin(inboxes, and(eq(inboxes.id, messages.inboxId), eq(inboxes.organizationId, messages.organizationId)))
       .where(and(this.scope(actor, input), matches)));
-    const page = cursor ? sql`(${ranked.score}, ${ranked.cursorAt}, ${ranked.id}) <
+    // Choose winners from the entire ranking before seeking past the cursor.
+    const hits = input.byThread ? this.db.selectDistinctOn([ranked.threadId]).from(ranked)
+      .orderBy(ranked.threadId, desc(ranked.score), desc(ranked.cursorAt), desc(ranked.id)).as("thread_hits") : ranked;
+    const page = cursor ? sql`(${hits.score}, ${hits.cursorAt}, ${hits.id}) <
       (${cursor.score}::double precision, ${cursor.at}::timestamptz, ${cursor.id})` : undefined;
-    const rows = await this.db.with(ranked).select().from(ranked).where(page)
-      .orderBy(desc(ranked.score), desc(ranked.cursorAt), desc(ranked.id)).limit(limit);
+    const rows = await this.db.with(ranked).select().from(hits).where(page)
+      .orderBy(desc(hits.score), desc(hits.cursorAt), desc(hits.id)).limit(limit);
     return rows.map(({ cursorAt: _cursorAt, ...row }) => dto(row));
   }
 
@@ -392,13 +412,16 @@ export class SearchService {
       id: sql<string>`candidate.id`.as("ranked_message_id"),
       score: sql<number>`sum(1::double precision / (60 + candidate.rank))`.mapWith(Number).as("score"),
     }).from(sql`(select * from ${lexical} union all select * from ${semantic}) candidate`).groupBy(sql`candidate.id`));
+    const hits = input.byThread ? this.db.selectDistinctOn([messages.threadId], { id: fused.id, score: fused.score })
+      .from(fused).innerJoin(messages, eq(messages.id, fused.id))
+      .orderBy(messages.threadId, desc(fused.score), asc(messages.id)).as("thread_hits") : fused;
     const rows = await this.db.with(lexical, semantic, fused)
-      .select({ ...summary, snippet: snippet(input.query, 320), score: fused.score }).from(fused)
-      .innerJoin(messages, eq(messages.id, fused.id)).innerJoin(messageSearchDocuments, fromDocuments)
+      .select({ ...summary, snippet: snippet(actor, input.query, 320), score: hits.score }).from(hits)
+      .innerJoin(messages, eq(messages.id, hits.id)).innerJoin(messageSearchDocuments, fromDocuments)
       .innerJoin(inboxes, inInbox).where(and(scope, after
-        ? sql`(${fused.score} < ${after.score} or (${fused.score} = ${after.score} and ${messages.id} > ${after.id}))`
+        ? sql`(${hits.score} < ${after.score} or (${hits.score} = ${after.score} and ${messages.id} > ${after.id}))`
         : undefined))
-      .orderBy(desc(fused.score), asc(messages.id)).limit(limit);
+      .orderBy(desc(hits.score), asc(messages.id)).limit(limit);
     return rows.map(dto);
   }
 

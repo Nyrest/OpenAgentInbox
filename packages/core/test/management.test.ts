@@ -470,7 +470,7 @@ test("metrics distinguish recipients, attempts, provider acceptance and known ou
     { ...base, id: "send-acceptance", rawStorageKey: "metrics/acceptance.eml", status: "sent", direction: "outbound", messageAt: now },
     { ...base, id: "queued", rawStorageKey: "metrics/queued.eml", status: "queued", direction: "outbound", messageAt: now },
     { ...base, id: "scheduled", rawStorageKey: "metrics/scheduled.eml", status: "queued", direction: "outbound", messageAt: now },
-    { ...base, id: "received", rawStorageKey: "metrics/received.eml", status: "received", direction: "inbound", messageAt: now,
+    { ...base, id: "received", rawStorageKey: "metrics/received.eml", status: "received", direction: "inbound", messageAt: now, createdAt: now,
       inboundProviderConnectionId: "metrics-receive" },
     { ...base, id: "prior", rawStorageKey: "metrics/prior.eml", status: "sent", direction: "outbound", messageAt: prior },
   ]);

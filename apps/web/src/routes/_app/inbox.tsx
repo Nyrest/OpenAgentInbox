@@ -124,6 +124,39 @@ const VIEW_TABS: { key: InboxView; icon: typeof InboxIcon }[] = [
   { key: 'scheduled', icon: Clock },
 ]
 
+type MessageLocator = { inboxId: string; messageId: string }
+
+export function visibleMessage(selection: MessageLocator | null, isDraftView: boolean) {
+  return isDraftView ? null : selection
+}
+
+export async function latestDraft<T>(generation: { current: number }, request: Promise<T>, open: (draft: T) => void) {
+  const id = ++generation.current
+  let draft: T
+  try {
+    draft = await request
+  } catch (error) {
+    if (id === generation.current) throw error
+    return
+  }
+  if (id === generation.current) open(draft)
+}
+
+export function markOpenedMessage(
+  opened: { current: MessageLocator | null },
+  selected: MessageLocator | null,
+  detail: Pick<Awaited<ReturnType<typeof getMessage>>, 'id' | 'inboxId' | 'readAt' | 'direction'> | undefined,
+  viewer: boolean,
+  markRead: (locator: MessageLocator) => void,
+) {
+  if (selected && opened.current?.inboxId === selected.inboxId && opened.current.messageId === selected.messageId) return
+  opened.current = null
+  if (!selected || detail?.id !== selected.messageId || detail.inboxId !== selected.inboxId) return
+  // Consume even read messages so a later explicit Mark unread sticks.
+  opened.current = selected
+  if (!viewer && !detail.readAt && detail.direction === 'inbound') markRead(selected)
+}
+
 type ListRow = {
   id: string
   inboxId: string
@@ -230,12 +263,13 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
   const [criteria, setCriteria] = useState<InboxFilterCriteria>()
   const [searchInput, setSearchInput] = useState('')
   const [debouncedQuery] = useDebouncedValue(searchInput.trim(), { wait: 300 })
-  const [selection, setSelectedLocator] = useState<{ inboxId: string; messageId: string } | null>(
+  const [selection, setSelectedLocator] = useState<MessageLocator | null>(
     routeSearch.inboxId && routeSearch.messageId
       ? { inboxId: routeSearch.inboxId, messageId: routeSearch.messageId }
       : null,
   )
   const [composeOpen, setComposeOpen] = useState(false)
+  const composeGeneration = useRef(0)
   const [composeMode, setComposeMode] = useState<ComposeMode>({ kind: 'new' })
   const [newLabelName, setNewLabelName] = useState('')
   const [labelMenuOpen, setLabelMenuOpen] = useState(false)
@@ -337,9 +371,8 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
   const inboxMap = useMemo(() => new Map(inboxes.map((i) => [i.id, i])), [inboxes])
   const effectiveInboxId = routeSearch.inboxId && (!inboxesQuery.isSuccess || inboxMap.has(routeSearch.inboxId)) ? routeSearch.inboxId : undefined
   const selectedInboxId = effectiveInboxId ?? 'all'
-  const selectedLocator = selection && inboxMap.has(selection.inboxId) ? selection : null
-
   const isDraftView = view === 'drafts' || view === 'scheduled'
+  const selectedLocator = visibleMessage(selection && inboxMap.has(selection.inboxId) ? selection : null, isDraftView)
   const folder = isDraftView ? 'inbox' : view
   const isSearching = !isDraftView && Boolean(debouncedQuery)
   const browse = { organizationId: organizationId ?? undefined, inboxId: effectiveInboxId, folder, criteria }
@@ -456,13 +489,12 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
     void queryClient.prefetchQuery(labelsOptions(inboxId))
   }
 
-  function selectRow(row: Pick<ListRow, 'inboxId' | 'id' | 'readAt' | 'direction'>) {
+  function selectRow(row: Pick<ListRow, 'inboxId' | 'id'>) {
     const locator = { inboxId: row.inboxId, messageId: row.id }
     setSelectedLocator(locator)
     setNewLabelName('')
     setLabelMenuOpen(false)
     setDetailsOpen(false)
-    if (!viewer && !row.readAt && row.direction === 'inbound') void toggleState({ read: true }, locator, true)
   }
 
   const selectedIndex = useMemo(
@@ -489,20 +521,24 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
     if (prev) selectRow(prev)
   }, { enabled: shortcutsEnabled })
 
-  useHotkey('C', () => {
-    setComposeMode({ kind: 'new', defaultInboxId: effectiveInboxId })
+  const openCompose = useCallback((mode: ComposeMode) => {
+    composeGeneration.current++
+    setComposeMode(mode)
     setComposeOpen(true)
+  }, [])
+
+  useHotkey('C', () => {
+    openCompose({ kind: 'new', defaultInboxId: effectiveInboxId })
   }, { enabled: dialogsClosed && canCompose })
 
   useHotkey('R', () => {
     if (!detailQuery.data) return
-    setComposeMode({
+    openCompose({
       kind: 'reply',
       inboxId: detailQuery.data.inboxId,
       messageId: detailQuery.data.id,
       subject: detailQuery.data.subject,
     })
-    setComposeOpen(true)
   }, { enabled: shortcutsEnabled && canCompose && Boolean(detailQuery.data) })
 
   useHotkey('/', (e) => {
@@ -520,10 +556,9 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
 
   useEffect(() => {
     if (routeSearch.compose && canCompose) {
-      setComposeMode({ kind: 'new', defaultInboxId: effectiveInboxId })
-      setComposeOpen(true)
+      openCompose({ kind: 'new', defaultInboxId: effectiveInboxId })
     }
-  }, [routeSearch.compose, canCompose, effectiveInboxId])
+  }, [routeSearch.compose, canCompose, effectiveInboxId, openCompose])
 
   async function toggleState(patch: StatePatch, locator = selectedLocator, automatic = false) {
     if (!locator || pendingStates[locator.messageId]) return
@@ -608,15 +643,14 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
     }
   }
 
-  async function handleOpenDraft(inboxId: string, draftId: string) {
-    try {
-      const draft = await getDraft({ data: { inboxId, draftId } })
+  function handleOpenDraft(inboxId: string, draftId: string) {
+    return latestDraft(composeGeneration, getDraft({ data: { inboxId, draftId } }), draft => {
       const byKind = (kind: 'to' | 'cc' | 'bcc') =>
         draft.recipients
           .filter((r) => r.kind === kind)
           .map((r) => r.email)
           .join(', ')
-      setComposeMode({
+      openCompose({
         kind: 'draft',
         inboxId,
         draftId: draft.id,
@@ -629,13 +663,33 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
         htmlBody: draft.htmlBody ?? '',
         attachments: draft.attachments,
       })
-      setComposeOpen(true)
-    } catch {
+    }).catch(() => {
       notify(t('common.unexpectedError'), 'error')
-    }
+    })
   }
 
   const detail = detailQuery.data
+  const opened = useRef<typeof selectedLocator>(null)
+  useEffect(() => {
+    markOpenedMessage(opened, selectedLocator, detail, viewer, locator => {
+      void toggleState({ read: true }, locator, true)
+    })
+  }, [selectedLocator, detail, viewer])
+
+  const backToList = selectedLocator && (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      className="lg:hidden"
+      onClick={() => {
+        returnToRow.current = selectedLocator.messageId
+        setSelectedLocator(null)
+      }}
+      aria-label={t('common.back')}
+    >
+      <ArrowLeft className="size-4" />
+    </Button>
+  )
   const deliveryFeedback = detail?.direction === 'outbound' && (
     <DeliveryFeedback status={detail.status}
       responseCode={'responseCode' in detail ? detail.responseCode : undefined}
@@ -700,7 +754,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
       <div className="rounded-2xl border border-border/80 bg-card card-elevated px-3.5 py-2.5 space-y-2 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="ghost" size="sm" className="h-9 px-2.5 gap-1.5 text-muted-foreground hover:text-foreground" asChild>
-            <Link to="/inboxes">
+            <Link to="/inboxes" aria-label={t('inboxes.backToInboxes')}>
               <ArrowLeft className="size-3.5" />
               <span className="hidden sm:inline">{t('inboxes.backToInboxes')}</span>
             </Link>
@@ -788,10 +842,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
           <Button
             size="sm"
             className="h-9 rounded-xl"
-            onClick={() => {
-              setComposeMode({ kind: 'new', defaultInboxId: effectiveInboxId })
-              setComposeOpen(true)
-            }}
+            onClick={() => openCompose({ kind: 'new', defaultInboxId: effectiveInboxId })}
             disabled={!canCompose}
           >
             <PenSquare className="size-3.5" />
@@ -1089,6 +1140,9 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
               selectedLocator ? 'flex' : 'hidden lg:flex',
             )}
           >
+            {(detailQuery.isLoadingError || detailQuery.isLoading || !detail) && selectedLocator && (
+              <div className="px-5 py-3 lg:hidden">{backToList}</div>
+            )}
             {!selectedLocator ? (
               <div className="flex-1 flex items-center justify-center p-8">
                 <div className="flex flex-col items-center text-center max-w-xs">
@@ -1114,31 +1168,19 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                 {/* Detail Toolbar */}
                 <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-b border-border/70 shrink-0">
                   <div className="flex items-center gap-1.5">
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="lg:hidden"
-                      onClick={() => {
-                        returnToRow.current = selectedLocator.messageId
-                        setSelectedLocator(null)
-                      }}
-                      aria-label={t('common.back')}
-                    >
-                      <ArrowLeft className="size-4" />
-                    </Button>
+                    {backToList}
                     {canCompose && (
                       <>
                         <Button
                           variant="outline"
                           size="sm"
                           onClick={() => {
-                            setComposeMode({
+                            openCompose({
                               kind: 'reply',
                               inboxId: detail.inboxId,
                               messageId: detail.id,
                               subject: detail.subject,
                             })
-                            setComposeOpen(true)
                           }}
                         >
                           <Reply className="size-3.5" />
@@ -1148,14 +1190,13 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                           variant="ghost"
                           size="sm"
                           onClick={() => {
-                            setComposeMode({
+                            openCompose({
                               kind: 'reply',
                               inboxId: detail.inboxId,
                               messageId: detail.id,
                               replyAll: true,
                               subject: detail.subject,
                             })
-                            setComposeOpen(true)
                           }}
                         >
                           <ReplyAll className="size-3.5" />
@@ -1165,13 +1206,12 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
                           variant="ghost"
                           size="sm"
                           onClick={() => {
-                            setComposeMode({
+                            openCompose({
                               kind: 'forward',
                               inboxId: detail.inboxId,
                               messageId: detail.id,
                               subject: detail.subject,
                             })
-                            setComposeOpen(true)
                           }}
                         >
                           <Forward className="size-3.5" />
@@ -1517,6 +1557,7 @@ function InboxPage({ organizationId, viewer }: { organizationId: string; viewer:
       <ComposeDialog
         open={composeOpen}
         onOpenChange={(next) => {
+          if (!next) composeGeneration.current++
           setComposeOpen(next)
           if (!next && routeSearch.compose) {
             void navigate({

@@ -159,8 +159,8 @@ test('webhook rejections preserve HTTP status and log only safe diagnostics once
     await check(disabled.id, 404, 'receive_disabled')
     await check(id, 400, 'invalid_request')
     await check(id, 401, 'invalid_signature', 'sensitive@example.org')
-    await check(id, 400, 'too_large', 'x', { 'content-length': '900000' })
-    await check(id, 400, 'too_large', 'x'.repeat(512 * 1024 + 1))
+    await check(id, 413, 'too_large', 'x', { 'content-length': '900000' })
+    await check(id, 413, 'too_large', 'x'.repeat(512 * 1024 + 1))
   } finally {
     warn.mockRestore()
   }

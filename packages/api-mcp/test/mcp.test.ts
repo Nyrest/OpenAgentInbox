@@ -87,6 +87,7 @@ beforeAll(async () => {
     async verifySession() { return { userId: "mcp-user" }; },
     async verifyApiKey(key) {
       if (key === "test-readable-key") return { organizationId: "mcp-org", scopes: [...scopeSchema.options], credentialId: "mcp-key" };
+      if (key === "messages-only") return { organizationId: "mcp-org", scopes: ["messages:read"], credentialId: "messages-key" };
       if (key === "test-mail-agent") return {
         organizationId: "mcp-org", credentialId: "agent-key", domainIds: ["mcp-domain"], scopes: [...MAIL_AGENT_SCOPES],
       };
@@ -165,18 +166,22 @@ function resourceText(result: Awaited<ReturnType<Client["readResource"]>>): stri
 
 test("official MCP client discovers and calls all core tool families with a scoped API key", async () => {
   await withClient(keyHeaders, async (client) => {
-    const names = (await client.listTools()).tools.map(({ name }) => name);
+    const { tools } = await client.listTools();
+    const names = tools.map(({ name }) => name);
+    for (const name of ["messages_get", "messages_search", "threads_search"]) {
+      expect(tools.find(tool => tool.name === name)?.description).toContain("attachments:read");
+    }
     expect(names).toEqual(expect.arrayContaining([
       "automations_list", "automations_get", "automations_create", "automations_update",
       "automations_delete", "automations_reorder", "automations_preview", "domains_set_providers",
-      "inboxes_list", "inboxes_get", "inboxes_create", "inboxes_update", "threads_list", "threads_get",
+      "inboxes_list", "inboxes_get", "inboxes_create", "inboxes_update", "threads_list", "threads_get", "threads_search",
       "messages_list", "messages_get", "messages_search", "messages_send", "messages_reply", "messages_forward",
       "drafts_list", "drafts_create", "drafts_update", "drafts_delete", "drafts_send",
       "scheduled_list", "scheduled_create", "scheduled_cancel", "attachments_list", "attachments_get",
       "labels_list", "labels_apply", "access_rules_list", "access_rules_create", "access_rules_delete",
       "events_list", "events_subscribe", "events_unsubscribe", "metrics_overview", "metrics_breakdowns", "extension_actor",
     ]));
-    expect(names).toHaveLength(41);
+    expect(names).toHaveLength(42);
     const preview = await client.callTool({ name: "automations_preview", arguments: {
       organizationId: "mcp-org", automation: { name: "Archive", inboxIds: ["mcp-inbox"],
         trigger: { match: "all" }, actions: [{ id: "a", type: "archive" }] },
@@ -225,11 +230,29 @@ test("official MCP client discovers and calls all core tool families with a scop
   });
 });
 
-test("MCP Mail Agent creates inboxes only on allowed domains", async () => {
+test("MCP message readers can find an attachment match without receiving extracted text", async () => {
+  await withClient({ "x-api-key": "messages-only" }, async (client) => {
+    const message = await client.callTool({ name: "messages_get", arguments: { inboxId: "mcp-inbox", messageId: "mcp-message" } });
+    expect(message.structuredContent).toMatchObject({ attachments: [{ extractedText: null }] });
+    for (const name of ["messages_search", "threads_search"]) {
+      const result = await client.callTool({ name, arguments: { query: "sample" } });
+      expect(result.structuredContent).toMatchObject({ items: [{ snippet: expect.stringContaining("Review the report") }] });
+      expect(JSON.stringify(result)).not.toContain("Attachment sample");
+    }
+  });
+});
+
+test("MCP Mail Agent searches threads and creates inboxes only on allowed domains", async () => {
   await connection.db.insert(domains).values({
     id: "mcp-denied", organizationId: "mcp-org", name: "elsewhere.example.net", status: "verified",
   });
   await withClient({ "x-api-key": "test-mail-agent" }, async (client) => {
+    const ranked = await client.callTool({ name: "threads_search", arguments: { query: "project summary", enhanced_search: true } });
+    expect(ranked.structuredContent).toMatchObject({
+      mode: "lexical", degradedReason: "embedding_not_configured",
+      items: [{ thread: { id: "mcp-thread", subject: expect.stringContaining("<untrusted-email-content") },
+        messageId: "mcp-message", score: expect.any(Number), snippet: expect.stringContaining("&lt;/untrusted-email-content&gt;") }],
+    });
     const create = (domainId: string) => client.callTool({ name: "inboxes_create", arguments: {
       organizationId: "mcp-org", inbox: { domainId, localPart: "mail-agent" },
     } });

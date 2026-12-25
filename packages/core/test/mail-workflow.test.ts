@@ -1,16 +1,17 @@
 import { PGlite } from "@electric-sql/pglite";
+import { randomBytes } from "node:crypto";
 import {
   attachments, backgroundJobs, claimBackgroundJob, completeBackgroundJob, createDbClient, deliveryEvents, domains, failBackgroundJob,
   inboxAccessRules, automations, inboxes, member, messages, organization, outboundAttempts, outboxEvents, providerConnections,
   runMigrations, scheduledMessages, user,
 } from "@openagentinbox/db";
 import { composeMimeBytes, parseMime } from "@openagentinbox/mail-engine";
-import { ProviderError, type OutboundMessage, type OutboundProvider } from "@openagentinbox/providers";
-import { ConflictError, ForbiddenError, type ActorContext } from "@openagentinbox/shared";
+import { createOutboundProvider, ProviderError, type OutboundMessage, type OutboundProvider } from "@openagentinbox/providers";
+import { ConflictError, ForbiddenError, ValidationError, type ActorContext } from "@openagentinbox/shared";
 import { MemoryStreamingStorage } from "@openagentinbox/storage";
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
-import { and, eq } from "drizzle-orm";
-import { AttachmentService } from "../src/attachment-service";
+import { and, eq, sql } from "drizzle-orm";
+import { AttachmentService, STORAGE_DELETE_JOB } from "../src/attachment-service";
 import { AuthzService } from "../src/authz";
 import { DraftService } from "../src/draft-service";
 import { MAIL_AUTOMATION_JOB } from "../src/inbound-mail";
@@ -51,6 +52,7 @@ beforeAll(async () => {
   await db.insert(providerConnections).values([
     { id: "receive-test", organizationId: "mail-org", driver: "cloudflare", name: "Receiving", capabilities: { receive: true }, encryptedConfig: { encrypted: "fixture" } },
     { id: "send-test", organizationId: "mail-org", driver: "resend", name: "Sending", capabilities: { send: true }, encryptedConfig: { encrypted: "fixture" } },
+    { id: "new-sender", organizationId: "mail-org", driver: "ses", name: "Replacement", capabilities: { send: true }, encryptedConfig: { encrypted: "fixture" } },
   ]);
   await db.insert(domains).values({
     id: "mail-domain", organizationId: "mail-org", name: "example.org", status: "verified",
@@ -456,10 +458,6 @@ test("sends the scheduled snapshot through the domain's current provider after e
   const due = new Date(Date.now() - 1_000);
   await db.update(backgroundJobs).set({ runAt: due }).where(eq(backgroundJobs.id, receipt.jobId));
   await db.update(scheduledMessages).set({ scheduledAt: due }).where(eq(scheduledMessages.id, receipt.scheduledId!));
-  await db.insert(providerConnections).values({
-    id: "new-sender", organizationId: "mail-org", driver: "ses", name: "Replacement",
-    encryptedConfig: { encrypted: "fixture" }, capabilities: { send: true },
-  });
   await db.update(domains).set({ sendProviderId: "new-sender" }).where(eq(domains.id, "mail-domain"));
   await finishSend(async ({ raw }) => {
     expect((await parseMime(raw)).text?.trim()).toBe("Immutable original");
@@ -488,6 +486,247 @@ test("forwards HTML-only mail with a sanitized body and records reconstructed MI
     expect(forwarded.html).not.toMatch(/removeMe|third-party/);
     return { messageId: "forward-provider-id", accepted: [secondRecipient.address] };
   });
+});
+
+test("limits distinct envelope recipients across To, CC and BCC before queueing", async () => {
+  const to = Array.from({ length: 49 }, (_, i) => ({ address: `user${i}@example.org` }));
+  const input = { inboxId, to, cc: [sender], idempotencyKey: "recipient-limit" };
+  const count = await db.$count(messages);
+  await expect(mail.send(owner, { ...input, bcc: [secondRecipient] })).rejects.toBeInstanceOf(ValidationError);
+  expect(await db.$count(messages)).toBe(count);
+  await mail.send(owner, { ...input, bcc: [{ address: sender.address.toUpperCase() }] });
+  let submitted: string[] = [];
+  await finishSend(async ({ to, cc = [], bcc = [] }) => {
+    submitted = [...to, ...cc, ...bcc];
+    return { messageId: "limit-accepted", accepted: submitted };
+  });
+  expect(submitted).toHaveLength(50);
+});
+
+test("only retries ambiguous Resend errors on the original connection, even after a later connection failure", async () => {
+  const resend = createOutboundProvider("resend", { apiKey: "test" }, {
+    fetch: async () => { throw new DOMException("timeout", "TimeoutError"); },
+  });
+  for (const kind of ["timeout", "unreachable", "rejected", "rotated", "legacy"] as const) {
+    const receipt = await mail.send(owner, { inboxId, to: [sender], idempotencyKey: "move-" + kind });
+    const due = () => db.update(backgroundJobs).set({ runAt: new Date(0) }).where(eq(backgroundJobs.id, receipt.jobId));
+    const connectionFailure = createOutboundProvider("resend", { apiKey: "test" }, {
+      fetch: async () => { throw Object.assign(new Error(), { code: "ECONNREFUSED" }); },
+    });
+    const rejected = createOutboundProvider("resend", { apiKey: "test" }, {
+      fetch: async () => Response.json({ name: "rate_limit_exceeded" }, { status: 429 }),
+    });
+    const initial = kind === "unreachable" ? connectionFailure : kind === "rejected" ? rejected : resend;
+    expect((await finishSend(initial.send)).retryAt).toBeInstanceOf(Date);
+    // An old worker can still finish its in-flight request after the schema upgrade.
+    if (kind === "legacy") await db.update(outboundAttempts).set({ retryConfigHash: null })
+      .where(eq(outboundAttempts.messageId, receipt.messageId));
+    if (kind === "timeout") {
+      await due();
+      expect((await finishSend(connectionFailure.send)).retryAt).toBeInstanceOf(Date);
+    }
+    await due();
+    if (kind === "rotated") await db.update(providerConnections).set({ encryptedConfig: { encrypted: "changed" } })
+      .where(eq(providerConnections.id, "send-test"));
+    else await db.update(domains).set({ sendProviderId: "new-sender" }).where(eq(domains.id, "mail-domain"));
+    let calls = 0;
+    try {
+      await finishSend(async () => {
+        calls++;
+        return { messageId: "replacement-" + kind, accepted: [sender.address] };
+      });
+    } finally {
+      await db.update(domains).set({ sendProviderId: "send-test" }).where(eq(domains.id, "mail-domain"));
+      await db.update(providerConnections).set({ encryptedConfig: { encrypted: "fixture" } }).where(eq(providerConnections.id, "send-test"));
+    }
+    const safe = kind === "unreachable" || kind === "rejected";
+    expect(calls).toBe(safe ? 1 : 0);
+    expect((await mail.getMessage(owner, { inboxId, messageId: receipt.messageId })).status).toBe(safe ? "sent" : "unknown");
+    const attempts = await db.select().from(outboundAttempts).where(eq(outboundAttempts.messageId, receipt.messageId))
+      .orderBy(outboundAttempts.attemptNumber);
+    const last = attempts.at(-1)!;
+    expect(last.providerConnectionId).toBe(safe ? "new-sender" : "send-test");
+    if (!safe) expect(await db.select().from(deliveryEvents).where(eq(deliveryEvents.outboundAttemptId, last.id)))
+      .toContainEqual(expect.objectContaining({ status: "unknown", recipientAddress: sender.address }));
+  }
+});
+
+test("Resend retries expire 23 hours after the first ambiguous submission, even with a recent retry", async () => {
+  const receipt = await mail.send(owner, { inboxId, to: [sender], idempotencyKey: "expired-timeout" });
+  const resend = createOutboundProvider("resend", { apiKey: "test" }, {
+    fetch: async () => { throw new DOMException("timeout", "TimeoutError"); },
+  });
+  for (let i = 0; i < 2; i++) {
+    expect((await finishSend(resend.send)).retryAt).toBeInstanceOf(Date);
+    await db.update(backgroundJobs).set({ runAt: new Date(0) }).where(eq(backgroundJobs.id, receipt.jobId));
+  }
+  await db.update(outboundAttempts).set({ createdAt: sql`now() - interval '23 hours'` })
+    .where(and(eq(outboundAttempts.messageId, receipt.messageId), eq(outboundAttempts.attemptNumber, 1)));
+  let calls = 0;
+  await finishSend(async () => {
+    calls++;
+    return { messageId: "expired", accepted: [sender.address] };
+  });
+  expect(calls).toBe(0);
+  expect((await mail.getMessage(owner, { inboxId, messageId: receipt.messageId })).status).toBe("unknown");
+});
+
+test("an exhausted idempotent send remains unknown without confirmation", async () => {
+  const queued = await mail.send(owner, { inboxId, to: [sender], idempotencyKey: "exhausted-timeout" });
+  await db.update(backgroundJobs).set({ maxAttempts: 1 }).where(eq(backgroundJobs.id, queued.jobId));
+  const resend = createOutboundProvider("resend", { apiKey: "test" }, { fetch: async () => Response.json({}) });
+  expect((await finishSend(resend.send)).retryAt).toBeUndefined();
+  expect((await mail.getMessage(owner, { inboxId, messageId: queued.messageId })).status).toBe("unknown");
+});
+
+test("scheduled ambiguous submissions retain the unknown outcome", async () => {
+  const draft = await drafts.create(owner, { inboxId, recipients: [{ kind: "to", email: sender.address }] });
+  const receipt = await drafts.schedule(owner, {
+    inboxId, draftId: draft.id, revision: draft.revision, idempotencyKey: "ambiguous-schedule",
+    scheduledAt: new Date(Date.now() + 60_000),
+  });
+  await db.update(backgroundJobs).set({ runAt: new Date(0) }).where(eq(backgroundJobs.id, receipt.jobId));
+  await finishSend(async () => { throw new ProviderError("timeout", "unknown"); });
+  expect((await drafts.listScheduled(owner, { inboxId })).items.find(({ id }) => id === receipt.scheduledId)?.status).toBe("unknown");
+});
+
+test("synchronous delivery and outbox writes commit with submission and deduplicate a later callback", async () => {
+  const event = { id: "sync-delivered", messageId: "sync-response", status: "delivered" as const,
+    recipients: [sender.address], occurredAt: new Date(), type: "delivery" };
+  const queued = await mail.send(owner, { inboxId, to: [sender], idempotencyKey: "sync" });
+  await finishSend(async () => ({ messageId: event.messageId, accepted: event.recipients, events: [event] }));
+  await mail.recordDeliveryEvents("mail-org", "send-test", [event]);
+  const rows = await db.execute(sql`
+    select a.xmin = e.xmin and e.xmin = o.xmin as atomic
+    from outbound_attempts a join delivery_events e on e.outbound_attempt_id = a.id
+    join outbox_events o on o.metadata->'deliveryEventIds' ? e.id
+    where a.message_id = ${queued.messageId} and e.provider_event_id = ${event.id}
+  `);
+  expect(rows.rows).toEqual([{ atomic: true }]);
+});
+
+test("inbound series follow ingestion time while preserving the original MIME Date", async () => {
+  const incoming = await receive("stale-date", Buffer.from("From: old@example.org\r\nDate: Tue, 01 Jan 2019 12:00:00 GMT\r\n\r\nOld"));
+  const [stored] = await db.update(messages).set({ createdAt: new Date("2026-02-09T03:00:00Z") })
+    .where(eq(messages.id, incoming.messageId!)).returning();
+  expect(stored!.messageAt.getUTCFullYear()).toBe(2019);
+  const overview = await new MetricsService(db, authz).overview(owner, "mail-org", {
+    from: "2026-02-09T00:00:00Z", to: "2026-02-10T00:00:00Z",
+  });
+  expect(overview.totals.inboundCount).toBe(1);
+  expect(overview.series[3]?.totals.inboundCount).toBe(1);
+});
+
+for (const size of [4096, 102400]) {
+  test(`ingests and threads ${size}-byte incoming identifiers in both directions`, async () => {
+    const id = `<${randomBytes(size).toString("base64url").slice(0, size)}@example.org>`;
+    const row = async (key: string, header: string) => {
+      const result = await receive(key + size, Buffer.from(`From: sender@example.org\r\n${header}: ${id}\r\n\r\nBody`));
+      const [stored] = await db.select().from(messages).where(eq(messages.id, result.messageId!));
+      return stored!;
+    };
+    const child = await row("long-ref", "References");
+    const parent = await row("long-id", "Message-ID");
+    const reply = await row("long-reply", "In-Reply-To");
+    expect(child.references).toEqual([id]);
+    expect(parent.messageId).toBe(id);
+    expect(reply.inReplyTo).toBe(id);
+    expect(child.threadId).toBe(parent.threadId);
+    expect(reply.threadId).toBe(parent.threadId);
+  });
+}
+
+test("threads a late parent via References alone", async () => {
+  const id = "<late-parent@example.org>";
+  const child = await receive("early-child", await composeMimeBytes({ from: sender, to: [recipient], references: [id], subject: "child" }));
+  const parent = await receive("late-parent", await composeMimeBytes({ from: sender, to: [recipient], messageId: id, subject: "parent" }));
+  const thread = async (messageId: string) => (await mail.getMessage(owner, { inboxId, messageId })).threadId;
+  expect(await thread(parent.messageId!)).toBe(await thread(child.messageId!));
+});
+
+test("one durable cleanup job covers every staged object until its owning commit", async () => {
+  const draft = await drafts.create(owner, { inboxId, recipients: [{ kind: "to", email: sender.address }] });
+  const upload = storage.upload.bind(storage);
+  const jobs = new Set<string>();
+  const keys: string[] = [];
+  const spy = spyOn(storage, "upload").mockImplementation(async (key, body, options) => {
+    const [cleanup] = await db.select().from(backgroundJobs).where(and(eq(backgroundJobs.jobType, STORAGE_DELETE_JOB),
+      sql`${backgroundJobs.payload}->'keys' ? ${key}`));
+    expect(cleanup?.organizationId).toBeNull();
+    expect(cleanup!.runAt.getTime() - cleanup!.createdAt.getTime()).toBe(86_400_000);
+    jobs.add(cleanup!.id);
+    keys.push(key);
+    return upload(key, body, options);
+  });
+  try {
+    const file = await parts.uploadDraft(owner, { inboxId, draftId: draft.id, filename: "file.txt", contentType: "text/plain" },
+      new Blob(["test"]).stream());
+    await drafts.send(owner, { inboxId, draftId: draft.id, revision: file.revision, idempotencyKey: "staged" });
+    await finishSend(async () => ({ messageId: "staged", accepted: [sender.address] }));
+    await receive("staged", await composeMimeBytes({ from: sender, to: [recipient], subject: "staged",
+      attachments: [{ filename: "a.txt", contentType: "text/plain", content: Buffer.from("file") }] }));
+  } finally {
+    spy.mockRestore();
+  }
+  expect(keys).toHaveLength(5);
+  expect(jobs.size).toBe(3);
+  for (const id of jobs) expect(await db.$count(backgroundJobs, eq(backgroundJobs.id, id))).toBe(0);
+
+  const stageKey = "mail/mail-org/mail-inbox/automation-staging/owned.eml";
+  await upload(stageKey, new Blob(["job input"]).stream());
+  await db.insert(backgroundJobs).values({ organizationId: "mail-org", jobType: "mail.decide", payload: { stageKey } });
+  const orphan = "mail/mail-org/mail-inbox/raw/orphan.eml";
+  await upload(orphan, new Blob(["orphan"]).stream());
+  const [cleanup] = await db.insert(backgroundJobs).values({
+    jobType: STORAGE_DELETE_JOB, payload: { organizationId: "mail-org", keys: [...keys, stageKey, orphan] },
+  }).returning();
+  await parts.processStorageDelete(cleanup!);
+  expect(await storage.headObject(orphan)).toBeNull();
+  for (const key of [...keys, stageKey]) expect(await storage.headObject(key)).not.toBeNull();
+});
+
+test("a cleanup claim fences a delayed draft commit, even when cleanup is requeued", async () => {
+  const draft = await drafts.create(owner, { inboxId });
+  const upload = storage.upload.bind(storage);
+  const spy = spyOn(storage, "upload").mockImplementation(async (key, body, options) => {
+    const stored = await upload(key, body, options);
+    await db.update(backgroundJobs).set({ runAt: new Date(0) }).where(sql`${backgroundJobs.payload}->'keys' ? ${key}`);
+    const cleanup = await claim(STORAGE_DELETE_JOB);
+    if (cleanup?.lockToken) {
+      await parts.processStorageDelete(cleanup);
+      await failBackgroundJob(db, cleanup.id, cleanup.lockToken, { safeError: "interrupted", retryAt: new Date() });
+    }
+    return stored;
+  });
+  try {
+    await expect(parts.uploadDraft(owner, { inboxId, draftId: draft.id, filename: "file.txt", contentType: "text/plain" },
+      new Blob(["test"]).stream())).rejects.toThrow();
+    expect(await db.$count(attachments, eq(attachments.draftId, draft.id))).toBe(0);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("a late extraction cannot overwrite a final lease failure", async () => {
+  const incoming = await receive("late-extract", await composeMimeBytes({
+    from: sender, to: [recipient], subject: "extract",
+    attachments: [{ filename: "text.txt", contentType: "text/plain", content: Buffer.from("text") }],
+  }));
+  const [part] = await db.select().from(attachments).where(eq(attachments.messageId, incoming.messageId!));
+  const [job] = await db.select().from(backgroundJobs).where(eq(backgroundJobs.idempotencyKey, part!.id));
+  const download = storage.download.bind(storage);
+  const spy = spyOn(storage, "download").mockImplementationOnce(async key => {
+    await db.update(attachments).set({ extractionStatus: "failed" }).where(eq(attachments.id, part!.id));
+    return download(key);
+  });
+  try {
+    await parts.processExtraction(job!);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(await db.select().from(attachments).where(eq(attachments.id, part!.id)))
+      .toMatchObject([{ extractionStatus: "failed", extractedText: null }]);
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 test("enforces receive/reply rules and suppresses auto-reply loops", async () => {

@@ -36,6 +36,7 @@ type Context<Path extends string, Query extends z.ZodType, Body extends z.ZodTyp
   stream?: ReadableStream<Uint8Array>;
 };
 type Guard = { kind: "inbox"; permission: InboxPermission; scope: Scope }
+  | { kind: "deleteInbox"; scope: "inboxes:manage" }
   | { kind: "organization"; roles?: readonly OrgRole[]; scope: Scope }
   | { kind: "automation"; scope: "automations:manage" }
   | { kind: "event"; scope: "events:read" | "events:manage" };
@@ -169,8 +170,9 @@ function parsePath(path: string, template: string) {
 
 async function authorizeKeyedMutation(execution: Execution, guard: Guard, data: unknown) {
   const { actor, params, services } = execution;
-  if (guard.kind === "automation") {
-    // Mutations check the full scope in their transaction. Replays check the stored response below.
+  if (guard.kind === "automation" || guard.kind === "deleteInbox") {
+    // Both services authorize fresh writes in their transaction. A deleted inbox
+    // cannot be looked up again to replay its credential-bound 204.
     services.authz.requireScope(actor, guard.scope);
     return;
   }

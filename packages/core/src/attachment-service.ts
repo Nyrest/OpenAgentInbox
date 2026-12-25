@@ -1,20 +1,49 @@
-import { attachments, backgroundJobs, drafts, messages, type Db } from "@openagentinbox/db";
-import { extractAttachmentText, limitMimeSource } from "@openagentinbox/mail-engine";
-import { NotFoundError, ValidationError } from "@openagentinbox/shared";
+import { ATTACHMENT_EXTRACT_JOB, attachments, backgroundJobs, drafts, messages, type Db } from "@openagentinbox/db";
+import { extractAttachmentText, limitMimeSource, MimeSizeLimitError } from "@openagentinbox/mail-engine";
+import { NotFoundError, PayloadTooLargeError, ValidationError } from "@openagentinbox/shared";
 import type { AttachmentBody, AttachmentStorage } from "@openagentinbox/storage";
 import type { ActorContext } from "@openagentinbox/shared";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { AuthzService } from "./authz";
 import { attachmentLocatorSchema, draftAttachmentSchema, messageLocatorSchema, parseMailInput } from "./mail-input";
-import { attachmentMetadata, discardUnreferenced, inlineAttachmentPath, storagePath } from "./mail-storage";
+import { attachmentMetadata, discardUnreferenced, inlineAttachmentPath, storagePath, type MailTransaction } from "./mail-storage";
 
-export const ATTACHMENT_EXTRACT_JOB = "mail.extract";
+export { ATTACHMENT_EXTRACT_JOB };
 export const STORAGE_DELETE_JOB = "mail.storage.delete";
 
 type AttachmentLocator = z.input<typeof attachmentLocatorSchema>;
 type DraftAttachmentInput = z.input<typeof draftAttachmentSchema>;
 type MailJob = typeof backgroundJobs.$inferSelect;
+
+// The platform job survives organization removal. Only an unclaimed job may
+// transfer ownership, even if a cleanup worker failed and requeued it.
+export async function stageUploads(db: Db, organizationId: string, keys: string[]) {
+  const id = crypto.randomUUID();
+  const unclaimed = and(eq(backgroundJobs.id, id), eq(backgroundJobs.status, "pending"), eq(backgroundJobs.attempts, 0));
+  await db.insert(backgroundJobs).values({
+    id, jobType: STORAGE_DELETE_JOB, payload: { organizationId, keys },
+    runAt: sql`now() + interval '24 hours'`, maxAttempts: 24,
+  });
+  return {
+    async add(key: string) {
+      keys.push(key);
+      const [updated] = await db.update(backgroundJobs).set({ payload: { organizationId, keys } })
+        .where(unclaimed).returning({ id: backgroundJobs.id });
+      if (!updated) throw new Error("Staged upload expired");
+    },
+    async commit(tx: MailTransaction) {
+      const [removed] = await tx.delete(backgroundJobs).where(unclaimed).returning({ id: backgroundJobs.id });
+      if (!removed) throw new Error("Staged upload expired");
+    },
+    async discard(storage: AttachmentStorage) {
+      // Wait for an uncertain commit before attempting immediate cleanup.
+      const [cleanup] = await db.select({ id: backgroundJobs.id }).from(backgroundJobs)
+        .where(eq(backgroundJobs.id, id)).for("update").catch(() => []);
+      if (cleanup) await discardUnreferenced({ db, storage }, keys);
+    },
+  };
+}
 
 export class AttachmentService {
   constructor(private readonly db: Db, private readonly authz: AuthzService, private readonly storage: AttachmentStorage) {}
@@ -37,6 +66,7 @@ export class AttachmentService {
     if (!exists) throw new NotFoundError();
     const id = crypto.randomUUID();
     const key = storagePath(organizationId, data.inboxId, `attachment/${id}`);
+    const staged = await stageUploads(this.db, organizationId, [key]);
     try {
       const stored = await this.storage.upload(key, limitMimeSource(body, 40 * 1024 * 1024), { contentType: data.contentType });
       return await this.db.transaction(async (tx) => {
@@ -47,6 +77,7 @@ export class AttachmentService {
         const [count] = await tx.select({ total: sql<number>`count(*)::int` }).from(attachments)
           .where(eq(attachments.draftId, data.draftId));
         if ((count?.total ?? 0) >= 100) throw new ValidationError("A draft can contain up to 100 attachments");
+        await staged.commit(tx);
         const [attachment] = await tx.insert(attachments).values({
           id, draftId: data.draftId, filename: data.filename, mimeType: data.contentType, size: stored.sizeBytes,
           storageKey: key, contentId: data.contentId, contentDisposition: data.contentId ? "inline" : "attachment",
@@ -54,7 +85,8 @@ export class AttachmentService {
         return { attachment, revision: updated.revision };
       });
     } catch (error) {
-      await discardUnreferenced({ db: this.db, storage: this.storage }, [key]);
+      await staged.discard(this.storage);
+      if (error instanceof MimeSizeLimitError) throw new PayloadTooLargeError();
       if (error instanceof RangeError) throw new ValidationError("Attachment exceeds the upload size limit");
       throw error;
     }
@@ -124,17 +156,24 @@ export class AttachmentService {
     signal?.throwIfAborted();
     await this.db.update(attachments)
       .set({ extractionStatus: result.status, extractedText: result.text, updatedAt: new Date() })
-      .where(eq(attachments.id, job.payload.attachmentId));
+      .where(and(eq(attachments.id, job.payload.attachmentId), eq(attachments.extractionStatus, "pending")));
   }
 
   async processStorageDelete(job: MailJob): Promise<void> {
     const organizationId = job.organizationId ?? job.payload.organizationId;
-    if (job.jobType !== STORAGE_DELETE_JOB || typeof job.payload.key !== "string" || typeof organizationId !== "string") return;
-    const key = job.payload.key;
-    if (!key.startsWith(`mail/${encodeURIComponent(organizationId)}/`)) return;
-    const [referenced] = await this.db.select({ id: attachments.id }).from(attachments).where(eq(attachments.storageKey, key));
-    if (referenced) return;
-    const [raw] = await this.db.select({ id: messages.id }).from(messages).where(eq(messages.rawStorageKey, key)).limit(1);
-    if (!raw) await this.storage.delete(key);
+    if (job.jobType !== STORAGE_DELETE_JOB || typeof organizationId !== "string") return;
+    const prefix = `mail/${encodeURIComponent(organizationId)}/`;
+    const keys = (Array.isArray(job.payload.keys) ? job.payload.keys : [job.payload.key])
+      .filter((key): key is string => typeof key === "string" && key.startsWith(prefix));
+    if (!keys.length) return;
+    // Drafts own their objects through the same attachments table as messages.
+    const stageKey = sql<string>`${backgroundJobs.payload}->>'stageKey'`;
+    const referenced = await this.db.select({ key: attachments.storageKey }).from(attachments)
+      .where(inArray(attachments.storageKey, keys))
+      .unionAll(this.db.select({ key: messages.rawStorageKey }).from(messages).where(inArray(messages.rawStorageKey, keys)))
+      .unionAll(this.db.select({ key: stageKey }).from(backgroundJobs)
+        .where(and(ne(backgroundJobs.jobType, STORAGE_DELETE_JOB), inArray(stageKey, keys))));
+    const live = new Set(referenced.map(row => row.key));
+    for (const key of keys) if (!live.has(key)) await this.storage.delete(key);
   }
 }

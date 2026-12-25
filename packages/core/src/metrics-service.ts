@@ -266,7 +266,7 @@ export class MetricsService {
         window recipient_events as (partition by e.outbound_attempt_id, lower(e.recipient_address))
         order by e.outbound_attempt_id, lower(e.recipient_address), (e.status = 'complained'),
           (e.status in ('delivered', 'bounced')) desc, e.occurred_at desc,
-          (e.status <> 'unknown') desc, (e.provider_event_type is not distinct from 'local.retry-abandoned') desc,
+          (e.provider_event_type is not distinct from 'local.retry-abandoned') desc, (e.status <> 'unknown') desc,
           e.created_at desc, e.id desc
       ),
       recipient_attempts as (
@@ -313,13 +313,14 @@ export class MetricsService {
       other_activity as (
         select visible.id as inbox_id, visible.domain_id,
           case when m.direction = 'outbound' then visible.send_provider_id else m.inbound_provider_connection_id end as provider_id,
-          m.message_at as at, m.updated_at as source_updated_at,
+          case when m.direction = 'inbound' then m.created_at else m.message_at end as at, m.updated_at as source_updated_at,
           m.direction = 'inbound' as inbound, (m.status in ('queued', 'sending')) as queued, false as scheduled
         from messages m inner join visible on visible.id = m.inbox_id
-        where m.message_at >= ${from}::timestamptz and m.message_at < ${to}::timestamptz
-          and (m.direction = 'inbound' or (m.status in ('queued', 'sending') and not exists (
+        where (m.direction = 'inbound' and m.created_at >= ${from}::timestamptz and m.created_at < ${to}::timestamptz)
+          or (m.direction = 'outbound' and m.message_at >= ${from}::timestamptz and m.message_at < ${to}::timestamptz
+            and m.status in ('queued', 'sending') and not exists (
             select 1 from active_schedules s where s.inbox_id = m.inbox_id and s.message_id = m.id
-          )))
+          ))
         union all
         select s.inbox_id, s.domain_id, s.send_provider_id, s.created_at, s.updated_at,
           false, false, true

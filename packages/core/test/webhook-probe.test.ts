@@ -25,8 +25,9 @@ test("probe separates challenges and Cloudflare gateway errors from origin respo
     [403, { "cf-mitigated": "challenge" }, "challenged"],
     [429, { "cf-mitigated": "" }, "challenged"],
     [403, html, "challenged"], [503, html, "challenged"], [522, html, "unreachable"],
-    [503, { server: "cloudflare" }, "unreachable"], [403, { server: "cloudflare" }, "reachable"],
-    [503, { "content-type": "text/html" }, "reachable"], [302, { location: "http://localhost/" }, "reachable"],
+    [503, { server: "cloudflare" }, "unreachable"], [403, { server: "cloudflare" }, "unexpected"],
+    [503, { "content-type": "text/html" }, "unexpected"], [302, { location: "http://localhost/" }, "unexpected"],
+    [404, {}, "unexpected"], [200, {}, "unexpected"],
   ] as const) {
     expect(await probeWebhookEndpoint(endpoint, async () => new Response(null, { status, headers }))).toBe(result);
   }

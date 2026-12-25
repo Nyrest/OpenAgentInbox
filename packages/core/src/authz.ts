@@ -50,6 +50,10 @@ export function requireAllowedDomain(actor: ActorContext, domainId: string | und
   }
 }
 
+export function hasScope(actor: ActorContext, scope: Scope): boolean {
+  return actor.credential === "session" || actor.scopes.includes(scope);
+}
+
 export class AuthzService {
   constructor(
     private readonly db: AuthorizationReader,
@@ -119,7 +123,7 @@ export class AuthzService {
   }
 
   requireScope(actor: ActorContext, scope: Scope): void {
-    if (actor.credential !== "session" && !actor.scopes.includes(scope)) throw new ForbiddenError();
+    if (!hasScope(actor, scope)) throw new ForbiddenError();
   }
 
   async requireOrganization(
