@@ -194,7 +194,7 @@ export async function queueOutbound(
       });
     }
     const from = { address: inbox.email, name: inbox.displayName ?? undefined };
-    await storage.upload(rawStorageKey, limitMimeSource(composeMime({
+    const raw = await storage.upload(rawStorageKey, limitMimeSource(composeMime({
       from, to: addresses(recipients, "to"), cc: addresses(recipients, "cc"), bcc: addresses(recipients, "bcc"),
       subject, text, html, messageId: externalId, inReplyTo: mail.inReplyTo, references: mail.references,
       headers, attachments: composeAttachments,
@@ -240,7 +240,7 @@ export async function queueOutbound(
       const date = new Date();
       const threadId = await saveThread(tx, inbox, mail.threadId, subject, [inbox.email, ...recipients.map(({ email }) => email)], date);
       await tx.insert(messages).values({
-        id, organizationId: inbox.organizationId, inboxId: inbox.id, threadId, rawStorageKey, messageId: externalId,
+        id, organizationId: inbox.organizationId, inboxId: inbox.id, threadId, rawStorageKey, rawSize: raw.sizeBytes, messageId: externalId,
         inReplyTo: mail.inReplyTo, references: mail.references ?? [], subject, textBody: text, htmlBody: html,
         sanitizedHtml: html ? sanitizeEmailHtml(html, (cid) => inline.get(cid)) : null, fromAddress: inbox.email,
         fromName: inbox.displayName, recipientSearchText: recipients.map(({ email, name }) => `${email} ${name ?? ""}`).join(" "),
@@ -379,7 +379,7 @@ async function completeSubmission(
   const [updated] = await tx.update(outboundAttempts).set({
     status: outcome.status, providerMessageId: outcome.providerMessageId,
     acceptedAt: outcome.status === "accepted" ? now : null,
-    responseCode: outcome.responseCode, retryConfigHash: outcome.retryConfigHash, updatedAt: now,
+    responseCode: outcome.responseCode, retryConfigHash: outcome.retryConfigHash ?? attempt.retryConfigHash, updatedAt: now,
   }).where(and(eq(outboundAttempts.id, attempt.id), inArray(outboundAttempts.status, ["pending", "unknown"]))).returning();
   if (!updated) return;
   if (outcome.events.length) {
@@ -531,20 +531,27 @@ export async function processOutboundJob(
   const { provider, message, attempt, rows } = submission;
   let outcome: SubmissionOutcome;
   let providerCalled = false;
-  const opened: ReturnType<typeof readStoredObject>[] = [];
+  const opened = new Set<ReturnType<typeof readStoredObject>>();
+  const open = (key: string) => {
+    const stream = readStoredObject(storage, key);
+    opened.add(stream);
+    stream.once("close", () => opened.delete(stream));
+    return stream;
+  };
+  let legacySize: Promise<number> | undefined;
+  const lookupSize = async () => {
+    const metadata = await storage.headObject(message.rawStorageKey).catch((error) => {
+      if (error instanceof NotFoundError) throw error;
+      throw new ProviderError("Could not read stored message size", "temporary", "storage_unavailable");
+    });
+    if (!metadata) throw new NotFoundError("Object unavailable");
+    return metadata.sizeBytes;
+  };
   try {
     const adapter = await resolveProvider(provider);
-    const raw = readStoredObject(storage, message.rawStorageKey);
-    opened.push(raw);
     const recipientsOf = (kind: Recipient["kind"]) => rows.filter((row) => row.kind === kind)
       .map(({ email, name }) => transportAddress(email, name));
     const parts = await db.select().from(attachments).where(eq(attachments.messageId, message.id));
-    const files = [];
-    for (const part of parts) {
-      const content = readStoredObject(storage, part.storageKey);
-      opened.push(content);
-      files.push({ filename: part.filename ?? "attachment", content, contentType: part.mimeType, cid: part.contentId ?? undefined });
-    }
     signal?.throwIfAborted();
     const [owned] = await db.select({ id: backgroundJobs.id, config: providerConnections.encryptedConfig }).from(backgroundJobs)
       .innerJoin(providerConnections, and(eq(providerConnections.id, provider.id),
@@ -563,18 +570,26 @@ export async function processOutboundJob(
       from: transportAddress(message.fromAddress, message.fromName), mailFrom: message.fromAddress,
       to: recipientsOf("to"), cc: recipientsOf("cc"), bcc: recipientsOf("bcc"),
       idempotencyKey: mailFingerprint({ organizationId: message.organizationId, key: job.idempotencyKey ?? job.id }),
-      raw, subject: message.subject, text: message.textBody ?? undefined,
+      raw: {
+        get size() { return message.rawSize ?? (legacySize ??= lookupSize()); },
+        open: () => open(message.rawStorageKey),
+      },
+      signal, subject: message.subject, text: message.textBody ?? undefined,
       html: message.htmlBody ?? undefined, headers,
-      attachments: files,
+      attachments: parts.map(part => ({
+        filename: part.filename ?? "attachment", content: { size: part.size, open: () => open(part.storageKey) },
+        contentType: part.mimeType, cid: part.contentId ?? undefined,
+      })),
     });
     outcome = normalizeSubmission(response, rows.map(({ email }) => email));
   } catch (error) {
     const verdict = error instanceof ProviderError ? error.outcome
       : error instanceof NotFoundError ? "permanent" : providerCalled ? "unknown" : "temporary";
     const status = verdict === "temporary" ? "deferred" : verdict === "permanent" && !attempt.retryConfigHash ? "failed" : "unknown";
+    const responseCode = error instanceof ProviderError ? error.responseCode : undefined;
     outcome = { status, events: rows.map(({ email }) => ({ email, status })),
       retryConfigHash: providerCalled && error instanceof ProviderError && error.requiresIdempotency ? configHash(provider) : undefined,
-      responseCode: !providerCalled && status === "deferred" ? "preflight" : error instanceof ProviderError ? error.responseCode : undefined,
+      responseCode: !providerCalled && status === "deferred" ? "preflight" : responseCode,
       responseDetail: error instanceof ProviderError ? error.responseDetail : undefined };
   } finally {
     for (const source of opened) source.destroy();

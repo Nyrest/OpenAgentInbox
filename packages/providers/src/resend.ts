@@ -2,8 +2,9 @@ import { composeMimeBytes } from "@openagentinbox/mail-engine";
 import { ValidationError, type DeliveryStatus } from "@openagentinbox/shared";
 import { Webhook } from "standardwebhooks";
 import { resendErrorName, resendKeyAccess, resendSetupRequest } from "./resend-setup";
+import { SendBody } from "./send-body";
 import {
-  address, checkRecipients, downloadPinned, emptyWebhook, encodeAttachments, maxMessageBytes, outboundLimit, parseObject, ProviderError, sendJson,
+  address, checkRecipients, downloadPinned, emptyWebhook, maxMessageBytes, outboundLimit, parseObject, ProviderError,
   readBytes, readWebhookBody, recipients, requestJson, required, sendErrorDetail, strings, textField, timestamp,
   WebhookVerificationError, type ProviderOptions,
 } from "./common";
@@ -37,18 +38,18 @@ export function resendOutboundCapabilities(fields: ProviderFields): OutboundProv
 
 function api(fields: ProviderFields, options: ProviderOptions) {
   const authorization = `Bearer ${required(fields, "apiKey")}`;
-  return (path: string, init: RequestInit = {}, send?: OutboundMessage) => requestJson(
+  return (path: string, init: RequestInit = {}, send?: OutboundMessage, upload?: SendBody) => requestJson(
     options.fetch ?? fetch,
     baseUrl + path,
     { ...init, headers: { authorization, "content-type": "application/json", ...init.headers } },
     !!send,
     send ? (status, body) => {
       const name = resendErrorName(status, body);
-      const retry = status >= 500 || (status === 409 && name === "concurrent_idempotent_requests")
+      const retry = status >= 500 || status === 408 || (status === 409 && name === "concurrent_idempotent_requests")
         || (status === 429 && (!name || name === "rate_limit_exceeded"));
       return new ProviderError("Resend rejected the request", retry ? "temporary" : "permanent", String(status),
         sendErrorDetail(body.message ?? name, fields, send), retry && status !== 429);
-    } : undefined,
+    } : undefined, upload,
   );
 }
 
@@ -204,18 +205,20 @@ export function createResendOutbound(fields: ProviderFields, options: ProviderOp
       }
       // Non-template requests require a render field even for attachment-only mail.
       const text = message.text || (message.html ? undefined : "\r\n");
+      using body = new SendBody(options, message.signal);
+      const request = body.json({
+        from: message.from, to: message.to, cc: message.cc, bcc: message.bcc, subject: message.subject,
+        reply_to: message.replyTo, text, html: message.html || undefined, headers: message.headers, tags: message.tags,
+        attachments: message.attachments?.length ? message.attachments.map(({ filename, content, contentType, cid }) => ({
+          filename, content: body.base64(content, outboundLimit * 0.75), content_type: contentType, content_id: cid,
+        })) : undefined,
+      }, outboundLimit);
       const result = await call("/emails", {
-        method: "POST",
-        headers: { "idempotency-key": message.idempotencyKey },
-        body: sendJson({
-          from: message.from, to: message.to, cc: message.cc, bcc: message.bcc, subject: message.subject,
-          reply_to: message.replyTo, text, html: message.html || undefined, headers: message.headers, tags: message.tags,
-          attachments: message.attachments?.length ? (await encodeAttachments(message, outboundLimit * 0.75))
-            .map(({ filename, content, contentType, cid }) => ({ filename, content, content_type: contentType, content_id: cid })) : undefined,
-        }, outboundLimit),
-      }, message);
+        method: "POST", ...request, headers: { ...request.headers, "idempotency-key": message.idempotencyKey },
+      }, message, body);
       const messageId = textField(result.id);
       if (!messageId) throw new ProviderError("Resend returned no message ID", "temporary", undefined, undefined, true);
+      body.requireComplete(true);
       return { messageId, accepted: recipients(message).map(address), rejected: [] };
     },
   };

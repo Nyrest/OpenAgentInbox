@@ -7,6 +7,7 @@ import {
 } from "@aws-sdk/client-sesv2";
 import { ConfirmSubscriptionCommand, SNSClient } from "@aws-sdk/client-sns";
 import { PayloadTooLargeError, ValidationError, type DeliveryStatus } from "@openagentinbox/shared";
+import { rawSource, SendBody } from "./send-body";
 import {
   address, checkRecipients, checkSize, connectionFailure, emptyWebhook, maxMessageBytes, outboundLimit, parseJson, parseObject,
   ProviderError, readBytes, readWebhookBody, recipients, required, sendErrorDetail, strings, textField, timestamp,
@@ -243,7 +244,7 @@ function sesAddress(value: string, named = true) {
   return `${name} <${mailbox}>`;
 }
 
-async function formatMessage(message: OutboundMessage): Promise<EmailContent> {
+function formatMessage(message: OutboundMessage, body: SendBody): EmailContent {
   const headers = Object.entries(message.headers ?? {})
     .filter(([name]) => !/^(?:from|to|cc|bcc|reply-to|subject|date|message-id|return-path|mime-version|content-type|content-disposition)$/i.test(name))
     .map(([Name, Value]) => ({ Name, Value }));
@@ -252,15 +253,12 @@ async function formatMessage(message: OutboundMessage): Promise<EmailContent> {
     throw new ProviderError("Invalid SES headers", "permanent", "header_limits");
   }
   const attachments: Attachment[] = [];
-  let remaining = outboundLimit * 0.75;
   for (const { filename, content, contentType, cid } of message.attachments ?? []) {
     if (!filename || filename.length > 255 || [contentType, cid].some(v => v !== undefined && (!v || v.length > 78))) {
       throw new ProviderError("Invalid SES attachment metadata", "permanent", "attachment_metadata");
     }
-    const bytes = await readBytes(content, remaining, true);
-    remaining -= bytes.length;
     attachments.push({
-      FileName: filename, RawContent: bytes, ContentType: contentType, ContentId: cid,
+      FileName: filename, RawContent: body.binary(content, outboundLimit * 0.75), ContentType: contentType, ContentId: cid,
       ContentDisposition: cid ? "INLINE" : "ATTACHMENT", ContentTransferEncoding: "BASE64",
     });
   }
@@ -290,13 +288,10 @@ const sesEvents: Record<string, { status: DeliveryStatus; property: string; reci
 export function createSesOutbound(fields: ProviderFields, options: SesOptions = {}): OutboundProvider {
   const config = awsConfig(fields);
   const client = new SESv2Client({ ...config, requestHandler: options.requestHandler });
-  const send: NonNullable<SesOptions["sendSes"]> = options.sendSes ?? ((command) => {
-    const requestOptions = { abortSignal: AbortSignal.timeout(timeoutMs) };
-    return command instanceof SendEmailCommand ? client.send(command, requestOptions) : client.send(command, requestOptions);
-  });
   return {
     async testConnection() {
-      const account = await send(new GetAccountCommand({})).catch(() => {
+      const command = new GetAccountCommand({});
+      const account = await (options.sendSes?.(command) ?? client.send(command, { abortSignal: AbortSignal.timeout(timeoutMs) })).catch(() => {
         throw new ProviderError("Amazon SES account verification failed", "temporary");
       });
       if (!account.SendingEnabled) throw new ProviderError("Amazon SES sending is disabled", "permanent");
@@ -304,6 +299,7 @@ export function createSesOutbound(fields: ProviderFields, options: SesOptions = 
     async send(message) {
       checkRecipients(message);
       const formatted = fields.format === "formatted" && !!(message.text || message.html);
+      using body = new SendBody(options, message.signal);
       const destination = (value: string) => sesAddress(value, formatted);
       const input: SendEmailCommandInput = {
         FromEmailAddress: formatted ? sesAddress(message.from) : sesAddress(message.mailFrom ?? message.from, false),
@@ -313,32 +309,52 @@ export function createSesOutbound(fields: ProviderFields, options: SesOptions = 
         ReplyToAddresses: formatted ? message.replyTo?.map(destination) : undefined,
         ConfigurationSetName: fields.configurationSet,
         EmailTags: message.tags?.map(({ name, value }) => ({ Name: name, Value: value })),
-        Content: formatted ? await formatMessage(message) : { Raw: { Data: await readBytes(message.raw, outboundLimit, true) } },
+        Content: formatted ? formatMessage(message, body) : { Raw: { Data: body.binary(await rawSource(message.raw), outboundLimit) } },
       };
-      // The SDK encodes binary fields on the wire. Count them without serializing the byte arrays to JSON.
-      const simple = input.Content?.Simple;
-      const encodedLength = (data?: Uint8Array) => 4 * Math.ceil((data?.length ?? 0) / 3);
-      let encoded = encodedLength(input.Content?.Raw?.Data);
-      const parts = simple?.Attachments?.map(({ RawContent, ...metadata }) => {
-        encoded += encodedLength(RawContent);
-        return { ...metadata, RawContent: "" };
-      });
-      const content = simple ? { Simple: { ...simple, Attachments: parts } } : { Raw: { Data: "" } };
-      checkSize(encoded + Buffer.byteLength(JSON.stringify({ ...input, Content: content })), outboundLimit);
-      const result = await send(new SendEmailCommand(input)).catch((error: unknown) => {
+      // Check the command input even when a caller supplies its own SDK sender.
+      const metadata = JSON.stringify(input, (key, value) =>
+        key === "RawContent" || (key === "Data" && !formatted) ? "" : value);
+      checkSize(Buffer.byteLength(metadata) + body.encodedSize, outboundLimit);
+      const command = new SendEmailCommand(input);
+      command.middlewareStack.add(next => async args => {
+        const request = args.request as { body: unknown; headers: Record<string, string> };
+        const json = request.body instanceof Uint8Array ? Buffer.from(request.body).toString() : request.body;
+        if (typeof json !== "string") throw new Error("Unexpected SES request body");
+        if (formatted && !message.attachments?.length) {
+          request.body = json;
+          return next(args);
+        }
+        const signed = await body.signed(json, outboundLimit);
+        request.body = signed.body;
+        Object.assign(request.headers, signed.headers);
+        try {
+          return await next(args);
+        } finally {
+          signed.body.destroy();
+        }
+      }, { step: "build", priority: "low", name: "streamEmail" });
+      // Stop reading storage as soon as response headers arrive, before SDK deserialization.
+      command.middlewareStack.add(next => async args => {
+        const result = await next(args);
+        body.stopUpload();
+        return result;
+      }, { step: "deserialize", priority: "low", name: "stopEmailUpload" });
+      const result = await (options.sendSes?.(command) ?? client.send(command, { abortSignal: body.signal })).catch((error: unknown) => {
+        if (error instanceof ProviderError) throw error;
         const details = error as { $metadata?: { httpStatusCode?: number }; name?: string; message?: string };
         const code = details.$metadata?.httpStatusCode;
-        if (!code) throw connectionFailure(error);
+        if (!code) throw connectionFailure(error, undefined, body);
         if (code >= 500 || code === 408) {
-          throw new ProviderError("Amazon SES submission unconfirmed", "unknown", String(code), "No definitive SES submission response");
+          throw new ProviderError("Amazon SES submission unconfirmed", body.unconfirmed, String(code), "No definitive SES submission response");
         }
         const throttled = ["TooManyRequestsException", "SendingPausedException", "LimitExceededException",
           "Throttling", "ThrottlingException"].includes(details.name ?? "");
-        const outcome = code === 429 || throttled ? "temporary" : code >= 400 ? "permanent" : "unknown";
+        const outcome = code === 429 || throttled ? "temporary" : code >= 400 ? "permanent" : body.unconfirmed;
         throw new ProviderError("Amazon SES submission failed", outcome, String(code),
           sendErrorDetail([details.name, details.message].filter(Boolean).join(": "), fields, message));
       });
-      if (!result.MessageId) throw new ProviderError("Amazon SES returned no message ID", "unknown", "ses:missing_id", "Missing message ID");
+      if (!result.MessageId) throw new ProviderError("Amazon SES returned no message ID", body.unconfirmed, "ses:missing_id", "Missing message ID");
+      body.requireComplete();
       return { messageId: result.MessageId, accepted: recipients(message).map(address), rejected: [] };
     },
   };

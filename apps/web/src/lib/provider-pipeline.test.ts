@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test'
 import { createRequire } from 'node:module'
+import { text } from 'node:stream/consumers'
 import { PGlite } from '@electric-sql/pglite'
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv'
 import { AttachmentService, AuthzService, DraftService, MAIL_SEND_JOB, MessageService, ProviderIngressService, ProviderService } from '@openagentinbox/core'
@@ -90,13 +91,14 @@ async function reply(source: typeof messages.$inferSelect) {
   const { driver, fields } = connection
   const adapter = createOutboundProvider(driver, fields, {
     fetch: async (url, init) => {
-      requests.push({ url: String(url), method: init?.method, body: String(init?.body) })
+      requests.push({ url: String(url), method: init?.method, body: await new Response(init?.body).text() })
       return Response.json(driver === 'resend' ? { id: 'resend-1' } : { success: true, result: { message_id: '<cf@example.com>',
         queued: [source.fromAddress], delivered: [], suppressed_recipients: [], permanent_bounces: [] } })
     },
     // Capture the SDK's serialized, signed HTTP request after its middleware, before network I/O.
-    requestHandler: { handle: async (request: { hostname: string; path: string; method: string; body?: unknown }) => {
-      const body = request.body instanceof Uint8Array ? new TextDecoder().decode(request.body) : String(request.body)
+    requestHandler: { handle: async (request: { hostname: string; path: string; method: string; body: string | Uint8Array | NodeJS.ReadableStream }) => {
+      const body = typeof request.body === 'string' ? request.body
+        : request.body instanceof Uint8Array ? new TextDecoder().decode(request.body) : await text(request.body)
       requests.push({ url: 'https://' + request.hostname + request.path, method: request.method, body })
       return { response: { statusCode: 200, headers: {}, body: Buffer.from('{"MessageId":"ses-1"}') } }
     } },

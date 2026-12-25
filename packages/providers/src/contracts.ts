@@ -30,6 +30,7 @@ export type DeliveryEvent = {
 export type WebhookResult = { messages: InboundMessage[]; events: DeliveryEvent[] };
 export type ProviderWebhook = { handleWebhook(request: Request): Promise<WebhookResult> };
 export type BinarySource = Uint8Array | ReadableStream<Uint8Array> | Readable;
+export type SizedSource = { size: number; open(): BinarySource };
 
 export type OutboundMessage = {
   from: string;
@@ -42,9 +43,11 @@ export type OutboundMessage = {
   text?: string;
   html?: string;
   headers?: Record<string, string>;
-  attachments?: { filename: string; content: BinarySource; contentType?: string; cid?: string }[];
+  attachments?: { filename: string; content: SizedSource; contentType?: string; cid?: string }[];
   tags?: { name: string; value: string }[];
-  raw: BinarySource;
+  /** Legacy messages may need a storage HEAD when a raw adapter reads size. */
+  raw: { readonly size: number | Promise<number>; open(): BinarySource };
+  signal?: AbortSignal;
   idempotencyKey: string;
 };
 

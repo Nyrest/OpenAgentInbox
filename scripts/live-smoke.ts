@@ -38,7 +38,9 @@ for (const { driver, fields, required } of configs) {
   try {
     const provider = createOutboundProvider(driver, fields);
     const raw = await composeMimeBytes({ from: { address: from }, to: [{ address: to }], subject, text: subject });
-    const result = await provider.send({ from, to: [to], subject, text: subject, raw, idempotencyKey: run });
+    const result = await provider.send({
+      from, to: [to], subject, text: subject, raw: { size: raw.byteLength, open: () => raw }, idempotencyKey: run,
+    });
     const outcome = result.events?.find(event => event.recipients.length)?.status
       ?? (result.rejected?.length ? "rejected" : result.accepted?.length ? "accepted" : "unknown");
     console.log(driver, safeId(result.messageId), outcome);

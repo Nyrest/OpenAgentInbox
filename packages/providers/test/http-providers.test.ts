@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { GetAccountCommand, SendEmailCommand } from "@aws-sdk/client-sesv2";
+import { GetAccountCommand, SendEmailCommand, SESv2Client } from "@aws-sdk/client-sesv2";
+import { json } from "node:stream/consumers";
 import { Webhook } from "standardwebhooks";
 import {
   CloudflareDnsService, createOutboundProvider, createProviderWebhook, generateCloudflareEmailWorker,
@@ -14,9 +15,10 @@ const endpoint = "https://app.example.com/webhooks/providers/test";
 const secret = "worker-signature-fixture-longer-than-32";
 const resendSecret = "whsec_" + Buffer.alloc(32, 42).toString("base64");
 const original = Buffer.from("From: sender@example.com\r\nTo: box@example.com\r\nSubject: Original\r\n\r\nContents.\r\n");
+const sized = (bytes: Uint8Array) => ({ size: bytes.length, open: () => bytes });
 const message: OutboundMessage = {
   from: "sender@example.com", to: ["box@example.com"], cc: ["cc@example.com"], bcc: ["bcc@example.com"],
-  subject: "Original", text: "Contents.", idempotencyKey: "outbox-test-1", raw: original,
+  subject: "Original", text: "Contents.", idempotencyKey: "outbox-test-1", raw: sized(original),
 };
 
 function signedResend(type: string, data: Record<string, unknown>, valid = true) {
@@ -53,7 +55,7 @@ test("Cloudflare sends exact REST bodies for text-only, structured and raw mail"
   const calls: unknown[] = [];
   const provider = createOutboundProvider("cloudflare", { accountId: "acct", apiToken: "fake" }, {
     fetch: async (url, init) => {
-      calls.push([String(url), init?.method, JSON.parse(String(init?.body))]);
+      calls.push([String(url), init?.method, await new Response(init?.body).json()]);
       return Response.json({ success: true, result: {
         message_id: "<cf>", delivered: [], permanent_bounces: [], queued: ["123456@qq.com"], suppressed_recipients: [],
       } });
@@ -69,7 +71,7 @@ test("Cloudflare sends exact REST bodies for text-only, structured and raw mail"
     ...message, from: '李华 <sender@example.com>', to: ['"J. \\"Jo\\" Doe" <box@example.com>'],
     cc: ['Team <cc@example.com>'], bcc: ['Archive <bcc@example.com>'], replyTo: ['Support <reply@example.com>'],
     html: "<b>Contents.</b>", headers: { "X-Label": "example", From: "ignored" },
-    attachments: [{ filename: "hello.txt", content: Buffer.from("abc"), contentType: "text/plain" }],
+    attachments: [{ filename: "hello.txt", content: sized(Buffer.from("abc")), contentType: "text/plain" }],
   });
   await provider.send({ ...message, from: plain.from, cc: ["Name <cc@example.com>"], replyTo: [message.from, "reply@example.com"] });
   await provider.send({ ...message, text: undefined, html: "" });
@@ -165,7 +167,7 @@ test("submission limits fail permanently before network calls and count encoded 
       .rejects.toMatchObject({ outcome: "permanent", responseCode: "recipient_limit" });
   }
   const cf = createOutboundProvider("cloudflare", fields, options);
-  await expect(cf.send({ ...message, attachments: Array.from({ length: 33 }, () => ({ filename: "x", content: original })) }))
+  await expect(cf.send({ ...message, attachments: Array.from({ length: 33 }, () => ({ filename: "x", content: sized(original) })) }))
     .rejects.toMatchObject({ responseCode: "attachment_limit" });
   const resend = createOutboundProvider("resend", fields, options);
   for (const idempotencyKey of ["", "a".repeat(257)]) {
@@ -203,7 +205,7 @@ test("Cloudflare filters generated and API-field headers, rejects unsupported fi
   const calls: string[] = [];
   const provider = createOutboundProvider("cloudflare", { accountId: "acct", apiToken: "fake" }, {
     fetch: async (url, init) => {
-      const payload = JSON.parse(String(init?.body));
+      const payload = JSON.parse(await new Response(init?.body).text());
       calls.push(String(url).split("/").at(-1)!);
       if (String(url).endsWith("/send")) {
         expect(payload.headers).toEqual({ "In-Reply-To": "<parent@example.com>", "X-LABEL_2": "example" });
@@ -334,7 +336,8 @@ test("send errors retain only bounded, redacted vendor details and preserve retr
 
 describe("Resend", () => {
   test("requires the same idempotency scope for ambiguous responses", async () => {
-    for (const response of [new Response("unavailable", { status: 503 }), new Response("invalid"), Response.json({})]) {
+    for (const response of [new Response("unavailable", { status: 503 }), new Response("timeout", { status: 408 }),
+      new Response("invalid"), Response.json({})]) {
       const adapter = createOutboundProvider("resend", { apiKey: "fixture" }, { fetch: async () => response });
       await expect(adapter.send(message)).rejects.toMatchObject({ outcome: "temporary", requiresIdempotency: true });
     }
@@ -442,11 +445,11 @@ describe("Resend", () => {
     let body: unknown;
     const provider = createOutboundProvider("resend", { apiKey: "fake" }, {
       fetch: async (_url, init) => {
-        body = JSON.parse(String(init?.body));
+        body = JSON.parse(await new Response(init?.body).text());
         return Response.json({ id: "send-2" });
       },
     });
-    await provider.send({ ...message, text: undefined, attachments: [{ filename: "note.txt", content: Buffer.from("abc") }] });
+    await provider.send({ ...message, text: undefined, attachments: [{ filename: "note.txt", content: sized(Buffer.from("abc")) }] });
     expect(body).toMatchObject({ text: "\r\n", attachments: [{ filename: "note.txt", content: "YWJj" }] });
   });
 
@@ -455,14 +458,14 @@ describe("Resend", () => {
       fetch: async (url, init) => {
         expect(String(url)).toEndWith("/emails");
         expect(new Headers(init?.headers).get("idempotency-key")).toBe(message.idempotencyKey);
-        expect(JSON.parse(String(init?.body)).attachments).toEqual([{
+        expect(JSON.parse(await new Response(init?.body).text()).attachments).toEqual([{
           filename: "inline.png", content: "AQID", content_type: "image/png", content_id: "cid-1",
         }]);
         return Response.json({ id: "send-1" });
       },
     });
     expect(await provider.send({ ...message, attachments: [{
-      filename: "inline.png", content: Uint8Array.of(1, 2, 3), contentType: "image/png", cid: "cid-1",
+      filename: "inline.png", content: sized(Uint8Array.of(1, 2, 3)), contentType: "image/png", cid: "cid-1",
     }] })).toMatchObject({ messageId: "send-1", accepted: ["box@example.com", "cc@example.com", "bcc@example.com"] });
   });
 });
@@ -494,8 +497,14 @@ describe("Amazon SES", () => {
           if (command instanceof GetAccountCommand) return { SendingEnabled: true };
           expect(command).toBeInstanceOf(SendEmailCommand);
           expect(command.input.Destination?.BccAddresses).toEqual(message.bcc);
-          if (format === "raw") expect(command.input.Content?.Raw?.Data).toEqual(original);
-          else {
+          if (format === "raw") {
+            const client = new SESv2Client({ region, credentials, requestHandler: { handle: async (request: { body: NodeJS.ReadableStream }) => {
+              const payload = await json(request.body) as { Content: { Raw: { Data: string } } };
+              expect(Buffer.from(payload.Content.Raw.Data, "base64")).toEqual(original);
+              return { response: { statusCode: 200, headers: {}, body: Buffer.from('{"MessageId":"ses-id"}') } };
+            } } });
+            return client.send(command);
+          } else {
             expect(command.input.Content?.Simple?.Body?.Text?.Data).toBe("Contents.");
             expect(command.input.Content?.Simple?.Headers).toEqual([{ Name: "References", Value: "<parent@example.com>" }]);
           }
@@ -585,7 +594,7 @@ describe("Amazon SES", () => {
       { "X-Bad": "bad\ncontent" }, { "X-Field": "a".repeat(990) }, { ["A".repeat(127)]: "ok" }]) {
       await expect(adapter.send({ ...message, headers })).rejects.toMatchObject({ outcome: "permanent", responseCode: "header_limits" });
     }
-    await expect(adapter.send({ ...message, attachments: [{ filename: "test", content: original, cid: "x".repeat(79) }] }))
+    await expect(adapter.send({ ...message, attachments: [{ filename: "test", content: sized(original), cid: "x".repeat(79) }] }))
       .rejects.toMatchObject({ responseCode: "attachment_metadata" });
     expect(calls).toBe(1);
   });
@@ -593,7 +602,8 @@ describe("Amazon SES", () => {
   test("the SES SDK makes only one HTTP attempt on an ambiguous failure", async () => {
     for (const reset of [true, false]) {
       let calls = 0;
-      const adapter = createOutboundProvider("ses", credentials, { requestHandler: { handle: async () => {
+      const adapter = createOutboundProvider("ses", credentials, { requestHandler: { handle: async (request: { body: NodeJS.ReadableStream }) => {
+        await json(request.body);
         calls++;
         if (reset) throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
         return { response: { statusCode: 502, headers: {}, body: Buffer.from("<html>Gateway</html>") } };

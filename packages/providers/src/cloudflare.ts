@@ -1,10 +1,11 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { rawSource, SendBody } from "./send-body";
 import { envelopeFingerprint, mimeContentIdentity } from "@openagentinbox/mail-engine";
 import { ValidationError } from "@openagentinbox/shared";
 import { resolveAndValidateHostname } from "@openagentinbox/shared/ssrf";
 import { createTransport } from "nodemailer";
 import {
-  address, checkRecipients, emptyWebhook, encodeAttachments, parseObject, ProviderError, readBytes, sendJson,
+  address, checkRecipients, checkSize, emptyWebhook, parseObject, ProviderError,
   readWebhookBody, recipients, requestJson, required, sendErrorDetail, strings, textField, timeoutMs, WebhookVerificationError,
   type ProviderFetch, type ProviderOptions,
 } from "./common";
@@ -30,14 +31,14 @@ export function cloudflareOutboundCapabilities(fields: ProviderFields): Outbound
   };
 }
 
-type SendContext = { message: OutboundMessage; fields: ProviderFields };
+type SendContext = { message: OutboundMessage; fields: ProviderFields; body: SendBody };
 
 function cloudflareRejection(status: number, payload: Record<string, unknown>, send?: SendContext) {
   const errors = Array.isArray(payload.errors) ? payload.errors : [];
   const code = errors.find((error) => Number.isInteger(error?.code))?.code;
   const definitive = payload.success === false && code !== undefined;
   if (send && !definitive && (status < 400 || status >= 500 || status === 408)) {
-    return new ProviderError("Cloudflare submission unconfirmed", "unknown", `cloudflare:${status}`,
+    return new ProviderError("Cloudflare submission unconfirmed", send.body.unconfirmed, `cloudflare:${status}`,
       "No definitive Cloudflare submission response");
   }
   const retry = send && definitive ? [10002, 10004, 10100, 10206].includes(code)
@@ -61,8 +62,8 @@ export async function cloudflareApi(
   const reject = (status: number, body: Record<string, unknown>) => cloudflareRejection(status, body, send);
   const payload = await requestJson(fetcher, apiOrigin + apiPath, {
     ...init,
-    headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/json" },
-  }, false, reject);
+    headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/json", ...init.headers },
+  }, false, reject, send?.body);
   if (payload.success !== true) throw reject(send ? 200 : 400, payload);
   return payload;
 }
@@ -130,10 +131,11 @@ export function createCloudflareOutbound(fields: ProviderFields, options: Provid
       checkCloudflareLimits(message);
       const raw = (message.replyTo?.length ?? 0) > 1
         || (!message.text && !message.html);
+      using body = new SendBody(options, message.signal);
       const payload = raw ? {
         from: message.mailFrom ?? address(message.from),
         recipients: recipients(message).map(address),
-        mime_message: (await readBytes(message.raw, cfMaxBytes, true)).toString("utf8"),
+        mime_message: await body.mime(await rawSource(message.raw), cfMaxBytes),
       } : {
         from: sendAddress(message.from), subject: message.subject,
         to: message.to.length ? message.to.map(sendAddress) : undefined,
@@ -141,14 +143,15 @@ export function createCloudflareOutbound(fields: ProviderFields, options: Provid
         bcc: message.bcc?.length ? message.bcc.map(sendAddress) : undefined,
         text: message.text || undefined, html: message.html || undefined, headers: sendHeaders(message.headers),
         reply_to: message.replyTo?.[0] ? sendAddress(message.replyTo[0]) : undefined,
-        attachments: message.attachments?.length ? (await encodeAttachments(message, cfMaxBytes * 0.75)).map(({ content, filename, contentType, cid }) => ({
-          content, filename, type: contentType ?? "application/octet-stream",
+        attachments: message.attachments?.length ? message.attachments.map(({ content, filename, contentType, cid }) => ({
+          content: body.base64(content, cfMaxBytes * 0.75), filename, type: contentType ?? "application/octet-stream",
           disposition: cid ? "inline" : "attachment", content_id: cid || undefined,
         })) : undefined,
       };
       const json = await cloudflareApi(apiToken, path + (raw ? "/send_raw" : "/send"), options.fetch, {
-        method: "POST", body: raw ? JSON.stringify(payload) : sendJson(payload, cfMaxBytes),
-      }, { fields, message });
+        method: "POST", ...body.json(payload, raw ? Infinity : cfMaxBytes),
+      }, { fields, message, body });
+      body.requireComplete();
       const result = json.result && typeof json.result === "object" && !Array.isArray(json.result) ? parseObject(json.result) : {};
       const messageId = textField(result.message_id);
       if (!messageId) throw new ProviderError("Cloudflare returned no message ID", "unknown", "cloudflare:missing_id", "Missing message ID");
@@ -181,17 +184,14 @@ function recipientRejections(errors: RelayRecipientError[] | undefined) {
 
 function createCloudflareRelay(apiToken: string, options: ProviderOptions): OutboundProvider {
   const hostname = "smtp.mx.cloudflare.net";
-  async function client(onData?: () => void) {
+  async function client(socketTimeout = timeoutMs, logger?: ReturnType<SendBody["smtp"]>["logger"]) {
     const host = (await resolveAndValidateHostname(hostname, options.resolver))[0]?.address;
     if (!host) throw new ValidationError("Missing Cloudflare relay address");
     return createTransport({
       host, port: 465, secure: true, auth: { user: "api_token", pass: apiToken },
       tls: { servername: hostname, rejectUnauthorized: true },
-      connectionTimeout: timeoutMs, greetingTimeout: timeoutMs, socketTimeout: timeoutMs,
-      logger: onData ? { debug(details: { tnx?: string }, line?: string) {
-        if (details?.tnx === "client" && line === "DATA") onData();
-      } } : false,
-      transactionLog: Boolean(onData), debug: false, disableFileAccess: true, disableUrlAccess: true,
+      connectionTimeout: timeoutMs, greetingTimeout: timeoutMs, socketTimeout, getSocket: options.smtpGetSocket,
+      logger: logger ?? false, transactionLog: Boolean(logger), debug: false, disableFileAccess: true, disableUrlAccess: true,
     });
   }
   return {
@@ -207,19 +207,23 @@ function createCloudflareRelay(apiToken: string, options: ProviderOptions): Outb
     },
     async send(message) {
       checkCloudflareLimits(message);
-      const raw = await readBytes(message.raw, cfMaxBytes, true);
-      let dataStarted = false;
-      const transport = await client(() => { dataStarted = true; });
+      const source = await rawSource(message.raw);
+      checkSize(source.size, cfMaxBytes);
+      using body = new SendBody(options, message.signal);
+      const { raw, logger } = body.smtp(source);
+      const transport = await client(body.idleMs, logger);
       try {
         const result = await transport.sendMail({
           envelope: { from: message.mailFrom ?? address(message.from), to: recipients(message).map(address) },
-          raw,
+          raw, signal: body.signal,
         });
+        body.requireComplete();
         return {
           messageId: result.messageId, accepted: result.accepted.map(String), rejected: result.rejected.map(String),
           recipientRejections: recipientRejections(result.rejectedErrors),
         };
       } catch (error) {
+        if (error instanceof ProviderError) throw error;
         const details = error as {
           responseCode?: number; code?: string; command?: string; response?: string;
           rejected?: string[]; rejectedErrors?: RelayRecipientError[];
@@ -229,15 +233,15 @@ function createCloudflareRelay(apiToken: string, options: ProviderOptions): Outb
             recipientRejections: recipientRejections(details.rejectedErrors) };
         }
         const responseCode = details.responseCode;
-        const ambiguous = dataStarted && (details.command === "CONN" || !responseCode);
-        const outcome = ambiguous ? "unknown"
+        if (!responseCode && body.failure) throw body.failure;
+        const outcome = details.command === "CONN" && body.unconfirmed === "unknown" ? "unknown"
           : responseCode && responseCode >= 500 ? "permanent"
-          : details.code === "EAUTH" ? "permanent"
           : responseCode && responseCode >= 400 ? "temporary"
-          : details.command && details.command !== "DATA" ? "temporary" : "unknown";
+          : details.code === "EAUTH" ? "permanent" : body.unconfirmed;
         throw new ProviderError("Cloudflare relay submission failed", outcome, responseCode ? String(responseCode) : details.code,
           sendErrorDetail(details.response, { apiToken }, message));
       } finally {
+        raw.destroy();
         transport.close();
       }
     },

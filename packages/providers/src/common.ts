@@ -4,9 +4,12 @@ import { MAX_OUTBOUND_RECIPIENTS, nodeReadable } from "@openagentinbox/mail-engi
 import { PayloadTooLargeError, ValidationError } from "@openagentinbox/shared";
 import { assertSafeExternalUrl, type HostResolver } from "@openagentinbox/shared/ssrf";
 import type { BinarySource, OutboundMessage, ProviderFields, WebhookResult } from "./contracts";
+import type { SendBody } from "./send-body";
 
 export type ProviderFetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
 export type ProviderOptions = {
+  sendIdleMs?: number;
+  smtpGetSocket?: import("nodemailer").SMTPTransportOptions["getSocket"];
   fetch?: ProviderFetch;
   resolver?: HostResolver;
   download?: (url: string) => Promise<ReadableStream<Uint8Array>>;
@@ -106,13 +109,12 @@ export function address(value: string): string {
   return value.match(/<([^<>]+)>\s*$/)?.[1] ?? value;
 }
 
-export async function readBytes(source: BinarySource, limit = maxMessageBytes, outbound = false): Promise<Buffer> {
+export async function readBytes(source: BinarySource, limit = maxMessageBytes): Promise<Buffer> {
   const output: Buffer[] = [];
   let length = 0;
   for await (const chunk of nodeReadable(source)) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     length += bytes.length;
-    if (outbound) checkSize(length, limit);
     if (length > limit) throw new PayloadTooLargeError("Provider message exceeds the byte limit");
     output.push(bytes);
   }
@@ -156,19 +158,8 @@ export function timestamp(value: unknown): Date {
   return date;
 }
 
-export async function encodeAttachments(message: OutboundMessage, limit = maxMessageBytes) {
-  let remaining = limit;
-  const attachments = [];
-  for (const attachment of message.attachments ?? []) {
-    const body = await readBytes(attachment.content, remaining, true);
-    attachments.push({ ...attachment, content: body.toString("base64") });
-    remaining -= body.length;
-  }
-  return attachments;
-}
-
-// Only an explicit failure to establish a connection proves the request was never written.
-export function connectionFailure(error: unknown, retry?: "read" | "idempotent") {
+export function connectionFailure(error: unknown, retry?: "read" | "idempotent", send?: SendBody) {
+  if (send?.failure) return send.failure;
   let code = "no_response";
   for (let i = 0; i < 4 && error && typeof error === "object"; i++) {
     const cause = error as { code?: string; name?: string; cause?: unknown };
@@ -180,23 +171,25 @@ export function connectionFailure(error: unknown, retry?: "read" | "idempotent")
     if (cause.code === "ECONNRESET") code = "connection_reset";
     error = cause.cause;
   }
-  return new ProviderError("Provider connection did not return a response", retry ? "temporary" : "unknown",
+  return new ProviderError("Provider connection did not return a response", retry ? "temporary" : send?.unconfirmed ?? "unknown",
     code, "Connection ended before the provider confirmed submission", retry === "idempotent");
 }
 
 export async function requestJson(
   fetcher: ProviderFetch, url: string, request: RequestInit = {}, idempotent = false,
   rejection?: (status: number, body: Record<string, unknown>, headers: Headers) => ProviderError,
+  send?: SendBody,
 ): Promise<Record<string, unknown>> {
   const method = request.method ?? "GET";
   let response: Response;
   try {
     const headers = new Headers(request.headers);
     headers.set("user-agent", vendorUserAgent);
-    response = await fetcher(url, { ...request, headers, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+    response = await fetcher(url, { ...request, headers, redirect: "error", signal: request.signal ?? AbortSignal.timeout(timeoutMs) });
   } catch (error) {
-    throw connectionFailure(error, method === "GET" ? "read" : idempotent ? "idempotent" : undefined);
+    throw connectionFailure(error, method === "GET" ? "read" : idempotent ? "idempotent" : undefined, send);
   }
+  send?.stopUpload();
   if (!response.ok) {
     if (rejection) {
       let payload = {};
@@ -218,7 +211,7 @@ export async function requestJson(
     if (!response.body) throw new Error();
     return parseJson((await readBytes(response.body, 4 * 1024 * 1024)).toString("utf8"));
   } catch {
-    throw new ProviderError("Provider returned an invalid response", method === "GET" || idempotent ? "temporary" : "unknown",
+    throw new ProviderError("Provider returned an invalid response", method === "GET" || idempotent ? "temporary" : send?.unconfirmed ?? "unknown",
       String(response.status), "Invalid provider response", idempotent);
   }
 }

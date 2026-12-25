@@ -146,9 +146,13 @@ test("queues idempotently, keeps BCC private in MIME, and records recipient outc
   expect(first.messageId).toBe(second.messageId);
   expect([first.duplicate, second.duplicate].sort()).toEqual([false, true]);
   await expect(mail.send(owner, { ...input, subject: "Different" })).rejects.toBeInstanceOf(ConflictError);
+  const [stored] = await db.select().from(messages).where(eq(messages.id, first.messageId));
+  expect(stored!.rawSize).toBe((await storage.headObject(stored!.rawStorageKey))!.sizeBytes);
+  await db.update(messages).set({ rawSize: null }).where(eq(messages.id, first.messageId));
   await finishSend(async (outbound: OutboundMessage) => {
     expect(outbound.bcc).toEqual([secondRecipient.address]);
-    const wire = await parseMime(outbound.raw);
+    expect(await outbound.raw.size).toBe(stored!.rawSize!);
+    const wire = await parseMime(outbound.raw.open());
     expect(wire.bcc).toEqual([]);
     expect(wire.text?.trim()).toBe("Hello");
     return { messageId: "outbound-provider-id", accepted: [sender.address], rejected: [secondRecipient.address] };
@@ -460,7 +464,7 @@ test("sends the scheduled snapshot through the domain's current provider after e
   await db.update(scheduledMessages).set({ scheduledAt: due }).where(eq(scheduledMessages.id, receipt.scheduledId!));
   await db.update(domains).set({ sendProviderId: "new-sender" }).where(eq(domains.id, "mail-domain"));
   await finishSend(async ({ raw }) => {
-    expect((await parseMime(raw)).text?.trim()).toBe("Immutable original");
+    expect((await parseMime(raw.open())).text?.trim()).toBe("Immutable original");
     return { messageId: "scheduled-delivery-id", accepted: [sender.address] };
   });
   expect((await drafts.listScheduled(owner, { inboxId })).items.find(({ id }) => id === receipt.scheduledId)?.status).toBe("sent");
@@ -481,7 +485,7 @@ test("forwards HTML-only mail with a sanitized body and records reconstructed MI
   expect(source.rawIsOriginal).toBe(false);
   await mail.forward(owner, { inboxId, messageId: source.id, to: [secondRecipient], idempotencyKey: "forward-html" });
   await finishSend(async ({ raw }) => {
-    const forwarded = await parseMime(raw);
+    const forwarded = await parseMime(raw.open());
     expect(forwarded.html).toContain("Keep this content");
     expect(forwarded.html).not.toMatch(/removeMe|third-party/);
     return { messageId: "forward-provider-id", accepted: [secondRecipient.address] };
@@ -549,6 +553,95 @@ test("only retries ambiguous Resend errors on the original connection, even afte
     if (!safe) expect(await db.select().from(deliveryEvents).where(eq(deliveryEvents.outboundAttemptId, last.id)))
       .toContainEqual(expect.objectContaining({ status: "unknown", recipientAddress: sender.address }));
   }
+});
+
+for (const driver of ["resend", "cloudflare", "ses"] as const) {
+  test(`structured ${driver} mail skips missing legacy MIME with no stored size`, async () => {
+    const queued = await mail.send(owner, { inboxId, to: [sender], textBody: "Hello", idempotencyKey: "legacy-" + driver });
+    const [row] = await db.update(messages).set({ rawSize: null }).where(eq(messages.id, queued.messageId)).returning();
+    await storage.delete(row!.rawStorageKey);
+    const provider = createOutboundProvider(driver, {
+      apiKey: "test", accountId: "test", apiToken: "test", format: "formatted",
+      region: "us-east-1", accessKeyId: "fixture", secretAccessKey: "fixture",
+    }, {
+      fetch: async () => Response.json({ id: "legacy-resend", success: true,
+        result: { message_id: "legacy-cloudflare", queued: [sender.address] } }),
+      requestHandler: { handle: async () => ({
+        response: { statusCode: 200, headers: {}, body: Buffer.from('{"MessageId":"legacy-ses"}') },
+      }) },
+    });
+    const head = spyOn(storage, "headObject");
+    try {
+      await finishSend(provider.send);
+      expect(head).not.toHaveBeenCalled();
+      expect((await mail.getMessage(owner, { inboxId, messageId: queued.messageId })).status).toBe("sent");
+    } finally {
+      head.mockRestore();
+    }
+  });
+}
+
+test("legacy MIME size lookup retries a storage outage and fails permanently for a missing object", async () => {
+  const queued = await mail.send(owner, { inboxId, to: [sender], idempotencyKey: "legacy-raw-size" });
+  const [row] = await db.update(messages).set({ rawSize: null }).where(eq(messages.id, queued.messageId)).returning();
+  await storage.delete(row!.rawStorageKey);
+  let calls = 0;
+  const submit = async ({ raw }: OutboundMessage) => {
+    await raw.size;
+    calls++;
+    return { messageId: "unexpected" };
+  };
+  const head = spyOn(storage, "headObject").mockRejectedValueOnce(new Error("unavailable"));
+  try {
+    expect((await finishSend(submit)).retryAt).toBeInstanceOf(Date);
+  } finally {
+    head.mockRestore();
+  }
+  await db.update(backgroundJobs).set({ runAt: new Date(0) }).where(eq(backgroundJobs.id, queued.jobId));
+  expect((await finishSend(submit)).retryAt).toBeUndefined();
+  expect(calls).toBe(0);
+  const attempts = await db.select().from(outboundAttempts).where(eq(outboundAttempts.messageId, queued.messageId))
+    .orderBy(outboundAttempts.attemptNumber);
+  expect(attempts[0]).toMatchObject({ status: "deferred", responseCode: "storage_unavailable", retryConfigHash: null });
+  expect(attempts[1]).toMatchObject({ status: "failed", retryConfigHash: null });
+});
+
+test("an attachment read failure on retry preserves Resend ambiguity through exhaustion", async () => {
+  const draft = await drafts.create(owner, { inboxId });
+  await parts.uploadDraft(owner, { inboxId, draftId: draft.id, filename: "file.bin", contentType: "application/octet-stream" },
+    new Blob(["abc"]).stream());
+  const queued = await mail.send(owner, { inboxId, draftId: draft.id, to: [sender], idempotencyKey: "storage-retry" });
+  await db.update(backgroundJobs).set({ maxAttempts: 3 }).where(eq(backgroundJobs.id, queued.jobId));
+  const due = () => db.update(backgroundJobs).set({ runAt: new Date(0) }).where(eq(backgroundJobs.id, queued.jobId));
+  const resend = createOutboundProvider("resend", { apiKey: "test" }, {
+    fetch: async (_, init) => {
+      await new Response(init!.body).arrayBuffer();
+      throw new DOMException("timeout", "TimeoutError");
+    },
+  });
+  expect((await finishSend(resend.send)).retryAt).toBeInstanceOf(Date);
+  const head = spyOn(storage, "headObject");
+  const download = spyOn(storage, "download").mockImplementation(async () => { throw new Error("storage offline"); });
+  try {
+    await due();
+    expect((await finishSend(resend.send)).retryAt).toBeInstanceOf(Date);
+    await due();
+    expect((await finishSend(resend.send)).retryAt).toBeUndefined();
+    expect(head).not.toHaveBeenCalled();
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(download.mock.calls.every(([key]) => key.includes("/attachment/"))).toBe(true);
+  } finally {
+    download.mockRestore();
+    head.mockRestore();
+  }
+  const attempts = await db.select().from(outboundAttempts).where(eq(outboundAttempts.messageId, queued.messageId))
+    .orderBy(outboundAttempts.attemptNumber);
+  expect(attempts[0]!.retryConfigHash).toBeTruthy();
+  expect(attempts.map(a => a.retryConfigHash)).toEqual(Array(3).fill(attempts[0]!.retryConfigHash));
+  expect(attempts.map(a => [a.status, a.responseCode])).toEqual([
+    ["deferred", "timeout"], ["deferred", "storage_unavailable"], ["unknown", "storage_unavailable"],
+  ]);
+  expect((await mail.getMessage(owner, { inboxId, messageId: queued.messageId })).status).toBe("unknown");
 });
 
 test("Resend retries expire 23 hours after the first ambiguous submission, even with a recent retry", async () => {
@@ -757,7 +850,7 @@ test("enforces receive/reply rules and suppresses auto-reply loops", async () =>
     eq(backgroundJobs.status, "pending")));
   expect(queued?.payload.mode).toBe("auto-reply");
   await finishSend(async ({ raw }) => {
-    const parsed = await parseMime(raw);
+    const parsed = await parseMime(raw.open());
     expect(parsed.headers.find(({ name }) => name.toLowerCase() === "auto-submitted")?.value).toBe("auto-replied");
     return { messageId: "auto-reply-tracking", accepted: [sender.address] };
   });
