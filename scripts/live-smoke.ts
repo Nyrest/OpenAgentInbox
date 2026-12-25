@@ -1,8 +1,20 @@
 // Opt-in only. Copy .env.live.example to .env.live and run bun scripts/live-smoke.ts.
+// Add --attachment-mb=12 to test a large attachment.
 // This sends one real message per configured provider. No credentials are read from the application DB.
-import { parseEnv } from "node:util";
+import { createHash, randomBytes } from "node:crypto";
+import { parseArgs, parseEnv } from "node:util";
 import { composeMimeBytes } from "../packages/mail-engine/src/mime";
 import { createOutboundProvider, ProviderError, type ProviderDriver, type ProviderFields } from "../packages/providers/src";
+
+const { values } = parseArgs({ options: { "attachment-mb": { type: "string", default: "0" } } });
+const attachmentMb = Number(values["attachment-mb"]);
+// 25 MiB messages leave room for about 18 MiB before base64.
+if (!(attachmentMb >= 0 && attachmentMb <= 18)) {
+  console.error("--attachment-mb must be between 0 and 18.");
+  process.exit(1);
+}
+const content = randomBytes(Math.floor(attachmentMb * 1024 * 1024));
+const attachment = { filename: "smoke.bin", contentType: "application/octet-stream" };
 
 const file = Bun.file(new URL("../.env.live", import.meta.url));
 if (!(await file.exists())) {
@@ -34,12 +46,15 @@ for (const { driver, fields, required } of configs) {
   attempted++;
   const run = crypto.randomUUID();
   const subject = "OpenAgentInbox smoke " + run;
-  console.log(driver, subject);
+  const text = content.length ? `${subject}\nsmoke.bin sha256: ${createHash("sha256").update(content).digest("hex")}` : subject;
+  console.log(driver, text);
   try {
     const provider = createOutboundProvider(driver, fields);
-    const raw = await composeMimeBytes({ from: { address: from }, to: [{ address: to }], subject, text: subject });
+    const raw = await composeMimeBytes({ from: { address: from }, to: [{ address: to }], subject, text,
+      attachments: content.length ? [{ ...attachment, content }] : undefined });
     const result = await provider.send({
-      from, to: [to], subject, text: subject, raw: { size: raw.byteLength, open: () => raw }, idempotencyKey: run,
+      from, to: [to], subject, text, raw: { size: raw.byteLength, open: () => raw }, idempotencyKey: run,
+      attachments: content.length ? [{ ...attachment, content: { size: content.length, open: () => content } }] : undefined,
     });
     const outcome = result.events?.find(event => event.recipients.length)?.status
       ?? (result.rejected?.length ? "rejected" : result.accepted?.length ? "accepted" : "unknown");

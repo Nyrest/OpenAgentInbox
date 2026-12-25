@@ -211,7 +211,12 @@ function createCloudflareRelay(apiToken: string, options: ProviderOptions): Outb
       checkSize(source.size, cfMaxBytes);
       using body = new SendBody(options, message.signal);
       const { raw, logger } = body.smtp(source);
-      const transport = await client(body.idleMs, logger);
+      const transport = await client(body.idleMs, logger).catch(() => {
+        // Nothing has been submitted yet, so this must stay retryable.
+        raw.destroy();
+        throw new ProviderError("Cloudflare relay address unavailable", "temporary", "DNSLookupFailed",
+          "Could not resolve the Cloudflare relay to a public address");
+      });
       try {
         const result = await transport.sendMail({
           envelope: { from: message.mailFrom ?? address(message.from), to: recipients(message).map(address) },

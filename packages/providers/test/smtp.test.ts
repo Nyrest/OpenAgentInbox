@@ -19,6 +19,18 @@ test("SMTP rejects oversized MIME before DNS or storage", async () => {
   expect(touched).toBe(false);
 });
 
+test.each([
+  ["lookup failure", async () => { throw new Error("DNS unavailable"); }],
+  ["private address", async () => [{ address: "198.18.0.33", family: 4 }]],
+])("SMTP relay %s stays retryable without opening storage", async (_, resolver) => {
+  let opened = false;
+  const relay = createOutboundProvider("cloudflare", fields, { resolver });
+  await expect(relay.send({
+    ...message, raw: { size: 1, open() { opened = true; return Buffer.alloc(1); } },
+  })).rejects.toMatchObject({ outcome: "temporary", responseCode: "DNSLookupFailed" });
+  expect(opened).toBe(false);
+});
+
 for (const scenario of ["success", "lost response", "read error", "missing", "short", "long", "cancel", "stall",
   "auth 454", "disconnect", "early success"]) {
   test(`Cloudflare SMTP DATA — ${scenario}`, async () => {
