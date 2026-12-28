@@ -540,6 +540,27 @@ export const zhCN: TranslationCatalog = {
     oauthDeny: "拒绝",
     oauthInvalidRequest: "该授权链接无效或已过期。",
     oauthSelectOneScope: "请至少选择一项权限后再继续。",
+    oauthAccess: {
+      label: "选择访问权限",
+      recommended: "推荐",
+      account: "此应用还可查看您的基本账号信息（姓名和邮箱地址）。",
+      readOnly: {
+        title: "仅查看",
+        description: "查看邮件、附件、收件箱动态和统计，无法发送或更改任何内容。",
+      },
+      mail: {
+        title: "收发邮件",
+        description: "阅读、发送和回复邮件，并管理草稿与标签。",
+      },
+      full: {
+        title: "完整权限",
+        description: "授予应用请求的全部权限，可能包含管理收件箱、自动化和设置。",
+      },
+      custom: {
+        title: "自定义",
+        description: "自行逐项选择要授予的权限。",
+      },
+    },
     scopes: {
       "inboxes:read": "查看收件箱及其设置",
       "inboxes:manage": "创建和管理收件箱、别名与规则",

@@ -540,6 +540,27 @@ export const zhTW: TranslationCatalog = {
     oauthDeny: "拒絕",
     oauthInvalidRequest: "此授權連結無效或已過期。",
     oauthSelectOneScope: "請至少選擇一項權限再繼續。",
+    oauthAccess: {
+      label: "選擇存取權限",
+      recommended: "建議",
+      account: "此應用程式也能檢視您的基本帳號資訊（姓名與電子郵件地址）。",
+      readOnly: {
+        title: "唯讀",
+        description: "可閱讀郵件、附件、收件匣活動與統計，無法寄送或變更任何內容。",
+      },
+      mail: {
+        title: "收發郵件",
+        description: "閱讀、寄送與回覆郵件，並管理草稿與標籤。",
+      },
+      full: {
+        title: "完整權限",
+        description: "授予應用程式要求的全部權限，可能包含管理收件匣、自動化與設定。",
+      },
+      custom: {
+        title: "自訂",
+        description: "自行挑選要授予的各項權限。",
+      },
+    },
     scopes: {
       "inboxes:read": "檢視收件匣與設定",
       "inboxes:manage": "建立與管理收件匣、別名與規則",

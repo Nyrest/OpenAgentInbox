@@ -540,6 +540,27 @@ export const ja: TranslationCatalog = {
     oauthDeny: "拒否する",
     oauthInvalidRequest: "この認可リンクは無効か、有効期限が切れています。",
     oauthSelectOneScope: "続行するには少なくとも 1 つの権限を選択してください。",
+    oauthAccess: {
+      label: "アクセス範囲を選択",
+      recommended: "推奨",
+      account: "このアプリは、お名前やメールアドレスなどの基本アカウント情報も確認できます。",
+      readOnly: {
+        title: "閲覧のみ",
+        description: "メール、添付ファイル、受信箱の活動や統計を閲覧でき、送信や変更は行えません。",
+      },
+      mail: {
+        title: "メールの閲覧と送信",
+        description: "メールの閲覧・送信・返信に加え、下書きやラベルの管理ができます。",
+      },
+      full: {
+        title: "フルアクセス",
+        description: "受信箱や自動化、設定の管理など、アプリが求めたすべての権限を許可します。",
+      },
+      custom: {
+        title: "カスタム",
+        description: "付与する権限を一つずつ自分で選びます。",
+      },
+    },
     scopes: {
       "inboxes:read": "受信箱と設定の閲覧",
       "inboxes:manage": "受信箱・エイリアス・ルールの作成と管理",

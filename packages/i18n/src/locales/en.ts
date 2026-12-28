@@ -538,6 +538,27 @@ export const en = {
     oauthDeny: "Deny",
     oauthInvalidRequest: "This authorization link is invalid or has expired.",
     oauthSelectOneScope: "Select at least one permission to continue.",
+    oauthAccess: {
+      label: "Choose access level",
+      recommended: "Recommended",
+      account: "This app can also see your basic account details (name and email).",
+      readOnly: {
+        title: "Read-only",
+        description: "Read mail, attachments, activity and stats without sending or editing.",
+      },
+      mail: {
+        title: "Read and send mail",
+        description: "Read mail, send and reply, and manage drafts and labels.",
+      },
+      full: {
+        title: "Full access",
+        description: "Everything requested, including inboxes, automations and settings.",
+      },
+      custom: {
+        title: "Custom",
+        description: "Choose individual permissions yourself.",
+      },
+    },
     scopes: {
       "inboxes:read": "View inboxes and settings",
       "inboxes:manage": "Create and manage inboxes, aliases, and rules",

@@ -540,6 +540,27 @@ export const es: TranslationCatalog = {
     oauthDeny: "Denegar",
     oauthInvalidRequest: "Este enlace de autorización no es válido o ha expirado.",
     oauthSelectOneScope: "Selecciona al menos un permiso para continuar.",
+    oauthAccess: {
+      label: "Elige el nivel de acceso",
+      recommended: "Recomendado",
+      account: "Esta aplicación también podrá ver los datos básicos de tu cuenta (nombre y correo).",
+      readOnly: {
+        title: "Solo lectura",
+        description: "Lee correos, adjuntos, actividad y estadísticas sin enviar ni cambiar nada.",
+      },
+      mail: {
+        title: "Leer y enviar correo",
+        description: "Lee correos, envía, responde y gestiona borradores y etiquetas.",
+      },
+      full: {
+        title: "Acceso total",
+        description: "Todo lo solicitado, como gestionar bandejas, automatizaciones y ajustes.",
+      },
+      custom: {
+        title: "Personalizado",
+        description: "Elige tú mismo cada permiso individualmente.",
+      },
+    },
     scopes: {
       "inboxes:read": "Ver bandejas y ajustes",
       "inboxes:manage": "Crear y gestionar bandejas, alias y reglas",
