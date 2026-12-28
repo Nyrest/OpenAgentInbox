@@ -404,11 +404,12 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     expect(stored?.skipConsent).toBeFalsy()
     expect(stored?.clientSecret).toBeNull()
 
-    const { headers } = await createIdentity(`connector-user-${sendResource}`)
+    expect(metadata.scopes_supported).toEqual(expect.arrayContaining(['openid', 'profile', 'email']))
+    const { headers, userId } = await createIdentity(`connector-user-${sendResource}`)
     const resource = `${origin}/mcp`
     const redirect_uri = connector.redirect_uris[0]!
     const query = new URLSearchParams({
-      response_type: 'code', client_id: client.client_id, redirect_uri, scope: 'messages:read',
+      response_type: 'code', client_id: client.client_id, redirect_uri, scope: 'messages:read openid profile email',
     })
     if (sendResource) query.set('resource', resource)
     const authorize = () => auth.handler(new Request(`${metadata.authorization_endpoint}?${query}`, { headers }))
@@ -433,6 +434,12 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     }))
     expect(exchange.status).toBe(200)
     const { access_token } = await exchange.json() as { access_token: string }
+    // ChatGPT identifies the account here right after the exchange and drops the connection without a `sub`.
+    const discovery = await auth.handler(new Request(`${origin}/api/auth/.well-known/openid-configuration`))
+    const { userinfo_endpoint } = await discovery.json() as { userinfo_endpoint: string }
+    const account = await auth.handler(new Request(userinfo_endpoint, { headers: { authorization: `Bearer ${access_token}` } }))
+    expect(account.status).toBe(200)
+    expect(await account.json()).toMatchObject({ sub: userId, email: expect.any(String), email_verified: expect.any(Boolean) })
     const { db } = connection
     const authz = new AuthzService(db, createCredentialVerifier(auth))
     const storage = new MemoryStreamingStorage()

@@ -33,6 +33,7 @@ import { Route as OauthConsentRouteImport } from './routes/oauth/consent'
 import { Route as DotwellKnownOauthAuthorizationServerIndexRouteImport } from './routes/[.]well-known/oauth-authorization-server/index'
 import { Route as DotwellKnownOauthProtectedResourceIndexRouteImport } from './routes/[.]well-known/oauth-protected-resource/index'
 import { Route as DotwellKnownOauthProtectedResourceMcpRouteImport } from './routes/[.]well-known/oauth-protected-resource/mcp'
+import { Route as DotwellKnownOpenidConfigurationIndexRouteImport } from './routes/[.]well-known/openid-configuration/index'
 import { Route as AppAutomationsIndexRouteImport } from './routes/_app/automations.index'
 import { Route as AppAutomationsIdRouteImport } from './routes/_app/automations.$id'
 import { Route as AppAutomationsNewRouteImport } from './routes/_app/automations.new'
@@ -43,6 +44,7 @@ import { Route as ApiV1SplatRouteImport } from './routes/api/v1/$'
 import { Route as WebhooksProvidersProviderIdRouteImport } from './routes/webhooks/providers/$providerId'
 import { Route as DotwellKnownOauthAuthorizationServerApiAuthRouteImport } from './routes/[.]well-known/oauth-authorization-server/api/auth'
 import { Route as DotwellKnownOauthProtectedResourceApiV1RouteImport } from './routes/[.]well-known/oauth-protected-resource/api/v1'
+import { Route as DotwellKnownOpenidConfigurationApiAuthRouteImport } from './routes/[.]well-known/openid-configuration/api/auth'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -166,6 +168,12 @@ const DotwellKnownOauthProtectedResourceMcpRoute =
     path: '/.well-known/oauth-protected-resource/mcp',
     getParentRoute: () => rootRouteImport,
   } as any)
+const DotwellKnownOpenidConfigurationIndexRoute =
+  DotwellKnownOpenidConfigurationIndexRouteImport.update({
+    id: '/.well-known/openid-configuration/',
+    path: '/.well-known/openid-configuration/',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const AppAutomationsIndexRoute = AppAutomationsIndexRouteImport.update({
   id: '/automations/',
   path: '/automations/',
@@ -220,6 +228,12 @@ const DotwellKnownOauthProtectedResourceApiV1Route =
     path: '/.well-known/oauth-protected-resource/api/v1',
     getParentRoute: () => rootRouteImport,
   } as any)
+const DotwellKnownOpenidConfigurationApiAuthRoute =
+  DotwellKnownOpenidConfigurationApiAuthRouteImport.update({
+    id: '/.well-known/openid-configuration/api/auth',
+    path: '/.well-known/openid-configuration/api/auth',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
@@ -252,9 +266,11 @@ export interface FileRoutesByFullPath {
   '/webhooks/providers/$providerId': typeof WebhooksProvidersProviderIdRoute
   '/.well-known/oauth-authorization-server/': typeof DotwellKnownOauthAuthorizationServerIndexRoute
   '/.well-known/oauth-protected-resource/': typeof DotwellKnownOauthProtectedResourceIndexRoute
+  '/.well-known/openid-configuration/': typeof DotwellKnownOpenidConfigurationIndexRoute
   '/automations/': typeof AppAutomationsIndexRoute
   '/.well-known/oauth-authorization-server/api/auth': typeof DotwellKnownOauthAuthorizationServerApiAuthRoute
   '/.well-known/oauth-protected-resource/api/v1': typeof DotwellKnownOauthProtectedResourceApiV1Route
+  '/.well-known/openid-configuration/api/auth': typeof DotwellKnownOpenidConfigurationApiAuthRoute
 }
 export interface FileRoutesByTo {
   '/invite': typeof InviteRoute
@@ -287,9 +303,11 @@ export interface FileRoutesByTo {
   '/webhooks/providers/$providerId': typeof WebhooksProvidersProviderIdRoute
   '/.well-known/oauth-authorization-server': typeof DotwellKnownOauthAuthorizationServerIndexRoute
   '/.well-known/oauth-protected-resource': typeof DotwellKnownOauthProtectedResourceIndexRoute
+  '/.well-known/openid-configuration': typeof DotwellKnownOpenidConfigurationIndexRoute
   '/automations': typeof AppAutomationsIndexRoute
   '/.well-known/oauth-authorization-server/api/auth': typeof DotwellKnownOauthAuthorizationServerApiAuthRoute
   '/.well-known/oauth-protected-resource/api/v1': typeof DotwellKnownOauthProtectedResourceApiV1Route
+  '/.well-known/openid-configuration/api/auth': typeof DotwellKnownOpenidConfigurationApiAuthRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -324,9 +342,11 @@ export interface FileRoutesById {
   '/webhooks/providers/$providerId': typeof WebhooksProvidersProviderIdRoute
   '/.well-known/oauth-authorization-server/': typeof DotwellKnownOauthAuthorizationServerIndexRoute
   '/.well-known/oauth-protected-resource/': typeof DotwellKnownOauthProtectedResourceIndexRoute
+  '/.well-known/openid-configuration/': typeof DotwellKnownOpenidConfigurationIndexRoute
   '/_app/automations/': typeof AppAutomationsIndexRoute
   '/.well-known/oauth-authorization-server/api/auth': typeof DotwellKnownOauthAuthorizationServerApiAuthRoute
   '/.well-known/oauth-protected-resource/api/v1': typeof DotwellKnownOauthProtectedResourceApiV1Route
+  '/.well-known/openid-configuration/api/auth': typeof DotwellKnownOpenidConfigurationApiAuthRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -361,9 +381,11 @@ export interface FileRouteTypes {
     | '/webhooks/providers/$providerId'
     | '/.well-known/oauth-authorization-server/'
     | '/.well-known/oauth-protected-resource/'
+    | '/.well-known/openid-configuration/'
     | '/automations/'
     | '/.well-known/oauth-authorization-server/api/auth'
     | '/.well-known/oauth-protected-resource/api/v1'
+    | '/.well-known/openid-configuration/api/auth'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/invite'
@@ -396,9 +418,11 @@ export interface FileRouteTypes {
     | '/webhooks/providers/$providerId'
     | '/.well-known/oauth-authorization-server'
     | '/.well-known/oauth-protected-resource'
+    | '/.well-known/openid-configuration'
     | '/automations'
     | '/.well-known/oauth-authorization-server/api/auth'
     | '/.well-known/oauth-protected-resource/api/v1'
+    | '/.well-known/openid-configuration/api/auth'
   id:
     | '__root__'
     | '/_app'
@@ -432,9 +456,11 @@ export interface FileRouteTypes {
     | '/webhooks/providers/$providerId'
     | '/.well-known/oauth-authorization-server/'
     | '/.well-known/oauth-protected-resource/'
+    | '/.well-known/openid-configuration/'
     | '/_app/automations/'
     | '/.well-known/oauth-authorization-server/api/auth'
     | '/.well-known/oauth-protected-resource/api/v1'
+    | '/.well-known/openid-configuration/api/auth'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -457,8 +483,10 @@ export interface RootRouteChildren {
   WebhooksProvidersProviderIdRoute: typeof WebhooksProvidersProviderIdRoute
   DotwellKnownOauthAuthorizationServerIndexRoute: typeof DotwellKnownOauthAuthorizationServerIndexRoute
   DotwellKnownOauthProtectedResourceIndexRoute: typeof DotwellKnownOauthProtectedResourceIndexRoute
+  DotwellKnownOpenidConfigurationIndexRoute: typeof DotwellKnownOpenidConfigurationIndexRoute
   DotwellKnownOauthAuthorizationServerApiAuthRoute: typeof DotwellKnownOauthAuthorizationServerApiAuthRoute
   DotwellKnownOauthProtectedResourceApiV1Route: typeof DotwellKnownOauthProtectedResourceApiV1Route
+  DotwellKnownOpenidConfigurationApiAuthRoute: typeof DotwellKnownOpenidConfigurationApiAuthRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -631,6 +659,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DotwellKnownOauthProtectedResourceMcpRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/.well-known/openid-configuration/': {
+      id: '/.well-known/openid-configuration/'
+      path: '/.well-known/openid-configuration'
+      fullPath: '/.well-known/openid-configuration/'
+      preLoaderRoute: typeof DotwellKnownOpenidConfigurationIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_app/automations/': {
       id: '/_app/automations/'
       path: '/automations'
@@ -701,6 +736,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DotwellKnownOauthProtectedResourceApiV1RouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/.well-known/openid-configuration/api/auth': {
+      id: '/.well-known/openid-configuration/api/auth'
+      path: '/.well-known/openid-configuration/api/auth'
+      fullPath: '/.well-known/openid-configuration/api/auth'
+      preLoaderRoute: typeof DotwellKnownOpenidConfigurationApiAuthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -761,10 +803,14 @@ const rootRouteChildren: RootRouteChildren = {
     DotwellKnownOauthAuthorizationServerIndexRoute,
   DotwellKnownOauthProtectedResourceIndexRoute:
     DotwellKnownOauthProtectedResourceIndexRoute,
+  DotwellKnownOpenidConfigurationIndexRoute:
+    DotwellKnownOpenidConfigurationIndexRoute,
   DotwellKnownOauthAuthorizationServerApiAuthRoute:
     DotwellKnownOauthAuthorizationServerApiAuthRoute,
   DotwellKnownOauthProtectedResourceApiV1Route:
     DotwellKnownOauthProtectedResourceApiV1Route,
+  DotwellKnownOpenidConfigurationApiAuthRoute:
+    DotwellKnownOpenidConfigurationApiAuthRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

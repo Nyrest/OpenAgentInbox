@@ -4,11 +4,12 @@ import { scopeSchema, ValidationError } from '@openagentinbox/shared'
 import { createServerFn } from '@tanstack/react-start'
 import { desc, eq } from 'drizzle-orm'
 import { z } from 'zod'
+import { ACCOUNT_SCOPES } from '../lib/auth-constants'
 import { revokeAccountOAuthGrant } from '../lib/oauth-grants.server'
 import { requireWebSession } from './session.server'
 
 const consentInput = z.strictObject({ oauthQuery: z.string().min(1).max(8192) })
-const consentScope = z.union([scopeSchema, z.literal('offline_access')])
+const consentScope = z.union([scopeSchema, z.enum(ACCOUNT_SCOPES)])
 
 export const registerOAuthClient = createServerFn({ method: 'POST' })
   .validator(z.strictObject({
@@ -27,7 +28,7 @@ export const registerOAuthClient = createServerFn({ method: 'POST' })
         redirect_uris: [data.redirectUri],
         token_endpoint_auth_method: 'none',
         grant_types: ['authorization_code', 'refresh_token'],
-        scope: [...new Set([...data.scopes, 'offline_access'])].join(' '),
+        scope: [...new Set([...data.scopes, ...ACCOUNT_SCOPES])].join(' '),
         require_pkce: true,
         skip_consent: false,
         resources: [new URL(data.resource, String(auth.options.baseURL)).href],

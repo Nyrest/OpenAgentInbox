@@ -13,7 +13,7 @@ import { APIError, createAuthEndpoint, createAuthMiddleware, isAPIError } from '
 import { admin, lastLoginMethod, organization, twoFactor } from 'better-auth/plugins'
 import { and, eq, isNotNull, isNull } from 'drizzle-orm'
 import { z } from 'zod'
-import { API_KEY_CONFIG_ID, CLIENT_IP_HEADER, PASSWORD_LIMITS } from './auth-constants'
+import { ACCOUNT_SCOPES, API_KEY_CONFIG_ID, CLIENT_IP_HEADER, PASSWORD_LIMITS } from './auth-constants'
 import { useOAuthGrantTransaction, withOAuthGrantLock } from './oauth-grant-transaction.server'
 
 const passwordResetContext = new AsyncLocalStorage<{ url?: string }>()
@@ -81,7 +81,8 @@ export function createAuth(db: Db, env: Pick<ServerEnv, 'BETTER_AUTH_URL' | 'BET
   const oauthOptions = {
     loginPage: '/login',
     consentPage: '/oauth/consent',
-    scopes: [...scopeSchema.options, 'offline_access'],
+    // ChatGPT connects with OpenID Connect by default and reads the signed-in account from UserInfo.
+    scopes: [...scopeSchema.options, ...ACCOUNT_SCOPES],
     resources: [resource, `${resource}/api/v1`, `${resource}/mcp`],
     grantTypes: ['authorization_code', 'refresh_token'],
     disableJwtPlugin: true,
