@@ -388,7 +388,7 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     expect((await register('192.0.2.2')).status).toBe(201)
   })
 
-  test('discovers and registers a public connector, then lists MCP tools after consent and S256', async () => {
+  test.each([true, false])('discovers and registers a public connector, then lists MCP tools after consent and S256 (resource sent: %p)', async (sendResource) => {
     const metadata = await auth.api.getOAuthServerConfig()
     expect(metadata.registration_endpoint).toBe(`${origin}/api/auth/oauth2/register`)
     expect(metadata.token_endpoint_auth_methods_supported).toContain('none')
@@ -404,12 +404,13 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     expect(stored?.skipConsent).toBeFalsy()
     expect(stored?.clientSecret).toBeNull()
 
-    const { headers } = await createIdentity('connector-user')
+    const { headers } = await createIdentity(`connector-user-${sendResource}`)
     const resource = `${origin}/mcp`
     const redirect_uri = connector.redirect_uris[0]!
     const query = new URLSearchParams({
-      response_type: 'code', client_id: client.client_id, redirect_uri, resource, scope: 'messages:read',
+      response_type: 'code', client_id: client.client_id, redirect_uri, scope: 'messages:read',
     })
+    if (sendResource) query.set('resource', resource)
     const authorize = () => auth.handler(new Request(`${metadata.authorization_endpoint}?${query}`, { headers }))
     expect((await authorize()).headers.get('location')).toContain('error=')
     const verifier = randomBytes(32).toString('base64url')
@@ -426,7 +427,8 @@ describe('Better Auth with Drizzle PostgreSQL schema', () => {
     if (!code) throw new Error('Missing authorization code')
     const exchange = await auth.handler(new Request(metadata.token_endpoint!, {
       method: 'POST', body: new URLSearchParams({
-        grant_type: 'authorization_code', client_id: client.client_id, redirect_uri, resource, code, code_verifier: verifier,
+        grant_type: 'authorization_code', client_id: client.client_id, redirect_uri, code, code_verifier: verifier,
+        ...(sendResource ? { resource } : {}),
       }),
     }))
     expect(exchange.status).toBe(200)

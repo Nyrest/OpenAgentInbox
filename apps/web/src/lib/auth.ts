@@ -4,7 +4,7 @@ import { i18n } from '@better-auth/i18n'
 import { getOAuthProviderApi, oauthProvider, type OAuthOptions } from '@better-auth/oauth-provider'
 import { passkey } from '@better-auth/passkey'
 import { allowSignUpKey, type AuthzService } from '@openagentinbox/core'
-import { account, oauthClient, oauthConsent, platformSettings, schema, user, type Db } from '@openagentinbox/db'
+import { account, oauthClient, oauthClientResource, oauthConsent, platformSettings, schema, user, type Db } from '@openagentinbox/db'
 import { LOCALE_COOKIE_NAME } from '@openagentinbox/i18n'
 import { API_KEY_PREFIX, NotFoundError, scopeSchema, type ActorContext, type ServerEnv } from '@openagentinbox/shared'
 import { betterAuth } from 'better-auth'
@@ -231,7 +231,15 @@ export function createAuth(db: Db, env: Pick<ServerEnv, 'BETTER_AUTH_URL' | 'BET
               try {
                 const payload = await getOAuthProviderApi(ctx, oauthPlugin.options)
                   .requireActiveAccessToken(ctx.body.token)
-                const audience = Array.isArray(payload.aud) ? payload.aud : [payload.aud]
+                let audience = (Array.isArray(payload.aud) ? payload.aud : [payload.aud]).filter((claim): claim is string => typeof claim === 'string')
+                // RFC 8707 lets the server pick a default when the client sends no `resource`, which some MCP clients omit.
+                // Such a token is bound to the resources the client registered for, never to every resource.
+                if (audience.length === 0 && typeof payload.client_id === 'string') {
+                  const linked = await authDb.select({ identifier: oauthClientResource.resourceId }).from(oauthClientResource)
+                    .where(eq(oauthClientResource.clientId, payload.client_id))
+                  audience = linked.map((row) => row.identifier).filter((claim) => oauthOptions.resources.includes(claim))
+                  if (audience.length > 0) payload.aud = audience.length === 1 ? audience[0] : audience
+                }
                 if (!audience.some((claim) => claim !== undefined && oauthOptions.resources.includes(claim)) ||
                     payload.cnf || !payload.sub) return null
                 return payload
