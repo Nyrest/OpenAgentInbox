@@ -419,6 +419,12 @@ test("MCP challenges missing and wrong-audience credentials and rejects off-orig
     expect(response.status).toBe(401);
     expect(response.headers.get("www-authenticate")).toContain(`resource_metadata="${resourceMetadataUrl}"`);
   }
-  expect((await post({ ...keyHeaders, origin: "https://cross-origin.example.net" })).status).toBe(403);
+  const ping = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" });
+  const mcpHeaders = { ...keyHeaders, "content-type": "application/json", accept: "application/json, text/event-stream" };
+  // Hosted clients (ChatGPT) send their own Origin with a bearer credential.
+  const hosted = await fetch(endpoint, { method: "POST", headers: { ...mcpHeaders, origin: "https://chatgpt.com" }, body: ping });
+  expect(hosted.status).toBe(200);
+  const rebound = await fetch(endpoint, { method: "POST", headers: { ...mcpHeaders, host: "rebound.example.net" }, body: ping });
+  expect(rebound.status).toBe(403);
   expect((await fetch(endpoint, { headers: keyHeaders })).status).toBe(405);
 });

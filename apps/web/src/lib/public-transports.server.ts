@@ -27,7 +27,15 @@ async function dispatch(request: Request, transport: 'rest' | 'mcp') {
       handler = bindTransports(runtime)
       transports.set(runtime, handler)
     }
-    return await handler[transport](request)
+    const response = await handler[transport](request)
+    if (response.status >= 400 && response.status !== 401) {
+      // 401 is the normal OAuth discovery challenge; anything else means a client was turned away.
+      console.warn(JSON.stringify({
+        event: 'public_transport_rejected', transport, method: request.method, status: response.status,
+        origin: request.headers.get('origin'), userAgent: request.headers.get('user-agent')?.slice(0, 200),
+      }))
+    }
+    return response
   } catch {
     console.error(JSON.stringify({ event: 'public_transport_failed', transport }))
     return Response.json({ error: { code: 'internal_error', message: 'Service unavailable' } }, { status: 503 })

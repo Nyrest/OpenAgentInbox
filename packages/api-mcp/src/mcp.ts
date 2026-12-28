@@ -34,8 +34,10 @@ export function createMcpHandler(services: TransportServices, options: McpHandle
       if (configuredUrl && requestUrl.pathname !== configuredUrl.pathname) throw new NotFoundError();
       const origin = configuredUrl?.origin ?? requestUrl.origin;
       const requestOrigin = request.headers.get("origin");
-      if ((configuredUrl && requestUrl.host !== configuredUrl.host)
-        || (requestOrigin !== null && requestOrigin !== origin && !options.allowedOrigins?.includes(requestOrigin))) {
+      // With a configured public URL the Host check blocks DNS rebinding. Credentials are header-only (never
+      // cookies), so a foreign Origin cannot ride on a user's session; hosted clients such as ChatGPT send their own.
+      if (configuredUrl ? requestUrl.host !== configuredUrl.host
+        : requestOrigin !== null && requestOrigin !== origin && !options.allowedOrigins?.includes(requestOrigin)) {
         throw new ForbiddenError("MCP request origin is not allowed");
       }
       const actor = await authenticateMachine(request, services.authz, rateLimiter, { resourceUrl: options.resourceUrl });
